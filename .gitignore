@@ -12,3 +12,5 @@
 *.ipdb
 RelWithDebInfo/
 dist/
+
+site/

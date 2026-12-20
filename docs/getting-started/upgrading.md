@@ -1,0 +1,53 @@
+# Upgrading
+
+## From FiSH 10 or an older ReefCrypt
+
+ReefCrypt is designed as a drop-in replacement:
+
+- The DLL file names are the same (`fish_10.dll` and `fish_inject.dll`).
+- The script name (`fish_10.mrc`), the `/FiSH.*` commands and `/keyx` are the same.
+- Your `blow.ini` profiles keep working.
+- ECB, CBC and the AEAD format keep working. Keys you already use do not change.
+
+!!! tip "Back up first"
+    Copy `blow.ini` somewhere safe before you upgrade.
+
+### With the installer
+
+Run the new installer. It keeps your `blow.ini`, saves any existing `fish_10.mrc` as
+`fish_10.mrc.bak`, and replaces the DLLs. It also removes the old `libcrypto-1_1.dll` and
+`libssl-1_1.dll` files from the mIRC folder. See [Installation](installation.md).
+
+### Manually
+
+Shut down mIRC and overwrite the DLLs and `fish_10.mrc` with the files from the new ZIP.
+Keep your `blow.ini`. See [Manual installation](manual-installation.md).
+
+### Things to check after upgrading
+
+- If you have ECB keys between 57 and 72 bytes, set `enforce_max_key_length=0` in
+  `blow.ini`. See [Keys and modes](../usage/keys-and-modes.md).
+- If your `mark_encrypted` uses a non-ANSI character such as the default middot, read the
+  [Known issues](../troubleshooting/known-issues.md).
+- Run `/fishdebug` to confirm that everything loaded.
+
+## Verify your download
+
+Every release includes a `SHA256SUMS.txt` file. Compare the SHA-256 hash of your download
+with the matching line in that file.
+
+```powershell
+Get-FileHash .\ReefCrypt-1.1.2-win32.zip -Algorithm SHA256
+```
+
+Or, with `sha256sum` and the files in one folder:
+
+```text
+sha256sum -c SHA256SUMS.txt
+```
+
+!!! warning "The binaries are not signed"
+    The files are not code-signed, so a matching hash is the only integrity check you get.
+    Always download from the official
+    [releases page](https://github.com/samhan-io/ReefCrypt/releases) over HTTPS.
+    See the [Security model](../security/model.md).
