@@ -78,6 +78,7 @@ script this way after the Release build. The script exits non-zero if any step f
 | `fixtures/reefcrypt-1.1.0.*` | [v1.1.0](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.0) `ReefCrypt-1.1.0-win32.zip` | `d1daad5e5f02a0239d874c4a535cb0b83c7b13ccf3c62ca0b9e3a5bce7f60c76` | `264a4f184e6c97b9e8d267a4ea2d608b304c5616b669df332a6cec2029474d14` |
 | `fixtures/reefcrypt-1.1.1.*` | [v1.1.1](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.1) `ReefCrypt-1.1.1-win32.zip` | `ffd3aa0c238fc2e6ef120445ef5c5290193e730bd9b3531144ec57c9f30f0914` | `af12df8cae94892cef210affba62d72705525ba38f03da7027627c009f39372d` |
 | `fixtures/reefcrypt-1.1.2.*` | [v1.1.2](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.2) `ReefCrypt-1.1.2-win32.zip` | `e81b2a524785a06886543cd35782c3e15305d707a770a65ade882e363b5ba864` | `14c59a29c5c0d12f61e521dc3a52b347cb46e8f7754130afe551fb6697f6ec3f` |
+| `fixtures/reefcrypt-1.1.3.*` | [v1.1.3](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.3) `ReefCrypt-1.1.3-win32.zip` | `832851beaf6b379e6b9988a60b82c0e0adbb0defae5d0d2079dbda8cf2fae8eb` | `8d558a63b14be542553352d3cb1852bcde6b05b28d5038c1e757662c83d1d360` |
 
 The ZIP hashes match the `SHA256SUMS.txt` published with each release. Fixtures are
 generated once and never regenerated: a fixture that no longer passes is a regression,
