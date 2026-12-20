@@ -1,0 +1,98 @@
+site_name: ReefCrypt Manual
+site_url: https://samhan-io.github.io/ReefCrypt/
+site_description: User manual for ReefCrypt, a Blowfish and AEAD encryption plug-in for mIRC.
+repo_url: https://github.com/samhan-io/ReefCrypt
+repo_name: samhan-io/ReefCrypt
+edit_uri: edit/master/docs/
+docs_dir: docs
+copyright: ReefCrypt, based on FiSH 10 by flakes
+
+theme:
+  name: material
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Switch to light mode
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: teal
+      toggle:
+        icon: material/brightness-4
+        name: Switch to system preference
+  icon:
+    repo: fontawesome/brands/github
+  features:
+    - navigation.sections
+    - navigation.instant
+    - navigation.top
+    - navigation.footer
+    - search.suggest
+    - search.highlight
+    - content.code.copy
+    - content.action.edit
+    - toc.follow
+
+markdown_extensions:
+  - admonition
+  - pymdownx.emoji:
+      emoji_index: !!python/name:material.extensions.emoji.twemoji
+      emoji_generator: !!python/name:material.extensions.emoji.to_svg
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight
+  - pymdownx.inlinehilite
+  - pymdownx.tabbed:
+      alternate_style: true
+  - tables
+  - attr_list
+  - toc:
+      permalink: true
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Introduction: getting-started/introduction.md
+      - Requirements: getting-started/requirements.md
+      - Installation: getting-started/installation.md
+      - Manual installation: getting-started/manual-installation.md
+      - Upgrading: getting-started/upgrading.md
+      - First encrypted conversation: getting-started/first-conversation.md
+  - Using ReefCrypt:
+      - Keys and modes: usage/keys-and-modes.md
+      - DH1080 key exchange: usage/key-exchange.md
+      - AEAD channels and queries: usage/aead.md
+      - Topic encryption: usage/topics.md
+      - Plaintext prefix: usage/plaintext-prefix.md
+      - Multi-network keys: usage/multi-network.md
+      - Nick changes: usage/nick-changes.md
+      - Commands and menus: usage/commands.md
+  - Configuration:
+      - blow.ini reference: configuration/blow-ini.md
+      - mIRC settings: configuration/mirc-settings.md
+  - Troubleshooting:
+      - Common problems: troubleshooting/common-problems.md
+      - Diagnostics: troubleshooting/diagnostics.md
+      - OpenSSL and mIRC 7.83/7.85: troubleshooting/openssl.md
+      - Known issues: troubleshooting/known-issues.md
+      - Getting help: troubleshooting/getting-help.md
+  - Security:
+      - Security model: security/model.md
+      - AEAD v1 specification: fish-aead-v1.md
+      - Reporting a vulnerability: security/reporting.md
+  - Development:
+      - Building from source: development/building.md
+      - Tests: development/tests.md
+      - Release process: development/releases.md
+  - Community and credits:
+      - Community: community/community.md
+      - Credits: community/credits.md
+      - Changelog: community/changelog.md
