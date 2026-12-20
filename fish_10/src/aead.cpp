@@ -90,11 +90,20 @@ struct KeyReplay
 	std::map<Session, Epoch> epochs;
 	// Most recently used session first.
 	std::list<Session> recent;
+	// Newest timestamp of any epoch evicted at capacity. A frame from an unknown
+	// session must be newer, so frames of an evicted epoch cannot be replayed.
+	std::int64_t evictedNewest = INT64_MIN;
 
 	void Erase(std::map<Session, Epoch>::iterator epoch)
 	{
 		recent.erase(epoch->second.recent);
 		epochs.erase(epoch);
+	}
+
+	void Evict(std::map<Session, Epoch>::iterator epoch)
+	{
+		evictedNewest = std::max(evictedNewest, epoch->second.newestTimestamp);
+		Erase(epoch);
 	}
 };
 
@@ -232,12 +241,16 @@ bool AcceptCounter(const Key& key, Header header)
 	const auto found = replay.epochs.find(session);
 	if (found == replay.epochs.end())
 	{
+		// The session may be one that was evicted: only accept it if it is newer
+		// than everything evicted. Once the evicted epochs are stale, this always holds.
+		if (timestamp <= replay.evictedNewest)
+			return false;
 		// Every holder of the key can create sessions at will. Evict the least
 		// recently used epoch instead of refusing new sessions for everyone.
 		if (replay.epochs.size() >= MaxReplayEpochsPerKey)
 		{
 			const auto oldest = replay.epochs.find(replay.recent.back());
-			replay.Erase(oldest);
+			replay.Evict(oldest);
 		}
 		replay.recent.push_front(session);
 		replay.epochs.emplace(session, Epoch{ReplayWindow{counter, 1}, timestamp, replay.recent.begin()});

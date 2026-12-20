@@ -594,5 +594,5 @@ menu status,channel,query,nicklist {
   .Show diagnostics:fishdebug
   .Copy diagnostics:fishdebug copy
   .-
-  .About ReefCrypt - based on FiSH 10 by flakes and FiSH 1.30 by RXD:run https://github.com/flakes/mirc_fish_10
+  .About ReefCrypt - based on FiSH 10 by flakes and FiSH 1.30 by RXD:run https://samhan-io.github.io/ReefCrypt/
 }

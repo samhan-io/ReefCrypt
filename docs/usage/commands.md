@@ -82,7 +82,7 @@ The `[On]` and `[Off]` labels show the current state.
 | Open blow.ini | Opens `blow.ini`. |
 | Show diagnostics | `/fishdebug` |
 | Copy diagnostics | `/fishdebug copy` |
-| About ReefCrypt | Opens the FiSH 10 project page on GitHub. |
+| About ReefCrypt | Opens this manual in your browser. |
 
 !!! note "The outgoing marker"
     The outgoing marker changes how your **own** message is echoed in your window. It does
