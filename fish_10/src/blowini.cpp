@@ -167,8 +167,13 @@ bool CBlowIni::GetBool(const wchar_t* a_key, bool a_default) const
 
 size_t CBlowIni::MaxKeyLength(bool a_cbc) const
 {
-	// Only ECB supports the legacy OpenSSL key schedule extension up to 72 bytes.
-	return (a_cbc || GetBool(L"enforce_max_key_length", true)) ? 56 : 72;
+	// Older versions accepted any CBC key, and any ECB key once enforce_max_key_length
+	// was off: the ciphers use the first 56 (CBC) or 72 (ECB) bytes. Keep accepting such
+	// keys so a long key still shared with other clients can be set again. The upper
+	// bound only keeps the wrapped value well inside the 4096-character INI read buffer.
+	if(!a_cbc && GetBool(L"enforce_max_key_length", true))
+		return 56;
+	return 1024;
 }
 
 

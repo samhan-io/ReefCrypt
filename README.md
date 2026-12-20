@@ -67,7 +67,8 @@ Please refer to the [SECURITY](SECURITY.md) document.
 * You can check the active path to blow.ini using `//echo %blow_ini`
 
 * For legacy ECB keys between 57 and 72 bytes, use the blow.ini option
-  `enforce_max_key_length=0`. CBC keys always have a 56-byte limit.
+  `enforce_max_key_length=0`. Longer CBC keys are accepted, as in older versions;
+  the cipher uses their first 56 bytes.
 
 * If an error like "*patching ... failed*" shows up, something specific to your system went wrong.
 It could be something simple like an incompatible OpenSSL DLL, something weird like

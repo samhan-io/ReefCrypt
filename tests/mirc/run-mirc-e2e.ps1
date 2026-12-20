@@ -521,6 +521,15 @@ try {
             else { Report FAIL 'peer saw a refused action' }
         } else { Report SKIP 'alice build has no FiSH_HasAeadKey10: /me refusal not checked' }
 
+        # AEAD v1 does not carry TOPIC: without a legacy key it must not go out in plaintext.
+        $mt = New-Marker 'aeadtopic'
+        $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A "/topic #aead secret $mt")
+        $canary = New-Marker 'aeadcanary3'
+        [void](Send-Expect 'canary after refused topic arrives' $A "/msg #aead hello $canary" $B "TEXT Alice #aead .*$canary")
+        if (@(Wire-Since $w0 | Where-Object { $_ -match 'TOPIC #aead' }).Count -eq 0) { Report PASS 'TOPIC to an AEAD channel without a legacy key put nothing on the wire' }
+        else { Report FAIL 'TOPIC to an AEAD channel without a legacy key reached the wire' }
+
         # Replay and tamper: a third client injects a captured frame and an altered copy.
         $captured = ($frames | Select-Object -First 1)
         $frame = [regex]::Match($captured, '\+FISH-AEAD1 \S+$').Value
