@@ -92,8 +92,10 @@ This file explains all settings and their implications in blow.ini.
 	* Name: enforce_max_key_length
 		Value: 0 or 1
 		Default: 1
-		CBC keys are limited to 56 bytes. ECB keys are limited to 56 bytes by default or
-		72 bytes with this option set to 0 for compatibility with older clients.
+		ECB keys are limited to 56 bytes by default. With this option set to 0, longer
+		ECB keys are accepted for compatibility with older clients (Blowfish uses the
+		first 72 bytes). CBC keys are not limited by this option: like older versions,
+		ReefCrypt accepts longer CBC keys and uses their first 56 bytes.
 		The limit is only checked when a key is set. Existing longer keys keep working
 		unchanged.
 		The cbc: prefix is a mode indicator and does not count toward the limit.

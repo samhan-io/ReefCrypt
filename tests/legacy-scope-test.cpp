@@ -54,5 +54,22 @@ int main(int argc, char** argv)
 		std::fputs("Encrypted key was not decrypted.\n", stderr);
 		return 1;
 	}
-	return ini.GetBlowKey("network", "alias", cbc, &unreadable) == "network-key" && !unreadable ? 0 : 1;
+	if(ini.GetBlowKey("network", "alias", cbc, &unreadable) != "network-key" || unreadable)
+		return 1;
+
+	// Older versions accepted CBC keys of any length (the cipher uses the first 56 bytes).
+	const std::string longKey(64, 'k');
+	if(!ini.WriteBlowKey("network", "longcbc", "cbc:" + longKey)
+		|| ini.GetBlowKey("network", "longcbc", cbc, &unreadable) != longKey || !cbc || unreadable)
+	{
+		std::fputs("A CBC key longer than 56 bytes was refused.\n", stderr);
+		return 1;
+	}
+	// ECB keeps its 56-byte limit while enforce_max_key_length is on (the default).
+	if(ini.WriteBlowKey("network", "longecb", longKey))
+	{
+		std::fputs("An ECB key longer than 56 bytes was accepted.\n", stderr);
+		return 1;
+	}
+	return 0;
 }

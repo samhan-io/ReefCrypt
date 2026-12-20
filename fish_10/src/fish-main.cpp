@@ -584,6 +584,46 @@ static std::string_view AeadTarget(std::string_view a_target)
 }
 
 
+// AEAD v1 carries PRIVMSG only, so a topic set on an AEAD channel follows the legacy
+// settings. Unless those encrypt it, it would reach the server in plaintext: refuse it.
+static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_t a_cmdEnd, const CBlowIni& a_ini)
+{
+	const size_t l_chanStart = a_line.find_first_not_of(' ', a_cmdEnd);
+	if(l_chanStart == std::string_view::npos)
+		return nullptr;
+	const size_t l_chanEnd = a_line.find(' ', l_chanStart);
+	if(l_chanEnd == std::string_view::npos)
+		return nullptr; // "TOPIC #chan" only asks for the current topic.
+	const size_t l_bodyStart = a_line.find_first_not_of(' ', l_chanEnd);
+	if(l_bodyStart == std::string_view::npos)
+		return nullptr;
+	auto l_body = a_line.substr(l_bodyStart);
+	if(l_body.front() == ':')
+		l_body.remove_prefix(1);
+	if(l_body.find_first_not_of(' ') == std::string_view::npos)
+		return nullptr; // Clearing the topic reveals nothing.
+
+	const std::string l_channel(a_line.substr(l_chanStart, l_chanEnd - l_chanStart));
+	if(!a_ini.HasAeadKeyForTarget(l_channel))
+		return nullptr;
+
+	// Same conditions as the legacy path below. An unreadable key or a broken alias
+	// makes that path refuse the line itself, so it never goes out in plaintext either.
+	const std::string l_network = SocketNetwork(a_socket);
+	bool l_cbc = false, l_keyUnreadable = false, l_aliasBroken = false;
+	std::string l_legacyKey = a_ini.GetBlowKey(l_network, l_channel, l_cbc, &l_keyUnreadable, &l_aliasBroken);
+	const bool l_legacyHandles = !l_legacyKey.empty() || l_keyUnreadable || l_aliasBroken;
+	OPENSSL_cleanse(l_legacyKey.data(), l_legacyKey.size());
+	if(l_legacyHandles && a_ini.GetBool(L"process_outgoing", true)
+		&& a_ini.GetSectionBool(l_network, l_channel, L"encrypt_topic", false))
+	{
+		EchoToMirc("*** ReefCrypt AEAD: warning, TOPIC is not protected by AEAD. Legacy settings apply to it.");
+		return nullptr;
+	}
+	return DropAeadMessage("topic not sent: AEAD does not protect TOPIC, and no legacy key with encrypt_topic would encrypt it.");
+}
+
+
 static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
 {
 	const auto l_line = WithoutIrcTerminator(a_line);
@@ -596,6 +636,8 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(l_cmdEnd == std::string_view::npos)
 		return nullptr;
 	const auto l_cmd = l_line.substr(l_cmdStart, l_cmdEnd - l_cmdStart);
+	if(l_cmd.size() == 5 && !_strnicmp(l_cmd.data(), "TOPIC", 5))
+		return OnOutgoingAeadTopic(a_socket, l_line, l_cmdEnd, a_ini);
 	const bool l_privmsg = l_cmd.size() == 7 && !_strnicmp(l_cmd.data(), "PRIVMSG", 7);
 	const bool l_notice = l_cmd.size() == 6 && !_strnicmp(l_cmd.data(), "NOTICE", 6);
 	if(!l_privmsg && !l_notice && !(l_cmd.size() == 8 && !_strnicmp(l_cmd.data(), "CPRIVMSG", 8)))
