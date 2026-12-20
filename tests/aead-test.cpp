@@ -296,6 +296,9 @@ std::array<unsigned char, 16> NumberedSession(unsigned char tag, std::uint32_t i
 void CheckEpochCapacity(const Key& key)
 {
 	constexpr std::int64_t Start = VectorTime + 200000;
+	// Every frame gets its own second, so new sessions are newer than evicted ones.
+	std::int64_t clock = Start;
+	const auto tick = [&clock] { test::SetClock(++clock); };
 	test::SetClock(Start);
 	Key other = key;
 	other[1] ^= 0x40;
@@ -313,10 +316,18 @@ void CheckEpochCapacity(const Key& key)
 
 	std::string frame;
 	std::string newest;
+	std::string evicted;
+	std::string evictedUnseen;
 	for (std::uint32_t i = 0; i < MaxReplayEpochsPerKey + 16; ++i)
 	{
+		tick();
 		SetPeerSender(key, NumberedSession(0x01, i), 0);
 		Require(SealFromPeer(key, "new epoch", frame), "Could not seal a capacity fixture");
+		if (i == 0)
+		{
+			evicted = frame;
+			Require(SealFromPeer(key, "never delivered", evictedUnseen), "Could not seal an undelivered fixture");
+		}
 		const auto before = test::EpochCount(key);
 		Require(!Open(wrongKey, frame, plaintext) && test::EpochCount(key) == before,
 			"Unauthenticated input consumed replay state");
@@ -325,16 +336,20 @@ void CheckEpochCapacity(const Key& key)
 	}
 	Require(test::EpochCount(key) == MaxReplayEpochsPerKey, "Per-key replay state exceeded its capacity");
 	Require(!Open(key, newest, plaintext), "The most recent epoch lost its replay history");
+	Require(!Open(key, evicted, plaintext), "A frame of an evicted epoch was accepted again");
+	Require(!Open(key, evictedUnseen, plaintext), "An evicted epoch was recreated from one of its older frames");
 	Require(test::EpochCount(other) == 1 && !Open(other, otherSeen, plaintext),
 		"Filling one conversation displaced another conversation's replay state");
 	Require(Open(other, otherNext, plaintext), "Filling one conversation blocked another conversation");
 
 	// An epoch used recently is retained while older ones are evicted.
+	tick();
 	SetPeerSender(key, NumberedSession(0x01, 20), 1);
 	Require(SealFromPeer(key, "touch", frame) && Open(key, frame, plaintext), "Could not reuse a retained epoch");
 	const std::string touched = frame;
 	for (std::uint32_t i = 0; i < MaxReplayEpochsPerKey - 1; ++i)
 	{
+		tick();
 		SetPeerSender(key, NumberedSession(0x02, i), 0);
 		Require(SealFromPeer(key, "displace", frame) && Open(key, frame, plaintext), "Could not seal a displacing epoch");
 	}
@@ -342,7 +357,7 @@ void CheckEpochCapacity(const Key& key)
 	Require(!Open(key, touched, plaintext), "The recently used epoch was evicted before older ones");
 
 	// Epochs whose newest frame has left the freshness window are expired.
-	test::SetClock(Start + FreshnessWindowSeconds + 1);
+	test::SetClock(clock + FreshnessWindowSeconds + 1);
 	SetPeerSender(key, NumberedSession(0x03, 0), 0);
 	Require(SealFromPeer(key, "after expiry", frame) && Open(key, frame, plaintext), "A frame after expiry was rejected");
 	Require(test::EpochCount(key) == 1, "Stale epochs were not expired");

@@ -1,7 +1,12 @@
 # Reporting a vulnerability
 
-If you found a security problem in ReefCrypt, follow the instructions in
-[SECURITY.md](https://github.com/samhan-io/ReefCrypt/blob/master/SECURITY.md) in the repository.
+If you found a security problem in ReefCrypt, report it privately on GitHub:
+[open a private security advisory](https://github.com/samhan-io/ReefCrypt/security/advisories/new).
+Only the maintainers can see it. You need a GitHub account.
+
+Include the ReefCrypt version, your mIRC version, what an attacker can do, and the steps
+to reproduce it. The output of `/fishdebug` helps, but remove your keys from anything you
+send.
 
 !!! danger "Do not report vulnerabilities on IRC"
     Do not describe a vulnerability in **#reefcrypt** or anywhere else on IRC.

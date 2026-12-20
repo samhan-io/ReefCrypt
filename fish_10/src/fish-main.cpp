@@ -1528,7 +1528,15 @@ MIRC_DLL_EXPORT(NetworkDebugInfo)
 	::EnterCriticalSection(&s_socketMapLock);
 	for (const auto& it : s_socketMap)
 	{
-		l_networks += "[" + it.second + "]";
+		// The name comes from the server's NETWORK= token and ends up in a command
+		// that mIRC runs. Keep the characters mIRC allows in $network, nothing else.
+		std::string l_name = it.second;
+		for (char& c : l_name)
+		{
+			if (!isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '.' && c != '-')
+				c = '?';
+		}
+		l_networks += "[" + l_name + "]";
 	}
 	::LeaveCriticalSection(&s_socketMapLock);
 

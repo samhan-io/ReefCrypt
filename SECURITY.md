@@ -1,5 +1,14 @@
 # ReefCrypt security information
 
+## Reporting a vulnerability
+
+Report security problems privately on GitHub:
+https://github.com/samhan-io/ReefCrypt/security/advisories/new
+
+Only the maintainers can see the report. Please do not describe a vulnerability in a public
+issue or on IRC (including #reefcrypt on EFnet) before it is fixed. Include the ReefCrypt and
+mIRC versions, what an attacker can do, and the steps to reproduce it. Never send your keys.
+
 ## Short Version
 
 **Can FiSH encryption protect me from being spyed on by the NSA?** - No, absolutely not! Sorry.
@@ -14,15 +23,16 @@ in general are susceptible to.
 The binaries provided are not signed. This means that a third party could provide
 similar, malicious files for download and there is no integrity guarantee.
 
-As a partial countermeasure, SHA1 hashes for current and future releases are provided
-on GitHub. Please access GitHub over a secure HTTPS connection and navigate to the following
-document: https://github.com/flakes/mirc_fish_10/blob/master/HASHES
+As a partial countermeasure, every release on https://github.com/samhan-io/ReefCrypt/releases
+comes with a `SHA256SUMS.txt` file listing the SHA-256 hash of each download. Download it over
+HTTPS from the release page and compare it with the hash of your file, for example with
+`Get-FileHash ReefCrypt-<version>-win32.zip` in PowerShell.
 
-If your local files match these hashes, you probably have the official binaries.
+If your files match these hashes, you probably have the official binaries.
 
 **Could this be fixed?** - Yes, using a code signing certificate.
 
-**Will this be fixed?** - No, sorry.
+**Will this be fixed?** - Not yet.
 
 ### No Forward Secrecy
 
@@ -50,9 +60,12 @@ clear text to a particular cipher text, they may use that knowledge to retransmi
 
 **Could this be fixed?** - Probably.
 
-**Will this be fixed?** - Unlikely. Without storing deterministic nonces it's not possible to detect replay attacks.
+**Will this be fixed?** - Not for ECB and CBC. Without storing deterministic nonces it's not possible to detect replay attacks.
 And because there are no "sessions" (compare Forward Secrecy) it would be rather troublesome to implement securely
 and impossible without breaking backwards compatibility.
+
+The opt-in AEAD format (`FISH-AEAD1`, see docs/fish-aead-v1.md) authenticates every message and rejects replayed,
+modified and stale messages. All participants need an AEAD-capable client and the same AEAD key.
 
 ### Fake Crypt Mark
 
