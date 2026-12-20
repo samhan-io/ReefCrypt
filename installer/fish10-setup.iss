@@ -15,9 +15,9 @@ AppVerName=ReefCrypt {#ReleaseVersion} for mIRC 7
 AppVerName=ReefCrypt ({#SetupBuildDate}) for mIRC 7
 #endif
 AppVersion={#SetupBuildDateMachine}
-AppPublisher=tsautier
-AppPublisherURL=https://github.com/tsautier/ReefCrypt
-AppSupportURL=https://github.com/tsautier/ReefCrypt/issues
+AppPublisher=samhan-io
+AppPublisherURL=https://github.com/samhan-io/ReefCrypt
+AppSupportURL=https://github.com/samhan-io/ReefCrypt/issues
 AppCopyright=© flakes 2010-{#SetupBuildDateYear}
 VersionInfoVersion={#SetupBuildDateMachine}
 MinVersion=6.1sp1

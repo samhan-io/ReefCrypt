@@ -74,9 +74,9 @@ script this way after the Release build. The script exits non-zero if any step f
 
 | Fixture | Release | `fish_10.dll` SHA256 | Release ZIP SHA256 |
 | --- | --- | --- | --- |
-| `fixtures/reefcrypt-1.0.0.*` | [v1.0.0](https://github.com/tsautier/ReefCrypt/releases/tag/v1.0.0) `ReefCrypt-1.0.0-win32.zip` | `449b9e7074a0d96f899288abd65e0375372c900a6adb6bb18dceffb9d0c093d0` | `914bc1cbd00b6a3ed500e31f13ec30a306b174e8d0a41e7199aca9c6f6e077b0` |
-| `fixtures/reefcrypt-1.1.0.*` | [v1.1.0](https://github.com/tsautier/ReefCrypt/releases/tag/v1.1.0) `ReefCrypt-1.1.0-win32.zip` | `d1daad5e5f02a0239d874c4a535cb0b83c7b13ccf3c62ca0b9e3a5bce7f60c76` | `264a4f184e6c97b9e8d267a4ea2d608b304c5616b669df332a6cec2029474d14` |
-| `fixtures/reefcrypt-1.1.1.*` | [v1.1.1](https://github.com/tsautier/ReefCrypt/releases/tag/v1.1.1) `ReefCrypt-1.1.1-win32.zip` | `ffd3aa0c238fc2e6ef120445ef5c5290193e730bd9b3531144ec57c9f30f0914` | `af12df8cae94892cef210affba62d72705525ba38f03da7027627c009f39372d` |
+| `fixtures/reefcrypt-1.0.0.*` | [v1.0.0](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.0.0) `ReefCrypt-1.0.0-win32.zip` | `449b9e7074a0d96f899288abd65e0375372c900a6adb6bb18dceffb9d0c093d0` | `914bc1cbd00b6a3ed500e31f13ec30a306b174e8d0a41e7199aca9c6f6e077b0` |
+| `fixtures/reefcrypt-1.1.0.*` | [v1.1.0](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.0) `ReefCrypt-1.1.0-win32.zip` | `d1daad5e5f02a0239d874c4a535cb0b83c7b13ccf3c62ca0b9e3a5bce7f60c76` | `264a4f184e6c97b9e8d267a4ea2d608b304c5616b669df332a6cec2029474d14` |
+| `fixtures/reefcrypt-1.1.1.*` | [v1.1.1](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.1) `ReefCrypt-1.1.1-win32.zip` | `ffd3aa0c238fc2e6ef120445ef5c5290193e730bd9b3531144ec57c9f30f0914` | `af12df8cae94892cef210affba62d72705525ba38f03da7027627c009f39372d` |
 
 The ZIP hashes match the `SHA256SUMS.txt` published with each release. Fixtures are
 generated once and never regenerated: a fixture that no longer passes is a regression,

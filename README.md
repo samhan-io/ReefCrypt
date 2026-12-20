@@ -24,7 +24,7 @@ If you just upgraded from mIRC 6, you have to manually unload the `FiSH.mrc` fil
 
 ### DOWNLOAD
 
-See [ReefCrypt releases](https://github.com/tsautier/ReefCrypt/releases) for packages
+See [ReefCrypt releases](https://github.com/samhan-io/ReefCrypt/releases) for packages
 or [BUILD.md](BUILD.md) to compile the DLLs.
 
 ### MANUAL SETUP
@@ -72,7 +72,7 @@ Please refer to the [SECURITY](SECURITY.md) document.
 * If an error like "*patching ... failed*" shows up, something specific to your system went wrong.
 It could be something simple like an incompatible OpenSSL DLL, something weird like
 your anti-virus program, or a bug in ReefCrypt. Check existing reports or open an
-issue on the [ReefCrypt issue tracker](https://github.com/tsautier/ReefCrypt/issues).
+issue on the [ReefCrypt issue tracker](https://github.com/samhan-io/ReefCrypt/issues).
 (Hint for Windows Vista and above: Hit Ctrl + C to copy the message box contents into the clipboard,
 then paste into your bug report using Ctrl + V)
 

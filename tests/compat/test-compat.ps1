@@ -5,7 +5,7 @@ param(
     [string[]]$OldReleases = @(),
     # Download the releases listed in releases.csv with the GitHub CLI and verify their pinned SHA256.
     [switch]$DownloadReleases,
-    [string]$Repository = 'tsautier/ReefCrypt'
+    [string]$Repository = 'samhan-io/ReefCrypt'
 )
 
 $ErrorActionPreference = 'Stop'
