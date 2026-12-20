@@ -38,7 +38,7 @@ decryption). The script only stops the mIRC and Python processes it started itse
 ### Cross-version check
 
 Download an older release zip from
-<https://github.com/tsautier/ReefCrypt/releases>, extract it and pass it as the peer:
+<https://github.com/samhan-io/ReefCrypt/releases>, extract it and pass it as the peer:
 
 ```powershell
 ./tests/mirc/run-mirc-e2e.ps1 -Mirc C:\path\to\mirc-install -Build .\Release `
