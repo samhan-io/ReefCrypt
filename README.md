@@ -8,6 +8,9 @@ It supports private chat, channel, topic encryption and comes with a secure key 
 system (DH1080). In addition to the regular ECB Blowfish mode, it also supports the more
 secure CBC mode.
 
+The official ReefCrypt channel is **#reefcrypt on EFnet**, for questions, help and
+release news.
+
 ## SETUP
 
 ReefCrypt integrates with mIRC in memory and leaves the mirc.exe file on disk intact.
@@ -85,7 +88,8 @@ then paste into your bug report using Ctrl + V)
 
 * Known issues are listed at the end of this README.
 
-* If you are unable to resolve your problem, you may ask for help in #fish10 on EFNet.
+* If you are unable to resolve your problem, ask for help in #reefcrypt on EFnet, the
+official ReefCrypt channel.
 
 ### OpenSSL compatibility with mIRC 7.83 and 7.85
 
