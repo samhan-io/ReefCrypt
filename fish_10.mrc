@@ -423,9 +423,10 @@ alias -l fish10.debug.line {
 
 ; Run a DLL debug export (it echoes to the active window) and copy the echoed
 ; "Sockets"/"Active networks" lines into @FiSH-Debug so that "fishdebug copy" includes them.
+; $1 is the export, $2- the quoted DLL path: alias arguments are split on spaces, quotes included.
 alias -l fish10.debug.capture {
   var %win = $active, %before = $line(%win,0)
-  .dll $1 $2 0
+  .dll $2- $1 0
   var %i = $calc(%before + 1), %max = $line(%win,0)
   while (%i <= %max) {
     var %text = $strip($line(%win,%i))
@@ -460,8 +461,8 @@ alias fishdebug {
   if ($hget(reefcrypt.fish.runtime,initialized)) {
     fish10.debug.line $dll(%FiSH_dll,FiSH_GetVersion,$null)
     fish10.debug.line $dll($qt(%f10inj),FiSH_GetInjectVersion,$null)
-    fish10.debug.capture %FiSH_dll NetworkDebugInfo
-    fish10.debug.capture $qt(%f10inj) InjectDebugInfo
+    fish10.debug.capture NetworkDebugInfo %FiSH_dll
+    fish10.debug.capture InjectDebugInfo $qt(%f10inj)
     ; Self-test: write a temporary key to blow.ini, read it back, then delete it.
     var %f1 = fishdebug, %f2 = $rand(0,9999)
     var %written = $dll(%FiSH_dll,FiSH_WriteKey10,NULL %f1 %f2 HelloWorld)

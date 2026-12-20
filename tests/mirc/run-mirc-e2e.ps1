@@ -371,7 +371,7 @@ try {
     $probe = [Net.Sockets.TcpClient]::new()
     try { $probe.Connect('127.0.0.1', $Port); throw "Port $Port is already in use; pass another -Port." }
     catch [Net.Sockets.SocketException] { } finally { $probe.Dispose() }
-    $ircd = Start-Process -FilePath $py -ArgumentList @('-u', (Join-Path $PSScriptRoot 'ircd.py'), $WireLog, '--port', $Port) `
+    $ircd = Start-Process -FilePath $py -ArgumentList @('-u', "`"$(Join-Path $PSScriptRoot 'ircd.py')`"", "`"$WireLog`"", '--port', $Port) `
         -WindowStyle Hidden -PassThru
     $up = Wait-Until {
         $c = [Net.Sockets.TcpClient]::new()
@@ -534,7 +534,7 @@ try {
         $captured = ($frames | Select-Object -First 1)
         $frame = [regex]::Match($captured, '\+FISH-AEAD1 \S+$').Value
         $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
-        $mal = Start-Process -FilePath $py -ArgumentList @((Join-Path $PSScriptRoot 'mallory.py'), $Port, '#aead', "`"$frame`"") -WindowStyle Hidden -PassThru
+        $mal = Start-Process -FilePath $py -ArgumentList @("`"$(Join-Path $PSScriptRoot 'mallory.py')`"", $Port, '#aead', "`"$frame`"") -WindowStyle Hidden -PassThru
         if (-not $mal.WaitForExit(20000)) { try { $mal.Kill() } catch {}; Report FAIL 'mallory.py timed out'; return }
         if ($mal.ExitCode -ne 0) { Report FAIL "mallory.py failed (exit $($mal.ExitCode)); frame was [$frame]"; return }
         $canary = New-Marker 'aeadcanary2'
@@ -564,6 +564,14 @@ try {
         $w = Wire-Since $w0
         if (@($w | Where-Object { $_ -match 'PRIVMSG (Bobbo|Alice) :\+FISH-AEAD1 ' }).Count -ge 2) { Report PASS 'both directions are "+FISH-AEAD1 ..." on the wire after the nick change' }
         else { Report FAIL 'messages after the nick change were not AEAD frames' }
+    }
+    # ---- 9
+    Scenario 'S9 diagnostics' {
+        # An error such as "/dll: invalid parameters" halts fishdebug before its last line.
+        [void](Invoke-Mc $A '/fishdebug')
+        $ok = Wait-Until { [int](Invoke-Mc $A '$fline(Status Window,*ReefCrypt Test result passed*,0)' -Eval) -ge 1 } 10
+        if ($ok) { Report PASS "fishdebug ran to the end (mIRC folder: $($A.Dir))" }
+        else { Report FAIL 'fishdebug stopped before its self-test result' }
     }
     $script:Sc = 'summary'
     $failed = $false
