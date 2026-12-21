@@ -2,6 +2,8 @@
 #include "fish-inject-engine.h"
 #include "mircdll.h"
 #include "aead.h"
+#include "aead_keyx.h"
+#include <algorithm>
 #include <atomic>
 #include "mircsendmessageapi.h"
 #include <cctype>
@@ -650,6 +652,14 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 
 	if(l_notice)
 	{
+		// Key exchange messages are public by design and never encrypted.
+		const size_t l_textStart = l_targetEnd == std::string_view::npos ? l_targetEnd : l_line.find(':', l_targetEnd);
+		if(l_textStart != std::string_view::npos)
+		{
+			const auto l_text = l_line.substr(l_textStart + 1);
+			if(l_text.starts_with(fish_aead_kx::TokenPrefix) || l_text.starts_with("DH1080_"))
+				return nullptr;
+		}
 		// NOTICE keeps its legacy settings in v1, so it is not AEAD-protected.
 		// Warn instead of letting the user assume otherwise.
 		for(size_t l_start = 0, l_comma; l_start <= l_targets.size(); l_start = l_comma + 1)
@@ -1104,12 +1114,248 @@ MIRC_DLL_EXPORT(FiSH_CopyAeadKey10)
 		else if(l_key.empty())
 			l_status = "no_key";
 		else if(l_ini->SetAeadKey(l_network, l_args[1], l_key))
+		{
 			l_status = "ok";
+			// The verified mark follows the key when it still matches it.
+			std::string l_tag;
+			if(fish_aead_kx::VerifiedTag(l_key, l_tag) && l_ini->GetAeadVerified(l_network, l_args[2]) == l_tag)
+				l_ini->SetAeadVerified(l_network, l_args[1], l_tag);
+		}
 		OPENSSL_cleanse(l_key.data(), l_key.size());
 		OPENSSL_cleanse(l_target.data(), l_target.size());
 	}
 	strcpy_s(data, s_maxMircReturnBytes, l_status);
 	return MIRC_RET_DATA_RETURN;
+}
+
+
+/* FiSH-AEAD-KX1 key exchange (docs/fish-aead-keyx-v1.md). The engine keeps every secret.
+   The exports answer "<event> <detail> [<notice text>]"; the script sends the notice text
+   to the peer unchanged. */
+
+namespace
+{
+class CIniKeyStore : public fish_aead_kx::KeyStore
+{
+public:
+	bool ReadAeadKeyState(const std::string& a_network, const std::string& a_nick, fish_aead_kx::KeyState& ar_state) override
+	{
+		std::string l_value = GetBlowIni()->GetAeadKey(a_network, a_nick);
+		const bool l_success = fish_aead_kx::StateOfStoredValue(l_value, ar_state);
+		if(!l_value.empty())
+			OPENSSL_cleanse(l_value.data(), l_value.size());
+		return l_success;
+	}
+
+	bool HasLegacyKey(const std::string& a_legacyNetwork, const std::string& a_nick) override
+	{
+		bool l_cbc = false, l_unreadable = false, l_aliasBroken = false;
+		std::string l_key = GetBlowIni()->GetBlowKey(a_legacyNetwork, a_nick, l_cbc, &l_unreadable, &l_aliasBroken);
+		const bool l_present = !l_key.empty() || l_unreadable || l_aliasBroken;
+		if(!l_key.empty())
+			OPENSSL_cleanse(l_key.data(), l_key.size());
+		return l_present;
+	}
+
+	bool InstallAeadKey(const std::string& a_network, const std::string& a_nick, const std::string& a_hex) override
+	{
+		return s_engineRegistered.load() && GetBlowIni()->SetAeadKey(a_network, a_nick, a_hex);
+	}
+};
+}
+
+
+static fish_aead_kx::Engine& KeyExchange()
+{
+	static CIniKeyStore ls_store;
+	static fish_aead_kx::Engine ls_engine(ls_store);
+	return ls_engine;
+}
+
+
+static fish_aead_kx::Config KeyExchangeConfig()
+{
+	const auto l_ini = GetBlowIni();
+	fish_aead_kx::Config l_config;
+	const std::string l_policy = l_ini->GetString(L"aead_keyx_accept", L"auto");
+	if(!_stricmp(l_policy.c_str(), "ask"))
+		l_config.policy = fish_aead_kx::Policy::Ask;
+	else if(!_stricmp(l_policy.c_str(), "off"))
+		l_config.policy = fish_aead_kx::Policy::Off;
+	const int l_timeout = l_ini->GetInt(L"aead_keyx_timeout", static_cast<int>(fish_aead_kx::DefaultTimeoutSeconds));
+	l_config.timeoutSeconds = static_cast<unsigned>(std::clamp(l_timeout,
+		static_cast<int>(fish_aead_kx::MinTimeoutSeconds), static_cast<int>(fish_aead_kx::MaxTimeoutSeconds)));
+	return l_config;
+}
+
+
+static int ReturnKeyExchange(char* a_data, const std::string& a_result)
+{
+	strcpy_s(a_data, s_maxMircReturnBytes, a_result.c_str());
+	return MIRC_RET_DATA_RETURN;
+}
+
+
+// in: "<cid> <network> <nick> <0|1>" (1: the user agreed to replace an existing AEAD key)
+MIRC_DLL_EXPORT(FiSH_AeadKx_Start)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(!s_engineRegistered.load())
+		return ReturnKeyExchange(data, "error engine");
+	if(l_args.size() != 4 || (l_args[3] != "0" && l_args[3] != "1"))
+		return ReturnKeyExchange(data, "error invalid");
+	return ReturnKeyExchange(data, KeyExchange().Start(l_args[0], AeadNetworkName(l_args[1]), l_args[2],
+		l_args[3] == "1", KeyExchangeConfig()).Format());
+}
+
+
+// in: "<cid> <network> <legacy network> <nick> <notice text>"
+MIRC_DLL_EXPORT(FiSH_AeadKx_Receive)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ", 5);
+	if(!s_engineRegistered.load() || l_args.size() != 5)
+		return ReturnKeyExchange(data, "ignore -");
+	return ReturnKeyExchange(data, KeyExchange().Receive(l_args[0], AeadNetworkName(l_args[1]), l_args[2], l_args[3],
+		l_args[4], KeyExchangeConfig()).Format());
+}
+
+
+// in: "<cid> <nick>"
+MIRC_DLL_EXPORT(FiSH_AeadKx_Accept)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(!s_engineRegistered.load())
+		return ReturnKeyExchange(data, "error engine");
+	if(l_args.size() != 2)
+		return ReturnKeyExchange(data, "error none");
+	return ReturnKeyExchange(data, KeyExchange().Accept(l_args[0], l_args[1]).Format());
+}
+
+
+// in: "<cid> <nick>"
+MIRC_DLL_EXPORT(FiSH_AeadKx_Decline)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(l_args.size() != 2)
+		return ReturnKeyExchange(data, "none -");
+	return ReturnKeyExchange(data, KeyExchange().Decline(l_args[0], l_args[1]).Format());
+}
+
+
+// in: "<cid> <nick> <cancelled|timeout>"
+MIRC_DLL_EXPORT(FiSH_AeadKx_Cancel)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(l_args.size() != 3)
+		return ReturnKeyExchange(data, "none -");
+	return ReturnKeyExchange(data, KeyExchange().Cancel(l_args[0], l_args[1], l_args[2]).Format());
+}
+
+
+// in: "<cid> <nick>", called by the script timer.
+MIRC_DLL_EXPORT(FiSH_AeadKx_Expired)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(l_args.size() != 2)
+		return ReturnKeyExchange(data, "none -");
+	return ReturnKeyExchange(data, KeyExchange().Expired(l_args[0], l_args[1]).Format());
+}
+
+
+// in: "<cid> <nick>", out: none, wait_reply, wait_confirm, wait_accept or wait_reveal
+MIRC_DLL_EXPORT(FiSH_AeadKx_Status)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	return ReturnKeyExchange(data, l_args.size() == 2 ? KeyExchange().Status(l_args[0], l_args[1]) : std::string("none"));
+}
+
+
+// in: "<cid>" or "all": forgets the exchanges of a closed connection.
+MIRC_DLL_EXPORT(FiSH_AeadKx_Reset)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(l_args.size() == 1 && l_args[0] == "all")
+		KeyExchange().ResetAll();
+	else if(l_args.size() == 1)
+		KeyExchange().Reset(l_args[0]);
+	return ReturnKeyExchange(data, "ok");
+}
+
+
+// out: the exchange timeout in seconds.
+MIRC_DLL_EXPORT(FiSH_AeadKx_Timeout)
+{
+	return ReturnKeyExchange(data, std::to_string(KeyExchangeConfig().timeoutSeconds));
+}
+
+
+// in: "<network> <target>", out: "<12 digits> verified|unverified", "none" or "error"
+MIRC_DLL_EXPORT(FiSH_AeadVerify)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	std::string l_result = "error";
+	if(l_args.size() == 2)
+	{
+		const auto l_ini = GetBlowIni();
+		const std::string l_network = AeadNetworkName(l_args[0]);
+		std::string l_key = l_ini->GetAeadKey(l_network, l_args[1]);
+		std::string l_code, l_tag;
+		if(l_key.empty())
+			l_result = "none";
+		else if(fish_aead_kx::VerificationCode(l_key, l_code) && fish_aead_kx::VerifiedTag(l_key, l_tag))
+			l_result = l_code + (l_ini->GetAeadVerified(l_network, l_args[1]) == l_tag ? " verified" : " unverified");
+		if(!l_key.empty())
+			OPENSSL_cleanse(l_key.data(), l_key.size());
+	}
+	return ReturnKeyExchange(data, l_result);
+}
+
+
+// in: "<network> <target> <12 digits>", marks the key verified when the code is its current code.
+// out: "ok", "mismatch" (the key changed), "none" or "error"
+MIRC_DLL_EXPORT(FiSH_AeadVerifyMark)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	std::string l_result = "error";
+	if(s_engineRegistered.load() && l_args.size() == 3)
+	{
+		const auto l_ini = GetBlowIni();
+		const std::string l_network = AeadNetworkName(l_args[0]);
+		std::string l_key = l_ini->GetAeadKey(l_network, l_args[1]);
+		std::string l_code, l_tag;
+		if(l_key.empty())
+			l_result = "none";
+		else if(fish_aead_kx::VerificationCode(l_key, l_code) && fish_aead_kx::VerifiedTag(l_key, l_tag))
+		{
+			if(l_code != l_args[2])
+				l_result = "mismatch";
+			else if(l_ini->SetAeadVerified(l_network, l_args[1], l_tag))
+				l_result = "ok";
+		}
+		if(!l_key.empty())
+			OPENSSL_cleanse(l_key.data(), l_key.size());
+	}
+	return ReturnKeyExchange(data, l_result);
 }
 
 
@@ -1588,6 +1834,7 @@ MIRC_EXPORT_SIG(int) UnloadDll(int mTimeout)
 		// forced unload.
 		s_engineRegistered.store(false);
 		reg.reset();
+		KeyExchange().ResetAll();
 
 		return 0;
 	}

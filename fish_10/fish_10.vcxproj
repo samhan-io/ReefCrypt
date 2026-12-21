@@ -16,6 +16,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="src\aead.cpp" />
+    <ClCompile Include="src\aead_keyx.cpp" />
     <ClCompile Include="src\blowfish.cpp" />
     <ClCompile Include="src\blowfish_cbc.cpp" />
     <ClCompile Include="src\blowini.cpp" />
@@ -25,6 +26,7 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\aead.h" />
+    <ClInclude Include="src\aead_keyx.h" />
     <ClInclude Include="src\fish-internal.h" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
