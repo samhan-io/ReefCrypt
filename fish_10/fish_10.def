@@ -25,3 +25,14 @@ EXPORTS
 	FiSH_GenAeadKey10
 	FiSH_HasAeadKey10
 	FiSH_CopyAeadKey10
+	FiSH_AeadKx_Start
+	FiSH_AeadKx_Receive
+	FiSH_AeadKx_Accept
+	FiSH_AeadKx_Decline
+	FiSH_AeadKx_Cancel
+	FiSH_AeadKx_Expired
+	FiSH_AeadKx_Status
+	FiSH_AeadKx_Reset
+	FiSH_AeadKx_Timeout
+	FiSH_AeadVerify
+	FiSH_AeadVerifyMark

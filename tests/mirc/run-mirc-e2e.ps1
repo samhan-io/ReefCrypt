@@ -275,6 +275,41 @@ function Test-Export([string]$Dir, [string]$Name) {
     return [Text.Encoding]::Latin1.GetString($b).Contains($Name)
 }
 
+# ---------------------------------------------------------------- AEAD key exchange helpers
+# "<12 digits> verified|unverified" or "none".
+function Get-Code($Inst, [string]$Target) { Invoke-Mc $Inst ('$dll(%FiSH_dll,FiSH_AeadVerify,' + "$Net $Target" + ')') -Eval }
+# Rules for ircd.py, for example 'drop DHAEAD1_REPLY'. No argument: deliver everything.
+function Set-Filter([string]$Rule = '') { [IO.File]::WriteAllText("$WireLog.filter", $Rule, [Text.Encoding]::ASCII) }
+function Clear-QueryKeys {
+    foreach ($pair in @(@($script:A, $script:B.Nick), @($script:B, 'Alice'))) {
+        $inst = $pair[0]; $peer = $pair[1]
+        [void](Invoke-Mc $inst ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net $peer" + ')') -Eval)
+        [void](Invoke-Mc $inst "/FiSH.removekey $peer")
+        if (-not (Wait-Until {
+                    $k = Get-KeyValue $inst $peer
+                    (-not $k -or $k.Length -le 1) -and (Invoke-Mc $inst ('$dll(%FiSH_dll,FiSH_HasAeadKey10,' + $peer + ')') -Eval) -ne '1'
+                } 5)) { return $false }
+    }
+    return $true
+}
+# Runs an exchange started by alice that bob accepts automatically. Returns both codes.
+function Invoke-Exchange {
+    $fromA = @(Get-Events $script:A).Count; $fromB = @(Get-Events $script:B).Count
+    [void](Invoke-Mc $script:A "/FiSH.aeadkeyx $($script:B.Nick)")
+    $a = Wait-Event $script:A $fromA "AEADKX installed $($script:B.Nick) \d{12}"
+    $b = Wait-Event $script:B $fromB 'AEADKX installed Alice \d{12}'
+    if (-not $a -or -not $b) { Report FAIL "the exchange did not complete (alice '$a', bob '$b')"; return $null }
+    Report PASS 'the exchange completed without any action by bob'
+    return @(($a -split ' ')[-1], ($b -split ' ')[-1])
+}
+function Test-AeadQuery {
+    $w0 = @(Get-WireOut).Count
+    $m = New-Marker 'kxalice'; [void](Send-Expect 'query alice -> bob' $script:A "/msg $($script:B.Nick) hello $m" $script:B "TEXT Alice query .*$m" -Also '\[AEAD\]')
+    $m = New-Marker 'kxbob'; [void](Send-Expect 'query bob -> alice' $script:B "/msg Alice hello $m" $script:A "TEXT $($script:B.Nick) query .*$m" -Also '\[AEAD\]')
+    if (@(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG \S+ :\+FISH-AEAD1 ' }).Count -ge 2) { Report PASS 'messages are "+FISH-AEAD1 ..." on the wire' }
+    else { Report FAIL 'messages were not AEAD frames on the wire' }
+}
+
 # ---------------------------------------------------------------- instances
 function New-Instance([string]$Name, [string]$BuildDir, [string]$Nick) {
     $dir = Join-Path $Work $Name
@@ -295,6 +330,8 @@ function New-Instance([string]$Name, [string]$BuildDir, [string]$Nick) {
         if ($ini -match "(?m)^$k=") { $ini = $ini -replace "(?m)^$k=.*$", "$k=1" }
         else { $ini = $ini -replace '(?m)^\[FiSH\]', "[FiSH]`r`n$k=1" }
     }
+    # Short key exchange timeout. Older versions ignore it.
+    $ini = $ini -replace '(?m)^\[FiSH\]', "[FiSH]`r`naead_keyx_timeout=30"
     [IO.File]::WriteAllText((Join-Path $dir 'blow.ini'), $ini, [Text.Encoding]::Latin1)
 
     # mirc.ini: portable mode, OpenSSL support on (FiSH needs it), our nick, no startup scripts.
@@ -392,6 +429,8 @@ try {
         -and (Test-Export $PeerBuild 'FiSH_GenAeadKey10') -and (Test-Export $PeerBuild 'FiSH_WriteAeadKey10')
     $aliceHasAead = Test-Export $Build 'FiSH_HasAeadKey10'
     $aliceCopyAead = Test-Export $Build 'FiSH_CopyAeadKey10'
+    $aliceHasKx = Test-Export $Build 'FiSH_AeadKx_Start'
+    $kxBoth = $aliceHasKx -and (Test-Export $PeerBuild 'FiSH_AeadKx_Start')
 
     # ---- 1
     Scenario 'S1 channel ECB' {
@@ -572,6 +611,140 @@ try {
         $ok = Wait-Until { [int](Invoke-Mc $A '$fline(Status Window,*ReefCrypt Test result passed*,0)' -Eval) -ge 1 } 10
         if ($ok) { Report PASS "fishdebug ran to the end (mIRC folder: $($A.Dir))" }
         else { Report FAIL 'fishdebug stopped before its self-test result' }
+    }
+    # ---------------------------------------------------------- AEAD key exchange (1.2)
+    # ---- 10
+    Scenario 'S10 AEAD key exchange, query' {
+        if (-not $kxBoth) { Report SKIP 'a build lacks the AEAD key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        $w0 = @(Get-WireOut).Count
+        $codes = Invoke-Exchange
+        if (-not $codes) { return }
+        if ($codes[0] -eq $codes[1]) { Report PASS 'both sides show the same 12-digit code' } else { Report FAIL "codes differ: $codes" }
+        $kx = @(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE ' } | ForEach-Object { if ($_ -match ' NOTICE \S+ :(\S+) [A-Za-z0-9_-]+$') { $Matches[1] } else { $_ } })
+        if (($kx -join ' ') -eq 'DHAEAD1_INIT DHAEAD1_REPLY DHAEAD1_REVEAL DHAEAD1_CONFIRM') { Report PASS 'the exchange is exactly four public notices' }
+        else { Report FAIL "unexpected notices: $($kx -join ' ')" }
+        Test-AeadQuery
+        if ((Get-Code $A $B.Nick) -eq "$($codes[0]) unverified") { Report PASS 'a new key starts unverified' } else { Report FAIL 'the new key is not unverified' }
+        [void](Invoke-Mc $A "/FiSH.aeadverify $($B.Nick) confirm")
+        if (Wait-Until { (Get-Code $A $B.Nick) -eq "$($codes[0]) verified" } 5) { Report PASS 'aeadverify confirm marks the key verified' } else { Report FAIL 'the key was not marked verified' }
+    }
+
+    # ---- 11
+    Scenario 'S11 existing AEAD key needs consent' {
+        if (-not $kxBoth) { Report SKIP 'a build lacks the AEAD key exchange'; return }
+        $old = (Get-Code $B 'Alice') -split ' ' | Select-Object -First 1
+        $fromB = @(Get-Events $B).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")   # the harness answers Yes to the replace dialog
+        if (-not (Wait-Event $B $fromB 'AEADKX ask Alice aead')) { Report FAIL 'bob was not asked'; return }
+        Start-Sleep -Seconds 1
+        if ((Get-Code $B 'Alice') -like "$old *") { Report PASS 'the existing key is kept until bob accepts' } else { Report FAIL 'the key changed without consent' }
+        $fromA = @(Get-Events $A).Count
+        [void](Invoke-Mc $B '/FiSH.aeadaccept Alice')
+        if (-not (Wait-Event $A $fromA "AEADKX installed $($B.Nick)")) { Report FAIL 'no key after aeadaccept'; return }
+        $codeA = Get-Code $A $B.Nick; $codeB = Get-Code $B 'Alice'
+        if ($codeA -eq $codeB -and $codeA -match '^\d{12} unverified$' -and $codeA -notlike "$old *") { Report PASS 'both sides have the new key and the verified mark is gone' }
+        else { Report FAIL "unexpected state: alice '$codeA', bob '$codeB', old $old" }
+        Test-AeadQuery
+    }
+
+    # ---- 12
+    Scenario 'S12 AEAD key exchange over a legacy key' {
+        if (-not $kxBoth) { Report SKIP 'a build lacks the AEAD key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        if (-not ((Set-LegacyKey $A $B.Nick 'cbc:legacyquerykey') -and (Set-LegacyKey $B 'Alice' 'cbc:legacyquerykey'))) { Report FAIL 'could not set the legacy keys'; return }
+        $w0 = @(Get-WireOut).Count
+        $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        if (-not (Wait-Event $B $fromB 'AEADKX ask Alice legacy')) { Report FAIL 'bob was not asked'; return }
+        Report PASS 'bob is asked because a legacy key exists'
+        [void](Invoke-Mc $B '/FiSH.aeadaccept Alice')
+        if (-not (Wait-Event $A $fromA "AEADKX installed $($B.Nick)")) { Report FAIL 'no key after aeadaccept'; return }
+        if (@(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE \S+ :\+OK' }).Count -eq 0) { Report PASS 'the exchange was not Blowfish-encrypted (encrypt_notice=1)' }
+        else { Report FAIL 'an exchange notice was Blowfish-encrypted' }
+        Test-AeadQuery
+        $w0 = @(Get-WireOut).Count
+        $m = New-Marker 'kxnotice'; [void](Send-Expect 'NOTICE still uses the legacy key' $A "/notice $($B.Nick) hello $m" $B "NOTICE Alice .*$m")
+        if (@(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE \S+ :\+OK \*' }).Count -ge 1) { Report PASS 'NOTICE is +OK * on the wire' } else { Report FAIL 'NOTICE was not CBC-encrypted' }
+    }
+
+    # ---- 13
+    Scenario 'S13 stripped exchange messages' {
+        if (-not $kxBoth) { Report SKIP 'a build lacks the AEAD key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        $w0 = @(Get-WireOut).Count
+        Set-Filter 'drop DHAEAD1_REPLY'
+        $fromA = @(Get-Events $A).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        if (Wait-Event $A $fromA "AEADKX timeout $($B.Nick) wait_reply" 45) { Report PASS 'a lost REPLY ends in a visible timeout' } else { Report FAIL 'no timeout was reported' }
+        if ((Get-Code $A $B.Nick) -eq 'none' -and (Get-Code $B 'Alice') -eq 'none') { Report PASS 'no key was installed on either side' } else { Report FAIL 'a key was installed' }
+        if (@(Wire-Since $w0 | Where-Object { $_ -match 'DH1080_' }).Count -eq 0) { Report PASS 'there is no fallback to DH1080' } else { Report FAIL 'DH1080 was started' }
+
+        Set-Filter 'drop DHAEAD1_CONFIRM'
+        $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        $t = Wait-Event $A $fromA "AEADKX timeout $($B.Nick) wait_confirm" 45
+        $r = Wait-Event $B $fromB 'AEADKX peer_abort_installed Alice timeout'
+        if ($t -and $r) { Report PASS 'a lost CONFIRM is reported on both sides' } else { Report FAIL "lost CONFIRM: alice '$t', bob '$r'" }
+        if ((Get-Code $A $B.Nick) -eq 'none') { Report PASS 'alice installed nothing without CONFIRM' } else { Report FAIL 'alice installed an unconfirmed key' }
+        Set-Filter
+    }
+
+    # ---- 14
+    Scenario 'S14 tampered exchange' {
+        if (-not $kxBoth) { Report SKIP 'a build lacks the AEAD key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        Set-Filter 'tamper DHAEAD1_REVEAL'
+        $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        $f = Wait-Event $B $fromB 'AEADKX failed Alice confirmation_failed'
+        $p = Wait-Event $A $fromA "AEADKX peer_abort $($B.Nick) confirmation_failed"
+        if ($f -and $p) { Report PASS 'both sides report the failed confirmation' } else { Report FAIL "tampering: bob '$f', alice '$p'" }
+        if ((Get-Code $A $B.Nick) -eq 'none' -and (Get-Code $B 'Alice') -eq 'none') { Report PASS 'no key was installed on either side' } else { Report FAIL 'a key was installed' }
+        Set-Filter
+    }
+
+    # ---- 15
+    Scenario 'S15 simultaneous start, nick change' {
+        if (-not $kxBoth) { Report SKIP 'a build lacks the AEAD key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        Set-Filter 'delay DHAEAD1_INIT'
+        $w0 = @(Get-WireOut).Count
+        $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        [void](Invoke-Mc $B '/FiSH.aeadkeyx Alice')
+        $hitA = Wait-Event $A $fromA "AEADKX installed $($B.Nick)" 20
+        $hitB = Wait-Event $B $fromB 'AEADKX installed Alice' 20
+        $inits = @(Wire-Since $w0 | Where-Object { $_ -match 'DHAEAD1_INIT' }).Count
+        if ($hitA -and $hitB -and $inits -eq 2 -and (Get-Code $A $B.Nick) -eq (Get-Code $B 'Alice')) { Report PASS 'two crossing starts give one shared key' }
+        else { Report FAIL "simultaneous start: alice '$hitA', bob '$hitB', $inits INIT" }
+        Test-AeadQuery
+
+        # A running exchange is cancelled when the peer changes nick.
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        Set-Filter 'drop DHAEAD1_REPLY'
+        $fromA = @(Get-Events $A).Count
+        $old = $B.Nick
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $old")
+        [void](Invoke-Mc $B '/nick Robin'); $B.Nick = 'Robin'
+        if (Wait-Event $A $fromA "AEADKX cancel $old nick") { Report PASS 'a nick change cancels the exchange' } else { Report FAIL 'the exchange survived a nick change' }
+        Set-Filter
+    }
+
+    # ---- 16
+    Scenario 'S16 peer without the key exchange' {
+        if (-not $aliceHasKx -or $kxBoth) { Report SKIP 'needs a -PeerBuild without the AEAD key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        $w0 = @(Get-WireOut).Count
+        $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        if (Wait-Event $B $fromB 'NOTICE Alice DHAEAD1_INIT ') { Report PASS 'the old client shows an ordinary notice' } else { Report FAIL 'the old client did not show the notice' }
+        if (Wait-Event $A $fromA "AEADKX timeout $($B.Nick) wait_reply" 45) { Report PASS 'alice reports the timeout' } else { Report FAIL 'no timeout was reported' }
+        if (@(Wire-Since $w0 | Where-Object { $_ -match " >> $($B.Nick): NOTICE" }).Count -eq 0) { Report PASS 'the old client answered nothing' } else { Report FAIL 'the old client answered' }
+        [void](Invoke-Mc $A "/keyx $($B.Nick)")
+        if ((Wait-Key $A $B.Nick) -and (Wait-Key $B 'Alice')) { Report PASS 'DH1080 with the old client still works' } else { Report FAIL 'DH1080 failed after the attempt'; return }
+        $m = New-Marker 'oldalice'; [void](Send-Expect 'query alice -> old client' $A "/msg $($B.Nick) hello $m" $B "TEXT Alice query .*$m")
+        $m = New-Marker 'oldbob'; [void](Send-Expect 'query old client -> alice' $B "/msg Alice hello $m" $A "TEXT $($B.Nick) query .*$m")
     }
     $script:Sc = 'summary'
     $failed = $false

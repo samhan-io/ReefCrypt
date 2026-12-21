@@ -2,9 +2,12 @@
 
 `run-mirc-e2e.ps1` starts two real mIRC clients (Alice and Bob), loads a ReefCrypt
 build in each and lets them talk through a throwaway local IRC server. Everything the
-clients send is captured in `wire.log` and checked for plaintext leaks. Run it locally
-before a release; it is not part of CI because mIRC is shareware and cannot be
-committed or downloaded automatically.
+clients send is captured in `wire.log` and checked for plaintext leaks.
+
+The workflow `mirc-e2e.yml` runs it for pull requests that change the DLLs, the script or
+this harness, once against the same build and once against release 1.1.3. mIRC is shareware:
+the workflow installs it from mirc.com on a throwaway runner after checking its signature,
+and never stores or publishes a mIRC file.
 
 ## Requirements
 
@@ -62,6 +65,14 @@ interoperate.
 | S6 | Wrong key on one side: the other side shows undecryptable text, never plaintext, in both directions. |
 | S7 | AEAD (ChaCha20-Poly1305): keys from `FiSH_GenAeadKey10` / `FiSH_WriteAeadKey10`; channel and query messages travel as `+FISH-AEAD1 ...` and decrypt (with the `[AEAD]` mark); `/me` and `/describe` to an AEAD target are refused and nothing reaches the wire; a replayed and a tampered frame injected by `mallory.py` are not accepted by either client. |
 | S8 | The AEAD key follows a nick change of the peer in a query. |
+| S9 | `/fishdebug` runs to the end. |
+| S10 | AEAD key exchange: same code on both sides, four public notices, `[AEAD]` messages both ways, the verified mark. |
+| S11 | With an existing AEAD key, nothing changes until the peer accepts. The new key is unverified. |
+| S12 | With a legacy key, the exchange notices stay unencrypted, and NOTICE keeps the legacy key afterwards. |
+| S13 | A lost REPLY or CONFIRM ends in a visible timeout, without an unconfirmed key or a fallback to DH1080. |
+| S14 | A tampered REVEAL installs nothing. |
+| S15 | Crossing starts give one shared key. A nick change cancels a running exchange. |
+| S16 | With a `-PeerBuild` before 1.2: the old client ignores the exchange, and DH1080 still works. |
 
 Every scenario uses unique markers. After each scenario the wire log is searched and
 any marker found in a client-to-server line is a `FAIL`, except the deliberate `+p`

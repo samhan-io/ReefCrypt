@@ -6,6 +6,10 @@ NICK changes, TOPIC, and stubs for MODE/WHO/USERHOST/ISON.
 Every raw line received or sent is appended to the log file (default wire.log), so
 tests can check what actually travelled over the network.
 
+An optional filter file (<logfile>.filter), read for every message to a nick, plays a hostile
+server. Each line is "<drop|tamper|delay> <text prefix>": drop loses the message, tamper
+changes one character near its end, delay delivers it 3 seconds late.
+
 Usage: python ircd.py [logfile] [--port N]
 """
 import argparse
@@ -28,6 +32,15 @@ channels = {}     # chan.lower() -> {"name":..., "members": set(nick.lower()), "
 def log(direction, who, line):
     with lock, open(LOG, "a", encoding="utf-8", errors="replace") as f:
         f.write(f"{time.strftime('%H:%M:%S')} {direction} {who}: {line}\n")
+
+
+def filter_action(text):
+    try:
+        with open(LOG + ".filter", encoding="ascii") as f:
+            rules = [line.split() for line in f]
+    except OSError:
+        return None
+    return next((r[0] for r in rules if len(r) == 2 and text.startswith(r[1])), None)
 
 
 class Client(threading.Thread):
@@ -181,7 +194,16 @@ class Client(threading.Thread):
                             if m != self.nick.lower():
                                 clients[m].send(msg)
                 elif target.lower() in clients:
-                    clients[target.lower()].send(msg)
+                    peer, action = clients[target.lower()], filter_action(args[1])
+                    if action == "drop":
+                        log("--", "filter", "dropped " + msg)
+                    elif action == "delay":
+                        threading.Timer(3, peer.send, [msg]).start()
+                    elif action == "tamper":
+                        # Not the last character, whose unused bits must stay zero.
+                        peer.send(msg[:-5] + ("B" if msg[-5] == "A" else "A") + msg[-4:])
+                    else:
+                        peer.send(msg)
                 elif cmd == "PRIVMSG":
                     self.num("401", target, ":No such nick/channel")
 

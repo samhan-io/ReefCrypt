@@ -16,6 +16,12 @@
 | `/FiSH.setaeadkey [target]` | Asks for an AEAD key (64 hexadecimal characters) in a masked prompt and stores it. |
 | `/FiSH.genaeadkey [target]` | Generates a random AEAD key, stores it, and shows it once. |
 | `/FiSH.removeaeadkey [target]` | Removes only the AEAD key. |
+| `/FiSH.aeadkeyx [nick]` | Starts an AEAD key exchange with a nick. |
+| `/FiSH.aeadaccept [nick]` | Accepts a waiting AEAD key exchange request. |
+| `/FiSH.aeaddecline [nick]` | Declines it. |
+| `/FiSH.aeadcancel [nick]` | Cancels a running AEAD key exchange. |
+| `/FiSH.aeadverify [target] [confirm]` | Shows the verification code of an AEAD key. With `confirm`, marks the key as verified. |
+| `/FiSH.verify` | Same as `/FiSH.aeadverify`. |
 | `/FiSH.prefix [prefix]` | Shows the plaintext prefix, or sets it. |
 | `/FiSH.showmyip` | Shows your public IP address, using the `MyIP_service` setting. |
 | `/fishdebug [copy]` | Prints diagnostics. With `copy`, also copies them to the clipboard. |
@@ -50,6 +56,9 @@ need a target only appear when there is a valid one.
 | Remove the key | `/FiSH.removekey` |
 | Use another contact's key | Asks for a channel or nick, then runs `/FiSH.usechankey`. |
 | AEAD > Set AEAD key / Generate AEAD key / Remove AEAD key | The three AEAD commands. |
+| AEAD > Start / Accept / Decline / Cancel AEAD key exchange | The AEAD key exchange commands. Entries appear only when they apply. |
+| AEAD > Verify AEAD key | `/FiSH.aeadverify` |
+| AEAD > Mark AEAD key as verified | Asks whether the codes match, then marks the key as verified. |
 | Start key exchange | `/keyx` (nicks and queries only). |
 | CBC key exchange [On/Off] | Toggles whether you offer CBC when you start a key exchange with this contact. |
 | Topic encryption [On/Off] | Toggles `encrypt_topic` for the channel (channel menu only). |

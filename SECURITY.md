@@ -90,6 +90,9 @@ IRC and FiSH do not provide any way to verify the remote party actually is who t
 As outlined in the previous paragraphs, FiSH does absolutely nothing to protect users against man-in-the-middle (MITM)
 attacks. This also includes the DH1080 key exchange procedure.
 
+The AEAD key exchange (`/FiSH.aeadkeyx`) shows a 12-digit verification code. It detects such an attack only if both
+users compare the code by voice or in person. Without that comparison it is as open to a MITM as DH1080.
+
 **Could this be fixed?** - No.
 
 ## Using ReefCrypt securely

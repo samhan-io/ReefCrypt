@@ -21,7 +21,9 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
     - `NOTICE` is not AEAD-protected. It keeps its existing settings.
     - `TOPIC` is not AEAD-protected. See below.
     - CTCP, including `/me` actions, and `CPRIVMSG` are not carried.
-    - Key distribution is up to you. DH1080, aliases and legacy sections do **not** provision AEAD keys.
+    - Channel keys are up to you to distribute. For a private chat, use the
+      [key exchange](#exchange-a-key-in-a-private-chat). DH1080, aliases and legacy sections do
+      **not** provision AEAD keys.
 
 ## Requirements
 
@@ -31,7 +33,38 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
 - Everybody's clock must be within about 10 minutes of the others. Messages that are older
   or newer are rejected. Keep Windows time synchronised.
 
-## Set up an AEAD conversation
+## Exchange a key in a private chat
+
+With ReefCrypt 1.2 or later on both sides, nobody has to copy a key:
+
+```text
+/FiSH.aeadkeyx <nick>
+```
+
+In a query you can leave out the nick. The menu entry is *ReefCrypt > AEAD > Start AEAD key
+exchange*. After a moment both sides see that the key is established, with a verification code.
+
+!!! warning "Compare the verification code"
+    Until you compare the 12 digits, the IRC server or anyone between you could be reading the
+    conversation. Compare them by voice or in person, **never over IRC**. If they match, type
+    `/FiSH.aeadverify <nick> confirm`. If they differ, remove the key with
+    `/FiSH.removeaeadkey <nick>`: someone is interfering.
+
+`/FiSH.aeadverify <nick>` shows the code again. ReefCrypt reminds you once per connection while
+a contact's key is not verified. A new key always starts unverified.
+
+- If you have no key for a nick, ReefCrypt answers its request by itself. If you already have an
+  AEAD or Blowfish key for it, ReefCrypt asks first: type `/FiSH.aeadaccept <nick>` or
+  `/FiSH.aeaddecline <nick>`. Change this with [`aead_keyx_accept`](../configuration/blow-ini.md).
+- `/FiSH.aeadcancel <nick>` stops a running exchange. A nick change or a disconnect stops it too.
+- An older client shows a `DHAEAD1_INIT` notice and does not answer. ReefCrypt then reports a
+  timeout and installs nothing. It never falls back to DH1080 by itself.
+- If only one side got the key because the last message was lost, run the exchange again.
+- Channels are not covered. Set their key by hand as described below.
+
+The protocol is described in the [key exchange specification](../fish-aead-keyx-v1.md).
+
+## Set up a key by hand
 
 An AEAD key is exactly 64 hexadecimal characters (a random 32-byte key). Use the command
 for the **current network**, with the channel or nick as target.
