@@ -80,9 +80,12 @@ Release 1.0.0 has no AEAD, so the AEAD records are reported as not applicable fo
 
 `run-mirc-e2e.ps1` starts two real mIRC clients (Alice and Bob), loads a ReefCrypt build in each,
 and lets them talk through a throwaway local IRC server. Everything the clients send is
-captured in `wire.log` and checked for plaintext leaks. Run it locally before a release. It is
-**not part of CI**, because mIRC is shareware and cannot be committed or downloaded
-automatically.
+captured in `wire.log` and checked for plaintext leaks.
+
+The workflow `mirc-e2e.yml` runs it for pull requests that change the DLLs, the script or the
+harness, once against the same build and once against release 1.1.3. mIRC is shareware: the
+workflow installs it from mirc.com on a throwaway runner after checking its signature, and never
+stores or publishes a mIRC file.
 
 Requirements:
 
