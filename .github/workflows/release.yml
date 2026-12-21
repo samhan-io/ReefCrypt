@@ -12,6 +12,9 @@ on:
     paths:
       - .github/workflows/release.yml
       - scripts/package-release.ps1
+      - Directory.Build.targets
+      - '**/*.rc'
+      - '**/*.rc2'
       - installer/**
 
 permissions:
@@ -56,13 +59,15 @@ jobs:
 
       - name: Compile both ReefCrypt DLLs
         shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
           $msbuild = & $vswhere -latest -products '*' -version '[17.0,18.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -find 'MSBuild\Current\Bin\amd64\MSBuild.exe'
           if ($LASTEXITCODE -ne 0 -or -not $msbuild) {
             throw 'MSBuild with the Visual Studio 2022 C++ tools was not found.'
           }
-          & $msbuild .\mirc_fish_10.sln /m /p:Configuration=Release /p:Platform=Win32
+          & $msbuild .\mirc_fish_10.sln /m /p:Configuration=Release /p:Platform=Win32 "/p:ReefCryptVersion=$env:VERSION"
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }

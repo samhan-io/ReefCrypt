@@ -5,6 +5,7 @@
 *.exp
 *.pdb
 *.obj
+*.res
 *.tlog
 *.lastbuildstate
 *.idb

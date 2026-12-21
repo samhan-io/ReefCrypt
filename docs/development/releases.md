@@ -18,14 +18,15 @@ The workflow:
 
 1. checks out the code and the MinHook submodule,
 2. works out the version from the tag,
-3. bootstraps OpenSSL and compiles both DLLs with MSBuild (Release, Win32),
+3. bootstraps OpenSSL and compiles both DLLs with MSBuild (Release, Win32). The version is
+   written into the file properties of `fish_10.dll` and `fish_inject.dll`,
 4. installs Inno Setup 6 if needed,
 5. runs `scripts\package-release.ps1`,
 6. verifies the checksums with `sha256sum -c SHA256SUMS.txt`,
 7. creates the GitHub release with generated notes.
 
 Pull requests that touch the release tooling (`release.yml`, `scripts\package-release.ps1`,
-`installer/**`) run the same build and packaging as a dry run, and publish nothing.
+`installer/**`, `Directory.Build.targets`, the `.rc` and `.rc2` files) run the same build and packaging as a dry run, and publish nothing.
 
 ## What a release contains
 
@@ -35,9 +36,11 @@ Pull requests that touch the release tooling (`release.yml`, `scripts\package-re
 | `ReefCrypt-<version>-win32.zip` | The five DLLs, `fish_10.mrc`, `README.md`, `README.BLOWINI`, `blow.ini-EXAMPLE` and `SECURITY.md`. |
 | `SHA256SUMS.txt` | SHA-256 hashes in `sha256sum` format. |
 
-You can build the same files locally after a Release build:
+You can build the same files locally. Give the build and the package the same version, or the
+script stops:
 
 ```powershell
+msbuild .\mirc_fish_10.sln /m /p:Configuration=Release /p:Platform=Win32 /p:ReefCryptVersion=1.2.3
 pwsh -File .\scripts\package-release.ps1 -Version 1.2.3 -OutDir dist
 ```
 
