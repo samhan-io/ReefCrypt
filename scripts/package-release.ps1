@@ -36,6 +36,12 @@ foreach ($name in $dlls) {
         throw "Missing build output Release\$name. Build mirc_fish_10.sln (Release, Win32) first."
     }
 }
+foreach ($name in 'fish_10.dll', 'fish_inject.dll') {
+    $info = (Get-Item -LiteralPath (Join-Path $releaseDir $name)).VersionInfo
+    if ($info.ProductName -ne 'ReefCrypt' -or $info.ProductVersion -ne $Version) {
+        throw "Release\$name has version '$($info.ProductVersion)', not '$Version'. Build with /p:ReefCryptVersion=$Version."
+    }
+}
 foreach ($name in $docs) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) {
         throw "Missing $name at the repository root."
