@@ -47,6 +47,8 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `aead_mark` | text | `[AEAD]` | Mark and a space put in front of every message that was authenticated and decrypted with an `aead_key`. Cannot be turned off; an empty value uses the default. `mark_encrypted` and `mark_position` do not apply to AEAD messages. |
 | `aead_unauthenticated_mark` | text | `[UNAUTHENTICATED]` | Mark and a space put in front of incoming PRIVMSG and actions in an AEAD conversation that are not authenticated AEAD messages. An empty value uses the default. |
 | `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages instead of marking them. |
+| `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Incoming AEAD key exchanges. `auto` answers when you have no key for the nick and asks otherwise, `ask` always asks, `off` never answers. |
+| `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before an AEAD key exchange expires. |
 | `MyIP_service` | URL or host name | none | Used by the *Show public IP* menu entry and `/FiSH.showmyip`. Examples: `checkip.dyndns.org`, `iplookup.flashfxp.com`, `ip4.me`, `www.ipchicken.com`, `ifconfig.me`. |
 | `no_legacy` | 0 or 1 | 0 | Faster, but breaks compatibility with old `blow.ini` files. See below. Needs a restart of mIRC. |
 | `enforce_max_key_length` | 0 or 1 | 1 | Limit ECB keys to 56 bytes. See [Keys and modes](../usage/keys-and-modes.md). |
@@ -94,6 +96,7 @@ Prefer the `[network:contact]` form.
 | `key` | key text | none | The key. If the value starts with `+OK `, the rest is decrypted with the built-in blow.ini key. If not, it is read as a plain-text key. |
 | `cbc` | 0 or 1 | 0 | Use CBC (more secure) by default for messages to this contact. Also used to check the mode of incoming messages when `strict_cipher_mode` is on. |
 | `aead_key` | 64 hexadecimal characters | disabled | The AEAD key. See below. |
+| `aead_verified` | set by ReefCrypt | none | Marks the current AEAD key as verified. Written by `/FiSH.aeadverify <target> confirm`; do not edit. |
 | `encrypt_topic` | 0 or 1 | 0 | Encrypt topics you set. The contact must be a channel. |
 | `mark_encrypted` | 0 or 1 | 1 if the global `mark_encrypted` is not empty, otherwise 0 | Set to 0 to turn off the crypt mark on incoming messages for this contact. |
 | `dh1080_cbc` | 0 or 1 | 1 | Offer CBC when you start a key exchange with this contact. This option is set by the menu entry *CBC key exchange*. |

@@ -64,6 +64,17 @@ This file explains all settings and their implications in blow.ini.
 		authentication, freshness or replay checks (left encrypted). Anyone on IRC can send such
 		text. An empty value uses the default.
 
+	* Name: aead_keyx_accept
+		Value: auto, ask or off
+		Default: auto
+		Incoming AEAD key exchanges (/FiSH.aeadkeyx). auto answers if there is no key for the nick
+		and asks otherwise, ask always asks, off never answers.
+
+	* Name: aead_keyx_timeout
+		Value: 30 to 600
+		Default: 180
+		Seconds before an AEAD key exchange expires.
+
 	* Name: aead_drop_plaintext
 		Value: 0 or 1
 		Default: 0

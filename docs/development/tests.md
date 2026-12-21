@@ -8,6 +8,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | ECB vectors | `tests\test-ecb.ps1` | Known-answer test of the Blowfish ECB code against the vectors of the original FiSH 10 code (`tests\ecb-vectors.inc`). |
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
+| AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors, state machine, tampering, limits and the verified mark. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
 | mIRC end-to-end | `tests\mirc\run-mirc-e2e.ps1` | Two real mIRC clients talking through a local IRC server. |
 
@@ -124,3 +125,11 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S6 | A wrong key on one side: the other side shows undecryptable text, never plain text. |
 | S7 | AEAD: channel and query messages decrypt with the `[AEAD]` mark. `/me` and `/describe` to an AEAD target are refused with nothing on the wire. A replayed and a tampered frame are not accepted. |
 | S8 | The AEAD key follows a nick change of the peer in a query. |
+| S9 | `/fishdebug` runs to the end. |
+| S10 | AEAD key exchange: same code on both sides, four public notices, `[AEAD]` messages both ways, the verified mark. |
+| S11 | With an existing AEAD key, nothing changes until the peer accepts. The new key is unverified. |
+| S12 | With a legacy key, the exchange notices stay unencrypted, and NOTICE keeps the legacy key afterwards. |
+| S13 | A lost REPLY or CONFIRM ends in a visible timeout, without an unconfirmed key or a fallback to DH1080. |
+| S14 | A tampered REVEAL installs nothing. |
+| S15 | Crossing starts give one shared key. A nick change cancels a running exchange. |
+| S16 | With a `-PeerBuild` before 1.2: the old client ignores the exchange, and DH1080 still works. |

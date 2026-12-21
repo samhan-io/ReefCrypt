@@ -57,5 +57,5 @@ It is stored in the mIRC variable `%autokeyx`; see [mIRC settings](../configurat
 - Only notices from a private nick are accepted. DH1080 from a channel name is ignored.
 - Public keys must be valid. Invalid ones are ignored and ReefCrypt tells you.
 - A `DH1080_FINISH` you did not ask for is ignored.
-- The exchange is for ECB or CBC keys. It does not provision AEAD keys.
-  See [AEAD channels and queries](aead.md).
+- The exchange is for ECB or CBC keys. For an AEAD key, use
+  [`/FiSH.aeadkeyx`](aead.md#exchange-a-key-in-a-private-chat) instead.

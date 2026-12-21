@@ -1,6 +1,6 @@
 # FiSH AEAD key exchange v1
 
-Status: draft for ReefCrypt 1.2. This specification defines `FiSH-AEAD-KX1`, an interactive key exchange for private IRC conversations (nick to nick) that produces a FiSH AEAD v1 conversation key. It uses ephemeral X25519 on both sides, a hash commitment, HKDF-SHA-256 with a transcript hash, explicit key confirmation, and a short verification code that the two users compare outside IRC. The resulting key is stored and used exactly like a key set with `/FiSH.setaeadkey`, and the [AEAD v1 specification](fish-aead-v1.md) applies to it unchanged.
+Status: implemented in ReefCrypt 1.2. This specification defines `FiSH-AEAD-KX1`, an interactive key exchange for private IRC conversations (nick to nick) that produces a FiSH AEAD v1 conversation key. It uses ephemeral X25519 on both sides, a hash commitment, HKDF-SHA-256 with a transcript hash, explicit key confirmation, and a short verification code that the two users compare outside IRC. The resulting key is stored and used exactly like a key set with `/FiSH.setaeadkey`, and the [AEAD v1 specification](fish-aead-v1.md) applies to it unchanged.
 
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119. Quoted strings are ASCII without a terminating NUL. `||` is concatenation. Binary values in examples are hex.
 
@@ -176,12 +176,12 @@ Responder
 
 The exchange MUST NOT replace an existing AEAD key without explicit consent, and MUST NOT silently change how an existing conversation is protected.
 
-- Initiator with an AEAD key for the peer on this network: `/keyx -aead` asks for confirmation in a dialog before anything is sent ("Replace the current AEAD key for Bob?"). Without a yes, nothing is sent.
+- Initiator with an AEAD key for the peer on this network: `/FiSH.aeadkeyx` asks for confirmation in a dialog before anything is sent ("Replace the current AEAD key for Bob?"). Without a yes, nothing is sent.
 - Responder with an AEAD key or a legacy ECB/CBC key for the peer on this network: the `INIT` is never auto-accepted, whatever `aead_keyx_accept` says. The user is told who asked and that the current key would be replaced (AEAD) or superseded for messages (legacy), and must run `/FiSH.aeadaccept <nick>` before the timeout. The step is a command because mIRC does not allow a modal `$input` dialog inside a remote event.
 - Compare-and-set: at start (initiator) or acceptance (responder), the DLL records SHA-256 of the currently stored `aead_key` value, or "none". At install time it re-reads the entry and installs only if it still matches. Otherwise it aborts with `key_conflict`.
-- A legacy key is kept. AEAD then takes precedence for regular `PRIVMSG` (`fish-main.cpp:425-476`, `fish-aead-v1.md:10,12`), while `NOTICE` and `TOPIC` keep their legacy settings. The install message says so. A later `/FiSH.removeaeadkey` returns to the legacy key, as today (`fish-aead-v1.md:9`).
+- A legacy key is kept. AEAD then takes precedence for regular `PRIVMSG` (`fish-main.cpp:425-476`, `fish-aead-v1.md:10,12`), while `NOTICE` and `TOPIC` keep their legacy settings. A later `/FiSH.removeaeadkey` returns to the legacy key, as today (`fish-aead-v1.md:9`).
 - An AEAD key for the same nick on another network does not count as an existing key here. Today it blocks sends to that nick on this network (`fish-main.cpp:687-691`). Installing an exchanged key for this network removes that block.
-- On rekey, AEAD v1 creates a new sending session for the new key (`fish-aead-v1.md:34`). Between the responder's install and the initiator's install, about one round trip, messages sealed under the new key reach a client still using the old one and are shown as unauthenticated. The script SHOULD suggest waiting for the confirmation message before typing.
+- On rekey, AEAD v1 creates a new sending session for the new key (`fish-aead-v1.md:34`). Between the responder's install and the initiator's install, about one round trip, messages sealed under the new key reach a client still using the old one and are shown as unauthenticated. Users should wait for the message that the key is established before typing.
 
 ## Accept policy
 
@@ -202,15 +202,15 @@ New messages, as seen by each kind of receiver:
 | ReefCrypt 1.2 with `aead_keyx_accept=off` | Hidden, one local line. |
 
 - The notices carry only a random exchange ID, public keys, a hash and MACs. They contain no plaintext, no key material and no identifiers beyond what IRC already shows. They do show the peer that the sender runs ReefCrypt 1.2 or later.
-- Only clients that implement this specification send these messages, so older senders are unaffected. ReefCrypt 1.2 sends them in clear even with `encrypt_notice=1` and a legacy key (`fish-main.cpp:875-877`). The AEAD-target `NOTICE` warning (`fish-main.cpp:651-670`) MUST skip text starting with `DHAEAD1_`, and SHOULD also skip `DH1080_` (see [Risks found](#risks-found-in-the-existing-code)).
+- Only clients that implement this specification send these messages, so older senders are unaffected. ReefCrypt 1.2 sends them in clear even with `encrypt_notice=1` and a legacy key (`fish-main.cpp:875-877`). The AEAD-target `NOTICE` warning (`fish-main.cpp:651-670`) MUST skip text starting with `DHAEAD1_`, and SHOULD also skip `DH1080_`.
 - DH1080 is unchanged: tokens, ` CBC` suffix, regex, timers and tie-break (`fish_10.mrc:263-335`). An incoming `DH1080_INIT` for a peer with an AEAD key still writes a legacy key, as today. AEAD keeps precedence for `PRIVMSG`, so this does not weaken the AEAD conversation.
-- `/keyx <nick>` keeps meaning DH1080. The AEAD exchange is `/keyx -aead <nick>` or `/FiSH.aeadkeyx <nick>`. On a pre-1.2 script, `/keyx -aead Bob` sends a DH1080 notice to the invalid nick `-aead`, which the server rejects with 401. Documentation SHOULD show `/FiSH.aeadkeyx` first for that reason.
-- Stored keys: identical to `/FiSH.setaeadkey`. A `blow.ini` with an exchanged key works with ReefCrypt 1.1.x, which reads wrapped AEAD keys. The 1.1.0 initial AEAD release reads only raw hex if it predates wrapping (the compat fixtures decide this). The exchange adds no per-contact `blow.ini` items.
-- A peer without support: the initiator reports after the timeout `Bob did not answer the AEAD key exchange. Bob's client may not support it, or the messages were blocked. No key was installed, and the conversation is still <plaintext | protected by the ECB/CBC key>.` Nothing falls back to DH1080.
+- `/keyx <nick>` keeps meaning DH1080. Only `/FiSH.aeadkeyx <nick>` starts the AEAD exchange. There is no `/keyx -aead`: on an older script it would send a DH1080 notice to the invalid nick `-aead`.
+- Stored keys: identical to `/FiSH.setaeadkey`, so every release that reads a key stored by that command reads an exchanged key. The `aead_verified` item is ignored by older releases.
+- A peer without support: after the timeout the initiator is told that nobody answered, that the peer may use a client without AEAD key exchange, and that no key was installed. Nothing falls back to DH1080.
 
 ## Downgrade and discovery
 
-- No automatic fallback: an AEAD key exchange never starts DH1080, never installs a legacy key and never sends plaintext. Stripping, delaying or corrupting any message ends in a timeout or an abort that the user sees, with the current protection level stated. An existing AEAD key keeps blocking any fallback for `PRIVMSG` (`fish-aead-v1.md:10`).
+- No automatic fallback: an AEAD key exchange never starts DH1080, never installs a legacy key and never sends plaintext. Stripping, delaying or corrupting any message ends in a timeout or an abort that the user sees, with the statement that no key was installed. The protection of the conversation does not change. An existing AEAD key keeps blocking any fallback for `PRIVMSG` (`fish-aead-v1.md:10`).
 - Forged `ABORT` messages (`declined`, `unsupported_version`, `busy`) are labelled as unauthenticated reports. The client MUST NOT suggest DH1080 as an automatic next step. It MAY mention `/keyx` as a manual, weaker alternative, with the warning that DH1080 gives no integrity and no verification code.
 - No advertisement: v1 adds no capability flag to DH1080 notices, CTCP `VERSION`, `USERINFO` or message tags. Adding a token to `DH1080_INIT` would break the strict regex in every released ReefCrypt script (`fish_10.mrc:291`) and therefore DH1080 with them. An advertisement could also be stripped or forged by the same party that could strip the exchange, so it cannot protect against downgrade, and it would fingerprint users to anyone. Support is discovered only by an explicit user request, answered or not.
 - Version: there is exactly one version, with no negotiation, so there is nothing to downgrade.
@@ -235,33 +235,20 @@ New messages, as seen by each kind of receiver:
 
 ## User interface (mIRC script)
 
-Commands:
-
 ```text
-/keyx -aead [nick]          start an AEAD key exchange (the query nick when omitted)
-/FiSH.aeadkeyx [nick]       same
-/FiSH.aeadaccept <nick>     accept a pending request (needed when a key already exists or the policy is ask)
-/FiSH.aeaddecline <nick>    decline it, sends ABORT declined
-/FiSH.aeadcancel [nick]     cancel an exchange you started or accepted
-/FiSH.aeadverify [target]   show the verification code of the stored AEAD key (query or channel)
-/FiSH.verify [target]       alias of /FiSH.aeadverify
+/FiSH.aeadkeyx [nick]                start an AEAD key exchange (the query nick when omitted)
+/FiSH.aeadaccept [nick]              accept a pending request (a key already exists, or the policy is ask)
+/FiSH.aeaddecline [nick]             decline it, sends ABORT declined
+/FiSH.aeadcancel [nick]              cancel a running exchange
+/FiSH.aeadverify [target] [confirm]  show the verification code of the stored AEAD key, or mark it verified
+/FiSH.verify                         alias of /FiSH.aeadverify
 ```
 
-Messages (wording indicative):
+The same actions are in the menu under *ReefCrypt > AEAD*.
 
-```text
-ReefCrypt started an AEAD key exchange with Bob.
-Bob wants to set up an AEAD key with you. It would replace your current AEAD key.
-  Type /FiSH.aeadaccept Bob within 3 minutes to accept, or ignore this request.
-ReefCrypt established an AEAD key with Bob. Verification code: 850 382 085 019
-  Compare all 12 digits with Bob by voice or in person. Until you do, the IRC server or
-  anyone between you could be reading this conversation.
-  Your ECB/CBC key for Bob is kept for NOTICE. Messages now use AEAD.
-ReefCrypt: Bob did not answer the AEAD key exchange. ... No key was installed. ...
-ReefCrypt: Bob reported that the AEAD key exchange failed (confirmation_failed). This report is not authenticated. No key was installed.
-```
+### Verified mark
 
-Menus: *ReefCrypt > AEAD > Start AEAD key exchange* (queries and nicklist only) and *ReefCrypt > AEAD > Show verification code*.
+A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> confirm` stores `aead_verified` in the section of the contact: the first 8 bytes, in lowercase hexadecimal, of HKDF-SHA-256 with IKM equal to the key, an empty salt and info equal to `"FiSH-AEAD1 verified"`. The mark counts only while it matches the stored key, so replacing the key invalidates it even when an older version did the replacing. Writing or removing the key also removes the mark. A nick change copies it together with the key. While the key of a private contact is unverified, the script shows one reminder per contact and connection.
 
 `blow.ini` options in `[FiSH]`:
 
@@ -270,7 +257,7 @@ Menus: *ReefCrypt > AEAD > Start AEAD key exchange* (queries and nicklist only) 
 | `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Responder policy, see [Accept policy](#accept-policy). |
 | `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before a running exchange expires. Mainly for tests. |
 
-No per-contact items are added.
+The only per-contact item is `aead_verified`.
 
 ## Test vectors
 
@@ -330,46 +317,6 @@ Negative vectors the tests MUST include, with the expected result "abort, nothin
 ## Channels
 
 Channels are out of scope for v1 of the exchange. A group key needs a decision about who belongs to the group. IRC membership is controlled by the server and changes all the time. A pairwise exchange per member would give each pair a different key, while AEAD v1 needs one shared key per channel (`fish-aead-v1.md:7`). A sound later design is key transport: one member generates the channel key with `/FiSH.genaeadkey` and sends it to each member inside an AEAD v1 query that was set up by this exchange and verified with its code. That needs a new authenticated payload type inside AEAD v1 queries, a decision about who may rotate the key, and handling for members who leave. It should be specified separately.
-
-## Implementation plan
-
-Order of work. Each step lands with its tests.
-
-1. New module `fish_10/src/aead_keyx.cpp` and `aead_keyx.h`, with no mIRC dependency: Base64url codec (reuse or share the codec in `aead.cpp:35` and the code around it), body encode and parse, key schedule, SAS, and a state table with injectable RNG and clock. It uses OpenSSL 3.5 `EVP_PKEY_X25519`, `EVP_PKEY_derive`, `EVP_KDF` HKDF (as `aead.cpp:285-303` already does), `EVP_Q_digest`, `EVP_Q_mac` or `HMAC`, `CRYPTO_memcmp` and `OPENSSL_cleanse`.
-2. Unit tests: `tests/aead-keyx-test.cpp` and `tests/test-aead-keyx.ps1`, modelled on `tests/test-aead.ps1` and `tests/aead-test.cpp`, covering all vectors and negative cases above. Add them to `.github/workflows/win32.yml` next to the AEAD tests.
-3. DLL exports in `fish_10/src/fish-main.cpp`. Each takes and returns space-separated tokens, never key material, and checks `s_engineRegistered` like `FiSH_WriteAeadKey10` (`fish-main.cpp:1040`):
-   - `FiSH_AeadKx_Start <cid> <network> <nick> <replace 0|1>` returns `send <text>` or `error <reason>` (`has_aead_key`, `busy`, `rng`, `network`).
-   - `FiSH_AeadKx_Receive <cid> <network> <nick> <text>` returns `ignore`, `send <text>`, `ask <aead|legacy|policy>`, `refused`, `installed <sas> [<text>]`, `failed <reason> [<text>]`, `peer_abort <reason>`, `other_client` or `invalid`.
-   - `FiSH_AeadKx_Accept <cid> <network> <nick>` returns `send <text>` or `error`. `FiSH_AeadKx_Decline` and `FiSH_AeadKx_Cancel <cid> <nick> <reason>` return `send <ABORT text>` or `none`. `FiSH_AeadKx_Expired <cid> <nick>` returns `expired` or `running`. `FiSH_AeadKx_Reset <cid>` clears all entries of a connection.
-   - `FiSH_AeadVerify <network> <target>` returns the 12-digit code or `none`. It reads the key with `GetAeadKey` and wipes it.
-   - Install goes through `CBlowIni::SetAeadKey` (`blowini.cpp:500-525`) after the compare-and-set check. No change to `blowini.cpp` is required. A small `GetAeadKeyHash` helper is optional.
-   - In `OnOutgoingAead`, skip the NOTICE warning for text starting with `DHAEAD1_` (and `DH1080_`) (`fish-main.cpp:651-670`). Keep the legacy `DH` exemption (`fish-main.cpp:875-877`) unchanged. `UnloadDll` wipes the table.
-4. `fish_10.mrc`:
-   - Change `alias keyx` (`fish_10.mrc:261`) to route `-aead` to `FiSH.aeadkeyx`, and leave everything else on `FiSH.DH1080_INIT`.
-   - Add `FiSH.aeadkeyx`, `FiSH.aeadaccept`, `FiSH.aeaddecline`, `FiSH.aeadcancel`, `FiSH.aeadverify` and `FiSH.verify`. Reuse `fish10.dh.peer.valid` (`fish_10.mrc:245-250`), `fish10.aead.ready` and `$network` (`fish_10.mrc:158-163`).
-   - Add a new `on ^*:NOTICE:DHAEAD1_*:?:` handler that does `haltdef` for well-formed tokens from valid peers and calls `FiSH_AeadKx_Receive`. Send replies with `.notice`.
-   - Add timers named like `fish10.dh.timer` with an `aeadkx.` prefix, cancellation in `on NICK` (`fish_10.mrc:343-352`), `on DISCONNECT` (`fish_10.mrc:60-63`) and `on UNLOAD` (`fish_10.mrc:48-52`), plus the menu entries (`fish_10.mrc:564-568`).
-   - The existing DH1080 aliases and handler stay byte-for-byte unchanged.
-5. mIRC e2e (`tests/mirc/run-mirc-e2e.ps1`, after S9):
-   - S10 AEAD key exchange in a query: the same verification code on both sides, `[AEAD]` messages both ways, a wire check that the four notices are plaintext `DHAEAD1_` lines and nothing else.
-   - S11 an existing AEAD key: an `INIT` is not auto-accepted, `/FiSH.aeadaccept` completes, and the key changes on both sides.
-   - S12 a legacy key with `encrypt_notice=1`: the notices go out unencrypted, and afterwards `PRIVMSG` is AEAD while `NOTICE` stays `+OK`.
-   - S13 stripping: an `ircd.py` option drops `DHAEAD1_` lines (or only `CONFIRM`). The initiator reports a timeout, no key is installed on the initiator side, DH1080 is not started, and the mode is unchanged.
-   - S14 tampering: flip a byte in `REPLY` or `REVEAL`. `confirmation_failed`, nothing installed.
-   - S15 simultaneous `/keyx -aead` from both sides: one key results.
-   - S16 cross-version with `-PeerBuild` 1.1.2: Bob shows a plain notice and stores nothing, Alice times out, and a following DH1080 `/keyx` still succeeds.
-   - `ircd.py` needs a small filter hook for S13 and S14. Use `aead_keyx_timeout=30` to keep the run short.
-6. Compatibility matrix (`tests/compat`, `docs/development/tests.md:64-75`): the frame and fixture formats are unchanged, so existing fixtures stay valid and are not regenerated. Add a record that a `blow.ini` key installed by the exchange is read by each listed release that supports wrapped AEAD keys, and add the 1.2.0 row when it is released.
-7. Documentation: publish this file as `docs/fish-aead-keyx-v1.md` and add it to the `mkdocs.yml` nav. Update `docs/usage/key-exchange.md:60` and `docs/usage/aead.md:24`, which say that no exchange provisions AEAD keys. Update `docs/usage/commands.md`, `docs/configuration/blow-ini.md`, `README.md` and the MITM section of `SECURITY.md`, and add a NEWS entry.
-
-## Risks found in the existing code
-
-- The DH1080 private key passes through mIRC script variables and a hash table as text (`fish_10.mrc:281-282,312,321`, `fish-main.cpp:972-1008`). Any other loaded script can read it, and it is not wiped. The AEAD exchange keeps its secrets in the DLL for this reason.
-- `/keyx` to a contact that has an AEAD key prints "NOTICE is not protected by AEAD" for the `DH1080_INIT` notice itself (`fish-main.cpp:651-670`), which is misleading.
-- A DH1080 responder overwrites an existing legacy key without asking (`fish_10.mrc:321-330`). Whoever holds the peer's nick can replace it.
-- The DH1080 tie-break uses `$sorttok` on nicks (`fish_10.mrc:316`), and pending items use `$lower` (`fish_10.mrc:231-233`). Neither follows RFC 1459 case mapping. This is a minor edge case.
-- `FiSH_DelAeadKey10` does not check `s_engineRegistered`, unlike the write and generate exports (`fish-main.cpp:1040,1055,1064-1072`).
-- AEAD commands use `$network` (`fish_10.mrc:158-174`) while legacy keys use the raw `NETWORK` token (`fish_10.mrc:55-68`). The DLL assumes that its `AeadNetworkName` filter matches mIRC's `$network` filtering (`fish-main.cpp:47-58`). If they ever differ, keys installed by the script would not be found by the socket hook. The exchange inherits this assumption and should be tested on a network whose `NETWORK` token contains filtered characters.
 
 ## References
 
