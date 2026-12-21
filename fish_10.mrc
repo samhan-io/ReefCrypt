@@ -46,6 +46,9 @@ alias -l fish10.warn.connected {
 }
 
 on *:UNLOAD:{
+  if ($hget(reefcrypt.fish.runtime,initialized)) .dll %FiSH_dll FiSH_AeadKx_Reset all
+  .timerfish10aeadkx.* off
+  if ($hget(reefcrypt.fish.reminded)) hfree reefcrypt.fish.reminded
   if ($hget(reefcrypt.fish.runtime)) hfree reefcrypt.fish.runtime
   if ($hget(reefcrypt.fish.pending)) hfree reefcrypt.fish.pending
   if ($window(@FiSH-Key)) window -c @FiSH-Key
@@ -58,6 +61,9 @@ raw 005:*:{
 }
 
 on *:DISCONNECT:{
+  if ($hget(reefcrypt.fish.runtime,initialized)) .dll %FiSH_dll FiSH_AeadKx_Reset $cid
+  .timerfish10aeadkx. $+ $cid $+ .* off
+  if ($hget(reefcrypt.fish.reminded)) hdel -w reefcrypt.fish.reminded $+($cid,.*)
   if ($hget(reefcrypt.fish.runtime)) hdel reefcrypt.fish.runtime $+(network.,$cid)
   if ($hget(reefcrypt.fish.pending)) hdel -w reefcrypt.fish.pending $+($cid,:*)
 }
@@ -169,7 +175,10 @@ alias FiSH.setaeadkey {
   if (%aead_key == $null) return
   var %result = $dll(%FiSH_dll,FiSH_WriteAeadKey10,$network %target %aead_key)
   unset %aead_key
-  if (%result == ok) echo -a ReefCrypt saved the AEAD key for %target on $network $+ .
+  if (%result == ok) {
+    fish10.kx.forget %target
+    echo -a ReefCrypt saved the AEAD key for %target on $network $+ .
+  }
   else echo -a ReefCrypt could not save the AEAD key for %target $+ . It needs 64 hexadecimal characters and a writable blow.ini.
 }
 
@@ -182,6 +191,7 @@ alias FiSH.genaeadkey {
     echo -a ReefCrypt could not generate an AEAD key for %target $+ . Check that blow.ini is writable.
     return
   }
+  fish10.kx.forget %target
   echo -ag ReefCrypt generated a new AEAD key for %target on $network $+ : %aead_key
   echo -ag Give this key to the other participants over a separate secure channel. It is not shown again.
   unset %aead_key
@@ -190,7 +200,10 @@ alias FiSH.genaeadkey {
 alias FiSH.removeaeadkey {
   var %target = $fish10.context($1)
   if (!$fish10.aead.ready(%target,removeaeadkey)) return
-  if ($dll(%FiSH_dll,FiSH_DelAeadKey10,$network %target) == ok) echo -a ReefCrypt removed the AEAD key for %target on $network $+ .
+  if ($dll(%FiSH_dll,FiSH_DelAeadKey10,$network %target) == ok) {
+    fish10.kx.forget %target
+    echo -a ReefCrypt removed the AEAD key for %target on $network $+ .
+  }
   else echo -a ReefCrypt could not remove the AEAD key for %target $+ .
 }
 
@@ -334,13 +347,299 @@ alias -l fish10.dh.receive {
   echo -a ReefCrypt established an $iif($4 == 1,CBC,ECB) key with $1 $+ .
 }
 
+; AEAD key exchange (FiSH-AEAD-KX1). The DLL keeps every key and secret and answers
+; "<event> <detail> [<notice text>]". The script only sends the notice text to the peer
+; and tells the user what happened. Keys are stored per network as mIRC reports it ($network).
+
+alias -l fish10.kx.ready {
+  if ($hget(reefcrypt.fish.runtime,initialized)) && ($network != $null) return $true
+  echo -a ReefCrypt requires its DLLs and an IRC network name for the AEAD key exchange.
+  return $false
+}
+
+alias -l fish10.kx.peer {
+  if ($status != connected) || (!$fish10.dh.peer.valid($1)) {
+    echo -a Usage $+ $chr(58) /FiSH. $+ $2 <nick> or /FiSH. $+ $2 in a connected query
+    return $false
+  }
+  return $true
+}
+
+; Nicks are folded like the DLL does (RFC 1459: []\~ equal {}|^).
+alias -l fish10.kx.item {
+  return $+($cid,.,$sha256($replacecs($lower($1),$chr(91),$chr(123),$chr(93),$chr(125),$chr(92),$chr(124),$chr(126),$chr(94))))
+}
+
+alias -l fish10.kx.timer {
+  return $+(fish10aeadkx.,$fish10.kx.item($1))
+}
+
+alias -l fish10.kx.code {
+  return $mid($1,1,3) $mid($1,4,3) $mid($1,7,3) $mid($1,10,3)
+}
+
+alias -l fish10.kx.signal {
+  .signal -n reefcrypt.aeadkx $1-
+}
+
+alias -l fish10.kx.status {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) || (!$fish10.dh.peer.valid($1)) || ($status != connected) return none
+  return $dll(%FiSH_dll,FiSH_AeadKx_Status,$cid $1)
+}
+
+; Arms the timer that reports the expiry of a running exchange.
+alias -l fish10.kx.arm {
+  var %state = $dll(%FiSH_dll,FiSH_AeadKx_Expired,$cid $1)
+  if ($gettok(%state,1,32) == running) .timer $+ $fish10.kx.timer($1) 1 $calc($gettok(%state,2,32) + 1) fish10.kx.expired $1
+  elseif ($gettok(%state,1,32) == expired) fish10.kx.expired.report $1 %state
+}
+
+alias -l fish10.kx.expired {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) return
+  fish10.kx.arm $1
+}
+
+alias -l fish10.kx.expired.report {
+  ; $1 peer, $2 expired, $3 state, $4- ABORT text
+  if ($5 != $null) && ($status == connected) .notice $1 $4-
+  if ($3 == wait_reply) echo -a ReefCrypt AEAD key exchange with $1 timed out without an answer. $1 may use a client without AEAD key exchange. No key was installed.
+  elseif ($3 == wait_confirm) echo -a ReefCrypt AEAD key exchange with $1 timed out before the final confirmation. No key was installed here, but $1 may have saved the new key. Run /FiSH.aeadkeyx $1 again.
+  elseif ($3 == wait_accept) echo -a ReefCrypt AEAD key exchange request from $1 expired. No key was installed.
+  else echo -a ReefCrypt AEAD key exchange with $1 timed out. No key was installed.
+  fish10.kx.signal timeout $1 $3
+}
+
+alias -l fish10.kx.stop {
+  .timer $+ $fish10.kx.timer($1) off
+}
+
+alias -l fish10.kx.reason {
+  if ($1 == declined) return declined the exchange
+  if ($1 == busy) return is busy with another exchange
+  if ($1 == confirmation_failed) return reported that the confirmation did not match
+  if ($1 == unsupported_version) return does not support this exchange version
+  if ($1 == timeout) return reported a timeout
+  if ($1 == cancelled) return cancelled the exchange
+  if ($1 == key_conflict) return kept a key that changed during the exchange
+  return ended the exchange
+}
+
+alias -l fish10.kx.installed {
+  ; $1 peer, $2 verification code
+  fish10.kx.stop $1
+  if ($hget(reefcrypt.fish.reminded)) hadd reefcrypt.fish.reminded $fish10.kx.item($1) 1
+  else hadd -m reefcrypt.fish.reminded $fish10.kx.item($1) 1
+  echo -a ReefCrypt established an AEAD key with $1 on $network $+ . Private messages with $1 are now protected by AEAD.
+  echo -a ReefCrypt verification code for $1 $+ $chr(58) $fish10.kx.code($2)
+  echo -a Compare this code with $1 by voice or another trusted channel. If it matches $+ $chr(44) type /FiSH.aeadverify $1 confirm
+  fish10.kx.signal installed $1 $2
+}
+
+alias -l fish10.kx.failed {
+  ; $1 peer, $2 detail
+  fish10.kx.stop $1
+  if ($2 == confirmation_failed) echo -a ReefCrypt AEAD key exchange with $1 failed: the confirmation did not match. The messages may have been changed on the way. No key was installed.
+  elseif ($2 == key_conflict) echo -a ReefCrypt AEAD key exchange with $1 stopped: the AEAD key for $1 changed during the exchange. The newer key was kept.
+  elseif ($2 == store) echo -a ReefCrypt AEAD key exchange with $1 failed: the key could not be saved. Check that blow.ini is writable.
+  else echo -a ReefCrypt AEAD key exchange with $1 failed. No key was installed.
+  fish10.kx.signal failed $1 $2
+}
+
+; Handles the answer of FiSH_AeadKx_Receive.
+alias -l fish10.kx.handle {
+  var %peer = $1, %event = $2, %detail = $3
+  if ($4 != $null) .notice %peer $4-
+  if (%event == ignore) return
+  if (%event == invalid) echo -a ReefCrypt ignored an invalid AEAD key exchange message from %peer $+ .
+  elseif (%event == unsupported) echo -a ReefCrypt declined an AEAD key exchange from %peer $+ : unsupported version.
+  elseif (%event == busy) {
+    if (%detail == shown) echo -a ReefCrypt declined an AEAD key exchange from %peer because another exchange is running.
+  }
+  elseif (%event == refused) echo -a ReefCrypt ignored an AEAD key exchange request from %peer (aead_keyx_accept is off).
+  elseif (%event == ask) {
+    echo -a ReefCrypt: %peer wants to set up an AEAD key with you on $network by key exchange.
+    if (%detail == aead) echo -a This replaces your current AEAD key for %peer $+ .
+    elseif (%detail == legacy) echo -a You already have a Blowfish key for %peer $+ . After the exchange $+ $chr(44) private messages use AEAD.
+    echo -a Type /FiSH.aeadaccept %peer to accept or /FiSH.aeaddecline %peer to decline.
+    fish10.kx.arm %peer
+  }
+  elseif (%event == reply) {
+    if (%detail == simultaneous) echo -a ReefCrypt: %peer started an AEAD key exchange at the same time. ReefCrypt continues with the exchange of %peer $+ .
+    else echo -a ReefCrypt is answering an AEAD key exchange from %peer $+ .
+    fish10.kx.arm %peer
+  }
+  elseif (%event == reveal) fish10.kx.arm %peer
+  elseif (%event == installed) fish10.kx.installed %peer %detail
+  elseif (%event == other_client) {
+    fish10.kx.stop %peer
+    echo -a ReefCrypt: %peer completed the AEAD key exchange with another client using the same nick. No key was installed.
+  }
+  elseif (%event == failed) fish10.kx.failed %peer %detail
+  elseif (%event == peer_abort) {
+    fish10.kx.stop %peer
+    echo -a ReefCrypt AEAD key exchange with %peer ended: %peer $fish10.kx.reason(%detail) $+ . This report is not authenticated. No key was installed.
+  }
+  elseif (%event == peer_abort_installed) {
+    echo -a ReefCrypt: %peer reported a failed AEAD key exchange ( $+ %detail $+ ) after ReefCrypt saved the new key.
+    echo -a Compare the verification code with /FiSH.aeadverify %peer $+ $chr(44) or run /FiSH.aeadkeyx %peer again.
+  }
+  else echo -a ReefCrypt could not process an AEAD key exchange message from %peer $+ .
+  fish10.kx.signal %event %peer %detail
+}
+
+on ^*:NOTICE:DHAEAD1_*:?:{
+  if (!$hget(reefcrypt.fish.runtime,initialized)) || ($network == $null) return
+  if (!$fish10.dh.peer.valid($nick)) return
+  haltdef
+  ; The DLL checks the exact text: take it from the raw line, which keeps every space.
+  var %text = $1-
+  if ($regex(fish10kx,$rawmsg,/^(?:@\S+ +)?:\S+ +NOTICE +\S+ +:(.*)$/)) var %text = $regml(fish10kx,1)
+  fish10.kx.handle $nick $dll(%FiSH_dll,FiSH_AeadKx_Receive,$cid $network $iif($fish10.network != $null,$fish10.network,-) $nick %text)
+}
+
+alias FiSH.aeadkeyx {
+  var %peer = $fish10.context($1)
+  if (!$fish10.kx.peer(%peer,aeadkeyx)) || (!$fish10.kx.ready) return
+  var %result = $dll(%FiSH_dll,FiSH_AeadKx_Start,$cid $network %peer 0)
+  if ($gettok(%result,2,32) == has_aead_key) {
+    if (!$input(You already have an AEAD key for %peer on $network $+ . Replace it with the key from a new exchange?,yw,$active,ReefCrypt)) {
+      echo -a ReefCrypt kept the AEAD key for %peer $+ .
+      return
+    }
+    var %result = $dll(%FiSH_dll,FiSH_AeadKx_Start,$cid $network %peer 1)
+  }
+  tokenize 32 %result
+  if ($1 == send) {
+    .notice %peer $3-
+    fish10.kx.arm %peer
+    echo -a ReefCrypt started an AEAD key exchange with %peer $+ . Waiting for an answer.
+    fish10.kx.signal start %peer
+  }
+  elseif ($2 == pending) echo -a %peer already asked for an AEAD key exchange. Type /FiSH.aeadaccept %peer or /FiSH.aeaddecline %peer $+ .
+  elseif ($2 == busy) echo -a An AEAD key exchange with %peer is already running.
+  elseif ($2 == full) echo -a Too many AEAD key exchanges are running. Try again later.
+  elseif ($2 == engine) echo -a ReefCrypt is not active. Restart mIRC to start ReefCrypt.
+  else echo -a ReefCrypt could not start an AEAD key exchange with %peer $+ .
+}
+
+alias FiSH.aeadaccept {
+  var %peer = $fish10.context($1)
+  if (!$fish10.kx.peer(%peer,aeadaccept)) || (!$fish10.kx.ready) return
+  tokenize 32 $dll(%FiSH_dll,FiSH_AeadKx_Accept,$cid %peer)
+  if ($1 == send) {
+    .notice %peer $3-
+    fish10.kx.arm %peer
+    echo -a ReefCrypt accepted the AEAD key exchange with %peer $+ .
+    fish10.kx.signal accept %peer
+  }
+  elseif ($2 == none) echo -a No AEAD key exchange request from %peer is waiting.
+  else echo -a ReefCrypt could not accept the AEAD key exchange with %peer $+ .
+}
+
+alias FiSH.aeaddecline {
+  var %peer = $fish10.context($1)
+  if (!$fish10.kx.peer(%peer,aeaddecline)) || (!$fish10.kx.ready) return
+  tokenize 32 $dll(%FiSH_dll,FiSH_AeadKx_Decline,$cid %peer)
+  if ($1 == send) {
+    .notice %peer $3-
+    fish10.kx.stop %peer
+    echo -a ReefCrypt declined the AEAD key exchange with %peer $+ .
+    fish10.kx.signal decline %peer
+  }
+  else echo -a No AEAD key exchange request from %peer is waiting.
+}
+
+alias FiSH.aeadcancel {
+  var %peer = $fish10.context($1)
+  if (!$fish10.kx.peer(%peer,aeadcancel)) || (!$fish10.kx.ready) return
+  tokenize 32 $dll(%FiSH_dll,FiSH_AeadKx_Cancel,$cid %peer cancelled)
+  fish10.kx.stop %peer
+  if ($1 == send) {
+    .notice %peer $3-
+    echo -a ReefCrypt cancelled the AEAD key exchange with %peer $+ . No key was installed.
+    fish10.kx.signal cancel %peer
+  }
+  else echo -a No AEAD key exchange with %peer is running.
+}
+
+; /FiSH.aeadverify [target] [confirm]: shows the verification code of the stored AEAD key.
+; With confirm, marks the key as verified. Changing or removing the key clears the mark.
+alias FiSH.aeadverify {
+  var %confirm = $iif($1 == confirm || $2 == confirm,1,0)
+  var %target = $fish10.context($iif($1 != confirm,$1))
+  if (!$fish10.aead.ready(%target,aeadverify)) return
+  var %result = $dll(%FiSH_dll,FiSH_AeadVerify,$network %target)
+  if (%result == none) {
+    echo -a ReefCrypt has no AEAD key for %target on $network $+ .
+    return
+  }
+  var %code = $gettok(%result,1,32)
+  if ($len(%code) != 12) || (%code !isnum) {
+    echo -a ReefCrypt could not read the AEAD key for %target $+ .
+    return
+  }
+  if (%confirm) {
+    if ($dll(%FiSH_dll,FiSH_AeadVerifyMark,$network %target %code) == ok) {
+      if ($hget(reefcrypt.fish.reminded)) hadd reefcrypt.fish.reminded $fish10.kx.item(%target) 1
+      echo -a ReefCrypt marked the AEAD key for %target as verified (code $fish10.kx.code(%code) $+ ).
+      fish10.kx.signal verified %target %code
+    }
+    else echo -a ReefCrypt could not mark the AEAD key for %target as verified. Check that blow.ini is writable.
+    return
+  }
+  echo -a ReefCrypt AEAD verification code for %target on $network $+ $chr(58) $fish10.kx.code(%code)
+  if ($gettok(%result,2,32) == verified) echo -a You have marked this key as verified.
+  else echo -a This key is not verified. Compare the code with %target by voice or another trusted channel. If it matches $+ $chr(44) type /FiSH.aeadverify %target confirm
+  fish10.kx.signal code %target %code $gettok(%result,2,32)
+}
+
+alias FiSH.verify FiSH.aeadverify $1-
+
+alias -l fish10.menu.aeadverify {
+  if (!$fish10.aead.ready($1,aeadverify)) return
+  var %result = $dll(%FiSH_dll,FiSH_AeadVerify,$network $1)
+  if ($len($gettok(%result,1,32)) != 12) {
+    echo -a ReefCrypt has no AEAD key for $1 on $network $+ .
+    return
+  }
+  if ($input(Does $1 see the verification code $fish10.kx.code($gettok(%result,1,32)) $+ ?,yq,$active,ReefCrypt)) FiSH.aeadverify $1 confirm
+}
+
+; A short reminder, once per contact and session, while the AEAD key is not verified.
+alias -l fish10.kx.remind {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) || ($network == $null) || (!$fish10.dh.peer.valid($1)) return
+  var %item = $fish10.kx.item($1)
+  if ($hget(reefcrypt.fish.reminded,%item)) return
+  var %state = $gettok($dll(%FiSH_dll,FiSH_AeadVerify,$network $1),2,32)
+  if (%state == $null) return
+  hadd -m reefcrypt.fish.reminded %item 1
+  if (%state != unverified) return
+  echo $color(Info text) $iif($query($1),-t $1,-a) *** ReefCrypt: the AEAD key for $1 is not verified. Type /FiSH.aeadverify $1 to compare the verification code.
+  fish10.kx.signal reminder $1
+}
+
+alias -l fish10.kx.forget {
+  if ($hget(reefcrypt.fish.reminded)) hdel reefcrypt.fish.reminded $fish10.kx.item($1)
+}
+
 on *:OPEN:?:*:{
+  fish10.kx.remind $target
   if (!$fish10.enabled(%autokeyx)) || (!$hget(reefcrypt.fish.runtime,initialized)) return
   if ($fish10.network == $null) || (!$fish10.dh.peer.valid($target)) return
   if (!$fish10.contact.key($target)) FiSH.DH1080_INIT $target
 }
 
 on ^*:NICK:{
+  ; A running AEAD key exchange never follows a nick change.
+  if ($hget(reefcrypt.fish.runtime,initialized)) && ($nick != $me) && ($fish10.dh.peer.valid($nick)) {
+    tokenize 32 $dll(%FiSH_dll,FiSH_AeadKx_Cancel,$cid $nick cancelled)
+    if ($1 == send) {
+      fish10.kx.stop $nick
+      .notice $newnick $3-
+      echo -a ReefCrypt cancelled the AEAD key exchange with $nick because $nick changed nick to $newnick $+ .
+      fish10.kx.signal cancel $nick nick
+    }
+  }
   if (%NickTrack != $null) && (!$fish10.enabled(%NickTrack)) return
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   if ($nick == $me) || ($upper($newnick) == $upper($nick)) return
@@ -354,6 +653,7 @@ on ^*:NICK:{
 ; The optional outgoing marker changes the local echo only. A quiet /msg still
 ; passes through the DLL's normal outgoing encryption hook.
 on *:INPUT:*:{
+  if ($query($target)) && ($left($1,1) != $comchar) fish10.kx.remind $target
   if ($fish10.aead.ctcp($1,$2)) {
     echo $color(Info text) -a *** ReefCrypt AEAD: $1 is not supported for $iif($1 == $+($comchar,describe),$2,$target) $+ . The message was not sent.
     halt
@@ -565,6 +865,13 @@ menu status,channel,query,nicklist {
   ..Set AEAD key:FiSH.setaeadkey $fish10.menu.target($1)
   ..Generate AEAD key:FiSH.genaeadkey $fish10.menu.target($1)
   ..Remove AEAD key:FiSH.removeaeadkey $fish10.menu.target($1)
+  ..-
+  ..$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start AEAD key exchange):FiSH.aeadkeyx $fish10.menu.target($1)
+  ..$iif($fish10.kx.status($fish10.menu.target($1)) == wait_accept,Accept AEAD key exchange):FiSH.aeadaccept $fish10.menu.target($1)
+  ..$iif($fish10.kx.status($fish10.menu.target($1)) == wait_accept,Decline AEAD key exchange):FiSH.aeaddecline $fish10.menu.target($1)
+  ..$iif($istok(wait_reply wait_confirm wait_reveal,$fish10.kx.status($fish10.menu.target($1)),32),Cancel AEAD key exchange):FiSH.aeadcancel $fish10.menu.target($1)
+  ..Verify AEAD key:FiSH.aeadverify $fish10.menu.target($1)
+  ..Mark AEAD key as verified:fish10.menu.aeadverify $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start key exchange):keyx $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),CBC key exchange $fish10.contact.state($fish10.menu.target($1),dh1080_cbc,1)):fish10.contact.toggle $fish10.menu.target($1) dh1080_cbc 1
   .$iif($menu == channel,Topic encryption $fish10.contact.state($fish10.menu.target($1),encrypt_topic,0)):fish10.contact.toggle $fish10.menu.target($1) encrypt_topic 0
