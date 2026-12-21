@@ -8,6 +8,9 @@
 
 static constexpr wchar_t ALIAS_ITEM[] = L"Alias";
 static constexpr wchar_t AEAD_KEY_ITEM[] = L"aead_key";
+// Fingerprint of the AEAD key whose verification code the user confirmed. Older versions
+// ignore it, and it stops matching as soon as the key changes.
+static constexpr wchar_t AEAD_VERIFIED_ITEM[] = L"aead_verified";
 static constexpr std::string_view AEAD_WRAP_PREFIX = "+OK ";
 
 template <typename String>
@@ -506,8 +509,13 @@ bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_con
 		|| a_hex.find_first_not_of('0') == std::string::npos))
 		return false;
 
+	const std::string l_section = AeadSection(a_network, a_contact);
 	if(a_hex.empty())
-		return SetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM, nullptr);
+	{
+		const bool l_removed = SetSectionValue(l_section, AEAD_KEY_ITEM, nullptr);
+		SetSectionValue(l_section, AEAD_VERIFIED_ITEM, nullptr);
+		return l_removed;
+	}
 
 	// Store the key wrapped with the blow.ini key, like legacy keys.
 	std::string l_wrapped;
@@ -519,9 +527,30 @@ bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_con
 	l_wrapped.insert(0, AEAD_WRAP_PREFIX);
 	std::wstring l_value(l_wrapped.begin(), l_wrapped.end());
 	WipeString(l_wrapped);
-	const bool l_success = SetSectionValue(AeadSection(a_network, a_contact), AEAD_KEY_ITEM, l_value.c_str());
+	const bool l_success = SetSectionValue(l_section, AEAD_KEY_ITEM, l_value.c_str());
 	WipeString(l_value);
+	// A new key is unverified until the users compare its verification code.
+	if(l_success)
+		SetSectionValue(l_section, AEAD_VERIFIED_ITEM, nullptr);
 	return l_success;
+}
+
+
+std::string CBlowIni::GetAeadVerified(const std::string& a_network, const std::string& a_contact) const
+{
+	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact))
+		return {};
+	return UnicodeToCp(CP_UTF8, GetSectionValue(AeadSection(a_network, a_contact), AEAD_VERIFIED_ITEM));
+}
+
+
+bool CBlowIni::SetAeadVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_tag) const
+{
+	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact)
+		|| a_tag.size() > 64 || a_tag.find_first_not_of("0123456789abcdef") != std::string::npos)
+		return false;
+	const std::wstring l_value(a_tag.begin(), a_tag.end());
+	return SetSectionValue(AeadSection(a_network, a_contact), AEAD_VERIFIED_ITEM, a_tag.empty() ? nullptr : l_value.c_str());
 }
 
 

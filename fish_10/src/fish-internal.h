@@ -53,7 +53,11 @@ public:
 	bool WriteBlowKey(const std::string& a_network, const std::string& a_contact, const std::string& a_value) const;
 	std::string GetAeadKey(const std::string& a_network, const std::string& a_contact) const;
 	bool HasAeadKeyForTarget(const std::string& a_contact) const;
+	// Writing or removing a key also clears its verified mark.
 	bool SetAeadKey(const std::string& a_network, const std::string& a_contact, const std::string& a_hex) const;
+	// The aead_verified fingerprint of a contact ("" when none). An empty tag removes it.
+	std::string GetAeadVerified(const std::string& a_network, const std::string& a_contact) const;
+	bool SetAeadVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_tag) const;
 	bool GetSectionBool(const std::string& a_network, const std::string& a_contact, const wchar_t* a_key, bool a_default) const;
 	bool SetSectionBool(const std::string& a_network, const std::string& a_contact, const wchar_t* a_key, bool a_value) const;
 };
