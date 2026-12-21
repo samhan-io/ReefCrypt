@@ -7,3 +7,4 @@ on *:TEXT:*:*:{ tlog TEXT $nick $iif($chan,$chan,query) $1- }
 on *:ACTION:*:*:{ tlog ACTION $nick $iif($chan,$chan,query) $1- }
 on *:NOTICE:*:*:{ tlog NOTICE $nick $1- }
 on *:NICK:{ tlog NICK $nick $newnick }
+on *:SIGNAL:reefcrypt.aeadkx:{ tlog AEADKX $1- }
