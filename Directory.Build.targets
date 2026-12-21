@@ -1,0 +1,19 @@
+<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <!-- Version shown in the properties of both DLLs. The release workflow passes the version from
+       the tag with /p:ReefCryptVersion=1.2.3 (or 1.2.3-rc1). Other builds are marked as "dev". -->
+  <PropertyGroup>
+    <ReefCryptVersion Condition="'$(ReefCryptVersion)' == ''">0.0.0-dev</ReefCryptVersion>
+    <ReefCryptVersionNumber>$([System.Text.RegularExpressions.Regex]::Match('$(ReefCryptVersion)', '^[0-9]+\.[0-9]+\.[0-9]+(?=-[0-9A-Za-z.]+$|$)'))</ReefCryptVersionNumber>
+    <ReefCryptPrerelease>0</ReefCryptPrerelease>
+    <ReefCryptPrerelease Condition="'$(ReefCryptVersion)' != '$(ReefCryptVersionNumber)'">1</ReefCryptPrerelease>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ResourceCompile>
+      <PreprocessorDefinitions>REEFCRYPT_VERSION=\"$(ReefCryptVersion)\";REEFCRYPT_VERSION_NUMBER=$(ReefCryptVersionNumber.Replace('.', ',')),0;REEFCRYPT_PRERELEASE=$(ReefCryptPrerelease);%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ResourceCompile>
+  </ItemDefinitionGroup>
+  <Target Name="CheckReefCryptVersion" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(ReefCryptVersionNumber)' == ''" Text="ReefCryptVersion '$(ReefCryptVersion)' is not of the form 1.2.3 or 1.2.3-rc1." />
+  </Target>
+</Project>

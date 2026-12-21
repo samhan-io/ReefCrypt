@@ -29,6 +29,9 @@ msbuild .\mirc_fish_10.sln /m /p:Configuration=Release /p:Platform=Win32
 3. MSBuild builds `fish_10` and `fish_inject`. The MinHook source is compiled into
    `fish_inject.dll`.
 
+The file properties of both DLLs show the version `0.0.0-dev`. Add `/p:ReefCryptVersion=1.2.3`
+to set another one.
+
 The build uses headers under `include\openssl` and the import libraries `lib\libcrypto.lib`
 and `lib\libssl.lib`.
 

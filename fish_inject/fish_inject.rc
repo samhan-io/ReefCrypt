@@ -1,0 +1,3 @@
+#define REEFCRYPT_FILE_NAME "fish_inject.dll"
+#define REEFCRYPT_FILE_DESCRIPTION "ReefCrypt connection hooks for mIRC"
+#include "version-info.rc2"

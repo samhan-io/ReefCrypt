@@ -157,6 +157,9 @@
     <ClInclude Include="$(ProjectDir)\src\inject-socket.h" />
     <ClInclude Include="$(ProjectDir)\src\patch.h" />
   </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="fish_inject.rc" />
+  </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
