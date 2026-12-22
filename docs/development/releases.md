@@ -78,13 +78,22 @@ an explicit decision and documentation, not a regenerated fixture.
 
 Run the [tests](tests.md), including the mIRC end-to-end harness, which is not part of CI.
 
-## This documentation
+## Website and manual
 
-The manual is built with MkDocs and Material for MkDocs, and published to GitHub Pages by
-`.github/workflows/docs.yml` when changes to `docs/`, `mkdocs.yml` or the workflow reach `master`.
-To preview it locally:
+`.github/workflows/docs.yml` publishes both to GitHub Pages when they change on `master`:
+
+- the home page, from `website/`, at `https://samhan-io.github.io/ReefCrypt/`,
+- this manual, built from `docs/` with MkDocs and Material for MkDocs, under `manual/`.
+
+After a release, update the roadmap on the home page (`website/index.html`) and in the
+[manual](roadmap.md), and the version named on the manual's first page.
+
+To preview the whole site locally:
 
 ```powershell
 pip install -r .github/docs-requirements.txt
-mkdocs serve
+python scripts/build-site.py
+python -m http.server 8000 -d site
 ```
+
+`mkdocs serve` shows the manual alone.

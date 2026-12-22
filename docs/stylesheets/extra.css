@@ -1,0 +1,21 @@
+/* Colours of the ReefCrypt website. */
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #0c3a42;
+  --md-primary-fg-color--dark: #06181c;
+  --md-typeset-a-color: #0b6f66;
+  --md-accent-fg-color: #b23a1b;
+}
+[data-md-color-scheme="slate"] {
+  --md-hue: 190;
+  --md-primary-fg-color: #0c262c;
+  --md-primary-fg-color--dark: #06181c;
+  --md-default-bg-color: #06181c;
+  --md-code-bg-color: #0c262c;
+  --md-typeset-a-color: #5fd0bb;
+  --md-accent-fg-color: #ff8566;
+}
+[data-md-color-scheme="slate"] .md-typeset .md-button--primary {
+  background-color: #ff8566;
+  border-color: #ff8566;
+  color: #24100a;
+}

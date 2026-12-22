@@ -24,7 +24,7 @@
 | `/FiSH.verify` | Same as `/FiSH.aeadverify`. |
 | `/FiSH.prefix [prefix]` | Shows the plaintext prefix, or sets it. |
 | `/FiSH.showmyip` | Shows your public IP address, using the `MyIP_service` setting. |
-| `/FiSH.checkupdate` | Checks whether a newer version of ReefCrypt is available. |
+| `/FiSH.checkupdate` | Checks whether a newer version of ReefCrypt is available (1.3 or later). |
 | `/fishdebug [copy]` | Prints diagnostics. With `copy`, also copies them to the clipboard. |
 
 For `showkey`, `removekey`, `setaeadkey`, `genaeadkey` and `removeaeadkey`, ReefCrypt uses the
@@ -92,8 +92,8 @@ The `[On]` and `[Off]` labels show the current state.
 | Open blow.ini | Opens `blow.ini`. |
 | Show diagnostics | `/fishdebug` |
 | Copy diagnostics | `/fishdebug copy` |
-| Check for a new version | `/FiSH.checkupdate` |
-| About ReefCrypt | Opens this manual in your browser. |
+| Check for a new version | `/FiSH.checkupdate` (1.3 or later) |
+| About ReefCrypt | Opens the ReefCrypt website in your browser. |
 
 !!! note "The outgoing marker"
     The outgoing marker changes how your **own** message is echoed in your window. It does
