@@ -892,7 +892,7 @@ static size_t LegacyPlaintextCapacity(bool a_cbc, size_t a_length)
 }
 
 
-static char* SuppressFailedEncryption(const std::string& a_target, const char* a_reason)
+static char* SuppressFailedEncryption(const std::string& a_target, const std::string& a_reason)
 {
 	const std::string l_msg = "*** ReefCrypt: message to " + SafeName(a_target) + " NOT sent: " + a_reason;
 	::OutputDebugStringA(("ReefCrypt: " + l_msg + "\n").c_str());
@@ -915,6 +915,35 @@ static bool IsKeyExchangeNotice(std::string_view a_text)
 }
 
 
+// WALLCHOPS and its variants are notices to some members of a channel. Servers may add text in
+// front, so recipients could not decrypt them: refuse them where a notice would be encrypted.
+static char* OnOutgoingWallchops(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
+{
+	const size_t l_cmdStart = FindCommand(a_line);
+	if(l_cmdStart == std::string_view::npos)
+		return nullptr;
+	const size_t l_cmdEnd = a_line.find(' ', l_cmdStart);
+	const std::string l_cmd(a_line.substr(l_cmdStart, l_cmdEnd - l_cmdStart));
+	if(_stricmp(l_cmd.c_str(), "WALLCHOPS") && _stricmp(l_cmd.c_str(), "WALLHOPS") && _stricmp(l_cmd.c_str(), "WALLVOICES"))
+		return nullptr;
+	const size_t l_targetStart = a_line.find_first_not_of(' ', l_cmdEnd);
+	if(l_targetStart == std::string_view::npos)
+		return nullptr;
+	const std::string l_target(a_line.substr(l_targetStart, a_line.find_first_of(" \r\n", l_targetStart) - l_targetStart));
+	for(size_t l_start = 0, l_comma = 0; l_comma != std::string::npos; l_start = l_comma + 1)
+	{
+		l_comma = l_target.find(',', l_start);
+		const std::string l_name = l_target.substr(l_start, l_comma - l_start);
+		if(l_name.empty())
+			continue;
+		if(a_ini.HasAeadKeyForTarget(l_name) || (a_ini.GetBool(L"process_outgoing", true) && a_ini.GetBool(L"encrypt_notice", false)
+			&& FindTargetKey(a_ini, SocketNetwork(a_socket), l_name).Exists()))
+			return SuppressFailedEncryption(l_target, l_cmd + " cannot be encrypted. Use /notice @#channel instead");
+	}
+	return nullptr;
+}
+
+
 /* called from fish_inject.dll */
 char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
@@ -925,6 +954,9 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 	if(char* l_aead = OnOutgoingAead(a_socket, std::string_view(a_line, a_len), *l_ini))
 		return l_aead;
+
+	if(char* l_blocked = OnOutgoingWallchops(a_socket, std::string_view(a_line, a_len), *l_ini))
+		return l_blocked;
 
 	if(!l_ini->GetBool(L"process_outgoing", true))
 		return nullptr;

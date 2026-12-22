@@ -463,7 +463,14 @@ static void TestTargetNames()
 	}
 	Check(Unchanged(l_irc, "CNOTICE Bob,Al #open :DH1080_INIT abc"), "a key exchange notice to a list");
 
+	for(const std::string l_cmd : {"WALLCHOPS", "wallhops", ":me  WALLVOICES ", "@label=1 WALLCHOPS"})
+	{
+		Check(Blocked(l_irc, l_cmd + " #ecb :secret") && Blocked(l_irc, l_cmd + " #open,@#ecb secret"), l_cmd + " is blocked");
+		Check(Unchanged(l_irc, l_cmd + " #open :text") && Unchanged(l_irc, l_cmd), l_cmd + " without a key is unchanged");
+	}
+
 	GetBlowIni()->SetInt(L"encrypt_notice", 0);
+	Check(Unchanged(l_irc, "WALLCHOPS #ecb :text"), "encrypt_notice=0 applies to WALLCHOPS");
 	for(const std::string l_target : {"@#ecb", "Bob@srv", "#ecb"})
 		Check(Unchanged(l_irc, "NOTICE " + l_target + " :text"), "encrypt_notice=0 applies to " + l_target);
 	Check(Unchanged(l_irc, "CNOTICE Bob,Al #open :text"), "encrypt_notice=0 applies to CNOTICE");
@@ -493,6 +500,7 @@ static void TestAeadTargets()
 		}
 		Check(Unchanged(l_irc, "NOTICE " + l_target + " :DHAEAD1_INIT abc"), "AEAD: key exchange notice to " + l_target);
 	}
+	Check(Blocked(l_irc, "WALLCHOPS #aead :secret"), "AEAD: WALLCHOPS is blocked");
 	CheckSent(l_irc, "NOTICE @#dual :secret", "NOTICE @#dual :", "dual-key", false);
 	GetBlowIni()->SetInt(L"encrypt_notice", 0);
 	Check(Blocked(l_irc, "NOTICE @#dual :secret"), "AEAD: encrypt_notice=0 blocks a notice to a status target");
@@ -564,7 +572,7 @@ static void TestPlainPrefix()
 	for(const wchar_t* l_value : {static_cast<const wchar_t*>(nullptr), L"\"+p \""})
 	{
 		l_set(l_value);
-		Check(GetBlowIni()->GetString(L"plain_prefix", L"+p ") == "+p ", "the default prefix keeps its space");
+		Check(PlainPrefix(*GetBlowIni()) == "+p ", "the default prefix keeps its space");
 		CheckSent(l_irc, l_head + "+picard secret", l_head, "ecb-key", false, "+picard secret");
 		CheckSent(l_irc, l_head + "+p", l_head, "ecb-key", false, "+p");
 		Check(l_irc.Send(l_head + "+p text") == l_head + "text\n", "the default prefix works");
