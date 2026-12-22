@@ -1880,6 +1880,18 @@ MIRC_DLL_EXPORT(FiSH_GetVersion)
 	return MIRC_RET_DATA_RETURN;
 }
 
+/* release version such as 1.2.0 or 1.2.0-rc1, set by Directory.Build.targets */
+#ifndef REEFCRYPT_VERSION
+#define REEFCRYPT_VERSION "0.0.0-dev"
+#endif
+
+MIRC_DLL_EXPORT(FiSH_GetReleaseVersion)
+{
+	strcpy_s(data, s_maxMircReturnBytes, REEFCRYPT_VERSION);
+
+	return MIRC_RET_DATA_RETURN;
+}
+
 MIRC_DLL_EXPORT(FiSH_WriteAlias10)
 {
 	if(!data || !*data)

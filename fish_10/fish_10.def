@@ -19,6 +19,7 @@ EXPORTS
 	INI_SetSectionBool
 	NetworkDebugInfo
 	FiSH_GetVersion
+	FiSH_GetReleaseVersion
 	FiSH_WriteAlias10
 	FiSH_WriteAeadKey10
 	FiSH_DelAeadKey10
