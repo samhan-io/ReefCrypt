@@ -76,13 +76,40 @@ public static class E2EWin {
     static string Text(IntPtr h) { var s = new StringBuilder(256); GetWindowText(h, s, 256); return s.ToString(); }
     static string Cls(IntPtr h) { var s = new StringBuilder(128); GetClassName(h, s, 128); return s.ToString(); }
 
+    // The dialog for the master password is driven by its scenarios and never clicked away.
+    const string PasswordTitle = "ReefCrypt master password";
+    [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] static extern IntPtr SendText(IntPtr h, uint m, IntPtr w, string l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] static extern IntPtr ReadText(IntPtr h, uint m, IntPtr w, StringBuilder l);
+
+    public static IntPtr PasswordDialog(uint pid) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h) && Cls(h) == "#32770" && Text(h) == PasswordTitle) found = h;
+            return true;
+        }, IntPtr.Zero);
+        return found;
+    }
+    // One character message for each letter, like the keyboard.
+    public static void TypeInto(IntPtr dialog, int id, string text) {
+        var field = GetDlgItem(dialog, id);
+        SendText(field, 0x000C, IntPtr.Zero, "");
+        foreach (var c in text) SendMessage(field, 0x0102, (IntPtr)c, (IntPtr)1);
+    }
+    public static string ReadControl(IntPtr dialog, int id) {
+        var s = new StringBuilder(512); ReadText(GetDlgItem(dialog, id), 0x000D, (IntPtr)512, s); return s.ToString();
+    }
+    public static void Check(IntPtr dialog, int id) { SendMessage(GetDlgItem(dialog, id), 0x00F1, (IntPtr)1, IntPtr.Zero); }
+    public static void Press(IntPtr dialog, int id) { PostMessage(GetDlgItem(dialog, id), 0x00F5, IntPtr.Zero, IntPtr.Zero); }
+
     // Clicks one button of the first visible dialog-like top-level window of the process.
     // 'prefer' lists button captions in priority order. Returns the caption clicked, or "".
     public static string Click(uint pid, string[] prefer) {
         var tops = new List<IntPtr>();
         EnumWindows((h, l) => {
             uint p; GetWindowThreadProcessId(h, out p);
-            if (p == pid && IsWindowVisible(h) && !Cls(h).StartsWith("mIRC")) tops.Add(h);
+            if (p == pid && IsWindowVisible(h) && !Cls(h).StartsWith("mIRC") && Text(h) != PasswordTitle) tops.Add(h);
             return true;
         }, IntPtr.Zero);
         foreach (var t in tops) {
@@ -412,6 +439,40 @@ function Test-AeadQuery {
     else { Report FAIL 'messages were not AEAD frames on the wire' }
 }
 
+# ---------------------------------------------------------------- master password helpers
+# Control numbers of fish_10/src/master_ids.h.
+$Pw = @{ OK = 1; Cancel = 2; Password = 2001; New = 2002; Repeat = 2003; Understood = 2004; Status = 2007 }
+function Get-MasterStatus($Inst) { Invoke-Mc $Inst '$dll(%FiSH_dll,FiSH_Master_Status,x)' -Eval }
+function Wait-PasswordDialog($Inst) {
+    [void](Wait-Until { $script:tmp = [E2EWin]::PasswordDialog([uint32]$Inst.Pid); $script:tmp -ne [IntPtr]::Zero } 15)
+    if ($script:tmp -eq [IntPtr]::Zero) { throw 'the password dialog did not open' }
+    return $script:tmp
+}
+function Wait-NoPasswordDialog($Inst) { Wait-Until { [E2EWin]::PasswordDialog([uint32]$Inst.Pid) -eq [IntPtr]::Zero } 20 }
+# Types into the dialog and presses its button. Returns the message in the dialog, or '' when it closed.
+function Submit-Password($Inst, $Dialog, [string]$Password, [string]$New) {
+    if ($Password) { [E2EWin]::TypeInto($Dialog, $Pw.Password, $Password) }
+    if ($New) {
+        foreach ($id in $Pw.New, $Pw.Repeat) { [E2EWin]::TypeInto($Dialog, $id, $New) }
+        [E2EWin]::Check($Dialog, $Pw.Understood)
+    }
+    [E2EWin]::Press($Dialog, $Pw.OK)
+    [void](Wait-Until {
+            if ([E2EWin]::PasswordDialog([uint32]$Inst.Pid) -eq [IntPtr]::Zero) { $script:tmp = ''; return $true }
+            $script:tmp = [E2EWin]::ReadControl($Dialog, $Pw.Status)
+            return ($script:tmp -and $script:tmp -ne 'Please wait...')
+        } 20)
+    return $script:tmp
+}
+function Read-BlowIni($Inst) { [IO.File]::ReadAllText((Join-Path $Inst.Dir 'blow.ini'), [Text.Encoding]::Latin1) }
+# Both directions in every channel of the master password scenarios.
+function Test-MasterChannels([string]$When) {
+    foreach ($chan in $script:MasterChans) {
+        $m = New-Marker 'mpa'; [void](Send-Expect "${When}: alice -> bob in $chan" $script:A "/msg $chan hello $m" $script:B "TEXT Alice $chan .*$m")
+        $m = New-Marker 'mpb'; [void](Send-Expect "${When}: bob -> alice in $chan" $script:B "/msg $chan hello $m" $script:A "TEXT $($script:B.Nick) $chan .*$m")
+    }
+}
+
 # ---------------------------------------------------------------- instances
 function New-Instance([string]$Name, [string]$BuildDir, [string]$Nick) {
     $dir = Join-Path $Work $Name
@@ -463,19 +524,32 @@ load=1
 "@
     [IO.File]::WriteAllText((Join-Path $dir 'mirc.ini'), ($mircIni -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 
-    $exe = Join-Path $dir 'mirc.exe'
-    Start-Process -FilePath $exe -ArgumentList '-portable' -WorkingDirectory $dir | Out-Null
-    $proc = $null
-    [void](Wait-Until { $script:tmp = Get-Process mirc -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Select-Object -First 1; [bool]$script:tmp } 20)
-    $proc = $script:tmp
-    if (-not $proc) { throw "mIRC for $Name did not start." }
-    $inst = [pscustomobject]@{ Name = $Name; Dir = $dir; Pid = $proc.Id; Nick = $Nick; Build = $BuildDir }
+    $inst = [pscustomobject]@{ Name = $Name; Dir = $dir; Pid = 0; Nick = $Nick; Build = $BuildDir }
+    Start-Mirc $inst
     $script:Insts.Add($inst)
-
-    # Wait until mIRC answers (the About / Options dialogs are clicked away meanwhile).
-    $ok = Wait-Until { (Invoke-Mc $inst '$version' -Eval -TimeoutSec 4) -match '^\d' } 40
-    if (-not $ok) { throw "mIRC for $Name never became ready." }
     return $inst
+}
+
+function Start-Mirc($Inst) {
+    $exe = Join-Path $Inst.Dir 'mirc.exe'
+    $script:tmp = $null
+    Start-Process -FilePath $exe -ArgumentList '-portable' -WorkingDirectory $Inst.Dir | Out-Null
+    [void](Wait-Until { $script:tmp = Get-Process mirc -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Select-Object -First 1; [bool]$script:tmp } 20)
+    if (-not $script:tmp) { throw "mIRC for $($Inst.Name) did not start." }
+    $Inst.Pid = $script:tmp.Id
+    # Wait until mIRC answers (the About / Options dialogs are clicked away meanwhile).
+    $ok = Wait-Until { (Invoke-Mc $Inst '$version' -Eval -TimeoutSec 4) -match '^\d' } 40
+    if (-not $ok) { throw "mIRC for $($Inst.Name) never became ready." }
+}
+
+# Ends mIRC like a user does and starts it again in the same folder.
+function Restart-Mirc($Inst) {
+    $old = Get-Process -Id $Inst.Pid
+    [void](Invoke-Mc $Inst '/exit -n' -TimeoutSec 5)
+    if (-not $old.WaitForExit(15000)) { throw "mIRC for $($Inst.Name) did not exit." }
+    Start-Mirc $Inst
+    # The start event of the script comes after the About window was closed.
+    if (-not (Wait-Until { [int](Invoke-Mc $Inst '$dll(0)' -Eval) -ge 2 } 20)) { throw "$($Inst.Name): ReefCrypt did not start with mIRC." }
 }
 
 function Initialize-FiSH($Inst) {
@@ -1370,6 +1444,138 @@ try {
         if (Test-Shown $B '*the post-quantum offer was removed on the way*') { Report PASS 'bob is told that the offer was removed' } else { Report FAIL 'bob is not told that the offer was removed' }
         if (@(Wire-Since $w0 | Where-Object { $_ -match 'DH1080_' }).Count -eq 0) { Report PASS 'there is no fallback to DH1080' } else { Report FAIL 'DH1080 was started' }
         Set-Hybrid $A 'off'; Set-Hybrid $B 'off'
+    }
+
+    # ---- 35
+    $aliceHasMaster = Test-Export $Build 'FiSH_Master_Dialog'
+    $password = 'zz one ' + (New-Marker 'pw' -Plain); $password2 = 'zz two ' + (New-Marker 'pw' -Plain)
+    $script:MasterChans = @('#mpecb', '#mpcbc') + @(if ($aeadBoth) { '#mpaead' })
+    Scenario 'S35 master password: turn on, restart, locked, unlock' {
+        if (-not $aliceHasMaster) { Report SKIP 'alice build has no master password'; return }
+        $script:Markers.Add($password)
+        foreach ($chan in $MasterChans + '#mpopen') { if (-not (Join-Chan $chan)) { Report FAIL "both clients joined $chan"; return } }
+        foreach ($i in $A, $B) {
+            if (-not ((Set-LegacyKey $i '#mpecb' 'ecb:mpecbkey123') -and (Set-LegacyKey $i '#mpcbc' 'cbc:mpcbckey456'))) { Report FAIL "$($i.Nick) stored the keys"; return }
+        }
+        [void](Invoke-Mc $A "/FiSH.setkey $($B.Nick) ecb:mpquerykey789"); [void](Invoke-Mc $B '/FiSH.setkey Alice ecb:mpquerykey789')
+        if ($aeadBoth -and -not (Share-AeadKey '#mpaead' '#mpaead')) { Report FAIL 'could not install the AEAD key'; return }
+
+        [void](Invoke-Mc $A '/FiSH.masterpassword set')
+        $d = Wait-PasswordDialog $A
+        $m = New-Marker 'dlg' -Plain
+        [void](Send-Expect 'mIRC handles the network while the dialog is open' $B "/msg #mpopen hello $m" $A "TEXT $($B.Nick) #mpopen .*$m")
+        $status = Submit-Password $A $d '' $password
+        if ($status -eq '' -and (Get-MasterStatus $A) -eq 'unlocked' -and (Test-Shown $A '*set the master password and protected*')) { Report PASS 'the master password is set' }
+        else { Report FAIL "the master password was not set (dialog '$status', state '$(Get-MasterStatus $A)')"; return }
+        $ini = Read-BlowIni $A
+        if ($ini -match '(?m)^master=1,65536,3,4,' -and $ini -notmatch '(?m)^(key|aead_key)=(?!\+MP1 )') { Report PASS 'every key in blow.ini is protected' } else { Report FAIL 'blow.ini has keys that are not protected' }
+        Test-MasterChannels 'unlocked'
+
+        Restart-Mirc $A
+        $d = Wait-PasswordDialog $A
+        Report PASS 'the dialog opens by itself after a restart'
+        Connect-Inst $A
+        Report PASS 'mIRC connects while the dialog is open'
+        [E2EWin]::Press($d, $Pw.Cancel)
+        if ((Wait-NoPasswordDialog $A) -and (Get-MasterStatus $A) -eq 'locked' -and (Test-Shown $A '*the keys stay locked*')) { Report PASS 'cancel leaves the keys locked' } else { Report FAIL 'cancel did not leave the keys locked' }
+        foreach ($chan in $MasterChans + '#mpopen') { if (-not (Join-Chan $chan)) { Report FAIL "both clients joined $chan after the restart"; return } }
+
+        $w0 = @(Get-WireOut).Count
+        foreach ($target in $MasterChans + $B.Nick) {
+            foreach ($cmd in '/msg {0} {1}', '/msg {0} +p {1}', '/describe {0} {1}', '/notice {0} {1}', '/raw PRIVMSG {0} :{1}', '/topic {0} {1}') {
+                if ($cmd -like '/topic*' -and $target -notlike '#*') { continue }
+                [void](Invoke-Mc $A ($cmd -f $target, (New-Marker 'lock')))
+            }
+        }
+        $typed = New-Marker 'typed'
+        [void](Invoke-Mc $A "/editbox -n $($MasterChans[0]) $typed")
+        $m = New-Marker 'open' -Plain
+        [void](Send-Expect 'locked: a channel without a key works' $A "/msg #mpopen hello $m" $B "TEXT Alice #mpopen .*$m")
+        $sent = @(Wire-Since $w0 | Where-Object { $_ -match ' (PRIVMSG|NOTICE|TOPIC) ' -and $_ -notmatch ' PRIVMSG #mpopen ' })
+        if ($sent.Count -eq 0) { Report PASS 'locked: nothing is sent to targets with a key' } else { Report FAIL "locked: sent $($sent -join ' / ')" }
+        if ((Invoke-Mc $A ('$fline(' + $MasterChans[0] + ',*NOT sent: the keys are locked*,0)') -Eval) -ge 1 -and [int](Invoke-Mc $A ('$fline(' + $MasterChans[0] + ',*' + $typed + '*,0)') -Eval) -eq 0) { Report PASS 'locked: a typed message is not shown as sent' }
+        else { Report FAIL 'locked: a typed message is shown as sent, or without an explanation' }
+        foreach ($chan in $MasterChans) {
+            $m = New-Marker 'lin'
+            [void](Send-Expect "locked: an incoming message in $chan stays encrypted" $B "/msg $chan hello $m" $A "TEXT $($B.Nick) $chan \[LOCKED\] \+(OK|FISH-AEAD1) ")
+        }
+        $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $B '/FiSH.removekey Alice')
+        [void](Invoke-Mc $B '/keyx Alice')
+        [void](Invoke-Mc $A "/keyx $($B.Nick)")
+        [void](Wait-Until { @(Wire-Since $w0 | Where-Object { $_ -match ' :DH1080_INIT ' }).Count -ge 1 } 5)
+        Start-Sleep -Seconds 1
+        if (@(Wire-Since $w0 | Where-Object { $_ -match 'DH1080_INIT' }).Count -eq 1 -and @(Wire-Since $w0 | Where-Object { $_ -match 'DH1080_FINISH' }).Count -eq 0) { Report PASS 'locked: no key exchange is started or answered' }
+        else { Report FAIL 'locked: a key exchange was started or answered' }
+        [void](Invoke-Mc $B '/FiSH.setkey Alice ecb:mpquerykey789')
+        $oldNick = $B.Nick; $newNick = "Mp$($oldNick)"
+        [void](Invoke-Mc $B "/nick $newNick"); $B.Nick = $newNick
+        [void](Wait-Until { (Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_KeyState10,' + "$Net $newNick" + ')') -Eval) -match '^(legacy|both)$' } 5)
+        [void](Invoke-Mc $A "/msg $newNick $(New-Marker 'nick')")
+        [void](Invoke-Mc $A '/fishdebug')
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        if (Test-Shown $A '*Test result locked*') { Report PASS 'locked: fishdebug says so' } else { Report FAIL 'locked: fishdebug does not say so' }
+
+        [void](Invoke-Mc $A '/FiSH.unlock')
+        $d = Wait-PasswordDialog $A
+        $status = Submit-Password $A $d 'zz not the password' ''
+        if ($status -ceq 'Wrong password.' -and (Get-MasterStatus $A) -eq 'locked') { Report PASS 'a wrong password is refused' } else { Report FAIL "wrong password: dialog '$status', state '$(Get-MasterStatus $A)'" }
+        $status = Submit-Password $A $d $password ''
+        if ($status -eq '' -and (Get-MasterStatus $A) -eq 'unlocked') { Report PASS 'the password unlocks the keys' } else { Report FAIL "unlock: dialog '$status', state '$(Get-MasterStatus $A)'"; return }
+        Test-MasterChannels 'unlocked after the restart'
+        $m = New-Marker 'nickq'; [void](Send-Expect 'the key followed a nick change while locked' $A "/msg $newNick hello $m" $B "TEXT Alice query .*$m")
+        [void](Invoke-Mc $B "/nick $oldNick"); $B.Nick = $oldNick
+        [void](Wait-Until { (Invoke-Mc $B '$me' -Eval) -eq $oldNick } 5)
+    }
+
+    # ---- 36
+    Scenario 'S36 master password: change, wrong password, turn off' {
+        if (-not $aliceHasMaster) { Report SKIP 'alice build has no master password'; return }
+        if ((Get-MasterStatus $A) -ne 'unlocked') { Report FAIL 'S35 did not leave the keys unlocked'; return }
+        $script:Markers.Add($password); $script:Markers.Add($password2)
+        [void](Invoke-Mc $A '/FiSH.masterpassword change')
+        $d = Wait-PasswordDialog $A
+        $status = Submit-Password $A $d 'zz not the password' $password2
+        if ($status -ceq 'Wrong password.') { Report PASS 'change: a wrong old password is refused' } else { Report FAIL "change: dialog '$status'" }
+        $status = Submit-Password $A $d $password ''
+        if ($status -eq '' -and (Test-Shown $A '*changed the master password*')) { Report PASS 'the password is changed' } else { Report FAIL "change: dialog '$status'"; return }
+
+        [void](Invoke-Mc $A '/FiSH.lock')
+        if ((Get-MasterStatus $A) -eq 'locked') { Report PASS '/FiSH.lock locks the keys' } else { Report FAIL '/FiSH.lock did not lock the keys' }
+        [void](Invoke-Mc $A "/msg $($MasterChans[0]) $(New-Marker 'lock')")
+        [void](Invoke-Mc $A '/FiSH.unlock something')
+        Start-Sleep -Seconds 2
+        if ([E2EWin]::PasswordDialog([uint32]$A.Pid) -eq [IntPtr]::Zero -and (Test-Shown $A '*do not type a password here*')) { Report PASS 'text behind /FiSH.unlock is refused with a warning' } else { Report FAIL 'text behind /FiSH.unlock is not refused' }
+        [void](Invoke-Mc $A '/FiSH.unlock')
+        $d = Wait-PasswordDialog $A
+        $status = Submit-Password $A $d $password ''
+        if ($status -ceq 'Wrong password.') { Report PASS 'the old password no longer works' } else { Report FAIL "old password: dialog '$status'" }
+        $status = Submit-Password $A $d $password2 ''
+        if ($status -eq '' -and (Get-MasterStatus $A) -eq 'unlocked') { Report PASS 'the new password unlocks the keys' } else { Report FAIL "new password: dialog '$status'"; return }
+        Test-MasterChannels 'changed'
+
+        [void](Invoke-Mc $A '/FiSH.masterpassword remove')
+        $d = Wait-PasswordDialog $A
+        $status = Submit-Password $A $d $password ''
+        if ($status -ceq 'Wrong password.' -and (Get-MasterStatus $A) -eq 'unlocked') { Report PASS 'remove: a wrong password is refused' } else { Report FAIL "remove: dialog '$status'" }
+        $status = Submit-Password $A $d $password2 ''
+        $ini = Read-BlowIni $A
+        if ($status -eq '' -and (Get-MasterStatus $A) -eq 'off' -and $ini -notmatch '\+MP1 |(?m)^master=' -and $ini -match '(?m)^key=\+OK ') { Report PASS 'the password is removed, and the keys are stored as before' } else { Report FAIL "remove: dialog '$status', state '$(Get-MasterStatus $A)'"; return }
+        Test-MasterChannels 'removed'
+
+        # Neither password is in a variable, a log, a setting or any other file of mIRC.
+        [void](Invoke-Mc $A '/saveini'); [void](Invoke-Mc $A '/flushini mirc.ini')
+        $found = @(Get-ChildItem -LiteralPath $A.Dir -Recurse -File | Where-Object {
+                try {
+                    $fs = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+                    try { $bytes = [byte[]]::new($fs.Length); $fs.ReadExactly($bytes) } finally { $fs.Dispose() }
+                } catch { return $false }
+                $text = [Text.Encoding]::Latin1.GetString($bytes) -replace "`0"
+                $text.Contains($password) -or $text.Contains($password2)
+            })
+        if ($found.Count -eq 0 -and [int](Invoke-Mc $A '$var(*,0)' -Eval) -gt 0) { Report PASS 'no file of mIRC has a password' } else { Report FAIL "a password is in $($found.Name -join ', ')" }
+        $lines = [int](Invoke-Mc $A '$fline(Status Window,*zz one*,0)' -Eval) + [int](Invoke-Mc $A '$fline(Status Window,*zz two*,0)' -Eval)
+        if ($lines -eq 0) { Report PASS 'no window shows a password' } else { Report FAIL 'a window shows a password' }
     }
     $script:Sc = 'summary'
     $failed = $false
