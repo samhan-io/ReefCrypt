@@ -57,6 +57,10 @@ jobs:
         shell: pwsh
         run: ./tests/test-aead.ps1
 
+      - name: Test AEAD lines
+        shell: pwsh
+        run: ./tests/test-aead-lines.ps1
+
       - name: Test the key list
         shell: pwsh
         run: ./tests/test-key-list.ps1
