@@ -1101,7 +1101,7 @@ try {
         $kind = if ($bobSealsNotices) { 'ACTION' } else { 'TEXT' }
         $star = if ($bobSealsNotices) { '' } else { '\x02\x02\* ' }
         $m = New-Marker 'actme'; [void](Send-Expect "typed /me in the channel arrives as $kind" $A "/editbox -n #act /me waves $m" $B "$kind Alice #act \[AEAD\] ${star}waves $m$")
-        if ((Invoke-Mc $A '$strip($line(#act,$line(#act,0)))' -Eval) -match "\* Alice waves $m$") { Report PASS 'mIRC shows the own action as it was sent' } else { Report FAIL 'the own action is not shown' }
+        if ((Invoke-Mc $A '$strip($line(#act,$line(#act,0)))' -Eval) -match "\* @?Alice waves $m$") { Report PASS 'mIRC shows the own action as it was sent' } else { Report FAIL 'the own action is not shown' }
         $m = New-Marker 'actdesc'; [void](Send-Expect "/describe to the query arrives as $kind" $A "/describe $($B.Nick) waves $m" $B "$kind Alice query \[AEAD\] ${star}waves $m$")
         if ($bobSealsNotices) {
             $m = New-Marker 'actback'; [void](Send-Expect 'typed /me from bob in the channel' $B "/editbox -n #act /me nods $m" $A "ACTION $($B.Nick) #act \[AEAD\] nods $m$")
@@ -1138,7 +1138,8 @@ try {
         if (-not (Share-AeadKey '#nta' '#nta') -or -not (Share-AeadKey '#ntb' '#ntb') -or -not (Share-AeadKey $B.Nick 'Alice')) { Report FAIL 'could not provision the AEAD keys'; return }
         $hint = "*NOTICE to $($B.Nick) is now encrypted. $($B.Nick) needs ReefCrypt 1.3 to read it.*"
         $shown = if ($bobSealsNotices) { '\[AEAD\] hello ' } else { '\+FISH-AEAD1N \S+$' }
-        foreach ($case in @(@("/notice $($B.Nick)", $B.Nick), @("/notice $($B.Nick)", $B.Nick), @('/notice #nta', '#nta'), @('/onotice #nta', '@#nta'))) {
+        # mIRC sends /onotice as a notice to @#channel, but only if there is another operator.
+        foreach ($case in @(@("/notice $($B.Nick)", $B.Nick), @("/notice $($B.Nick)", $B.Nick), @('/notice #nta', '#nta'), @('/notice @#nta', '@#nta'))) {
             $m = New-Marker 'ntc'; $w0 = @(Get-WireOut).Count
             [void](Send-Expect "$($case[0]) arrives $(if ($bobSealsNotices) { 'decrypted' } else { 'as ciphertext' })" $A "$($case[0]) hello $m" $B "NOTICE Alice $shown$(if ($bobSealsNotices) { "$m$" })")
             $w = @(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE ' })
