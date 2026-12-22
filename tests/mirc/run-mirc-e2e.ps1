@@ -481,6 +481,8 @@ function New-Instance([string]$Name, [string]$BuildDir, [string]$Nick) {
     [IO.File]::WriteAllText((Join-Path $dir 'blow.ini'), $ini, [Text.Encoding]::Latin1)
 
     # mirc.ini: portable mode, OpenSSL support on (FiSH needs it), our nick, no startup scripts.
+    # Every instance has its own ports for DCC, or runs at the same time would connect to each other.
+    $dcc = 20000 + ($Port % 1000) * 20 + $script:Insts.Count * 10
     $mircIni = @"
 [about]
 portable=yes
@@ -495,8 +497,12 @@ anick=${Nick}_
 [rfiles]
 n0=remote.ini
 
+[options]
+n4=1,1,1,0,0,3,9999,0,0,1,0,0,$dcc,1,1,99,60,0,0,1,1,1,1,0,0,$($dcc + 9),1,5,0,0,3,0,1,1,0,1,1
+
 [ssl]
 load=1
+ca=$script:CertFile
 "@
     [IO.File]::WriteAllText((Join-Path $dir 'mirc.ini'), ($mircIni -replace "`r?`n", "`r`n"), [Text.Encoding]::ASCII)
 
@@ -513,6 +519,20 @@ load=1
     $ok = Wait-Until { (Invoke-Mc $inst '$version' -Eval -TimeoutSec 4) -match '^\d' } 40
     if (-not $ok) { throw "mIRC for $Name never became ready." }
     return $inst
+}
+
+# A throwaway certificate for hostile.py on 127.0.0.1. Only the mIRC copies of this run trust it.
+function New-TestCertificate {
+    $rsa = [Security.Cryptography.RSA]::Create(2048)
+    $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=127.0.0.1', $rsa, 'SHA256', [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+    $names = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+    $names.AddIpAddress([Net.IPAddress]::Loopback); $names.AddDnsName('localhost'); $names.AddDnsName('127.0.0.1')
+    $request.CertificateExtensions.Add($names.Build())
+    $request.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true, $false, 0, $true))
+    $cert = $request.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(2))
+    $script:CertFile = Join-Path $Work 'test-cert.pem'
+    [IO.File]::WriteAllText($CertFile, $cert.ExportCertificatePem() + "`n")
+    [IO.File]::WriteAllText("$CertFile.key", $cert.ExportCertificatePem() + "`n" + $rsa.ExportPkcs8PrivateKeyPem() + "`n")
 }
 
 function Initialize-FiSH($Inst) {
@@ -542,6 +562,7 @@ $script:Insts = [System.Collections.Generic.List[object]]::new()
 $script:McIndex = 1000 + (Get-Random -Maximum 8000)
 $ircd = $null
 $web = $null
+$hostile = $null
 $failed = $true
 try {
     $py = Find-Python
@@ -571,6 +592,7 @@ try {
     $web = Start-Process -FilePath $py -ArgumentList @('-m', 'http.server', $webPort, '--bind', '127.0.0.1', '--directory', "`"$WebDir`"") `
         -WindowStyle Hidden -PassThru
 
+    New-TestCertificate
     $script:A = New-Instance 'alice' $Build 'Alice'
     $script:B = New-Instance 'bob' $PeerBuild 'Bob'
     Initialize-FiSH $A
@@ -1589,6 +1611,162 @@ try {
         if (Wait-Until { [int](Invoke-Mc $A '$fline(Status Window,*UNAUTHENTICATED?*fake nosource*,0)' -Eval) -ge 1 } 5) { Report PASS 'marked: a notice without a source' } else { Report FAIL 'a notice without a source has no mark' }
         [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Mallory" + ')') -Eval)
     }
+    # ---- 37
+    # Alice leaves the test server for this one, so it comes after everything that needs both clients there.
+    # A text file with what looks like IRC in it, and binary data. mIRC accepts both names by default.
+    $script:TextFile = Join-Path $A.Dir 'plain.txt'
+    [IO.File]::WriteAllText($TextFile, ("USER guide`nNICK bob`nPRIVMSG #flood :not a message`nCAP LS 302`nUser must log in`n" * 20000) + 'the end')
+    $script:DataFile = Join-Path $A.Dir 'data.zip'
+    $bytes = [byte[]]::new(5000001); [Random]::new(37).NextBytes($bytes)
+    [IO.File]::WriteAllBytes($DataFile, $bytes)
+    foreach ($f in $TextFile, $DataFile) { Copy-Item -LiteralPath $f -Destination $B.Dir }
+    # Name, server, port prefix, proxy, LOGON script.
+    $servers = @(
+        @('more than 8 KB', 'flood', '', '', ''),
+        @('more than 8 KB with TLS 1.2', 'tls+flood', '+', '', ''),
+        @('more than 8 KB with TLS 1.3', 'tls13+flood', '+', '', ''),
+        @('more than 8 KB during STARTTLS', 'starttls+flood', '*', '', ''),
+        @('an early PING', 'ping', '', '', ''),
+        @('an early PING with TLS', 'tls+ping', '+', '', ''),
+        @('half a line', 'half', '', '', ''),
+        @('SOCKS5, answers in single bytes', 'socks5', '', '5', ''),
+        @('SOCKS4, extra data after the answer', 'socks4+longproxy+flood', '', '4', ''),
+        @('SOCKS5, long answer and extra data', 'socks5+longproxy+flood', '', '5', ''),
+        @('HTTP proxy, long answer and extra data', 'http+longproxy+flood', '', 'p', ''),
+        @('SOCKS5 with TLS', 'socks5+longproxy+tls+flood', '+', '5', ''),
+        @('HTTP proxy with TLS', 'http+longproxy+tls+flood', '+', 'p', ''),
+        @('a script that sends lines before the registration', 'script1', '', '', 'lines'),
+        @('a script that registers in lower case', 'script2', '', '', 'register')
+    )
+    $others = 'web', 'tls+web', 'echo', 'tls+echo'
+    $names = @($servers | ForEach-Object { $_[1] }) + $others
+    $script:HostPort = @{}
+    foreach ($n in $names) { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $HostPort[$n] = $l.LocalEndpoint.Port; $l.Stop() }
+    $script:HostLog = Join-Path $Work 'hostile.log'
+    $hostile = Start-Process -FilePath $py -ArgumentList (@('-u', "`"$(Join-Path $PSScriptRoot 'hostile.py')`"", "`"$HostLog`"", '--cert', "`"$CertFile.key`"", '--body', "`"$DataFile`"") `
+        + @($names | ForEach-Object { '--serve', "$($_):$($HostPort[$_])" })) -WindowStyle Hidden -PassThru
+    [void](Wait-Until { @(Read-Lines $HostLog).Count -gt 0 } 10)
+
+    # ---- 38
+    Scenario 'S38 other connections are left alone' {
+        function Get-Hash([string]$File) { try { (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash } catch { '' } }
+        function Test-Same([string]$Label, [string]$File, [string]$Original, [int]$TimeoutSec = 60) {
+            # Only read the file when it is complete, because mIRC cannot write to it meanwhile.
+            $size = (Get-Item -LiteralPath $Original).Length
+            [void](Wait-Until { (Test-Path -LiteralPath $File) -and (Get-Item -LiteralPath $File).Length -ge $size } $TimeoutSec)
+            if (Wait-Until { (Get-Hash $File) -eq (Get-Hash $Original) } 3) { Report PASS "$Label is identical" }
+            else { Report FAIL "$Label is different ($(if (Test-Path -LiteralPath $File) { (Get-Item -LiteralPath $File).Length } else { 'no file' }) of $((Get-Item -LiteralPath $Original).Length) bytes)" }
+        }
+        # mIRC itself, also without ReefCrypt, often leaves a passive connection waiting when it follows
+        # another one closely. So everything is closed first, and tried again.
+        function Close-Dcc {
+            foreach ($i in $A, $B) { foreach ($c in '/close -s', '/close -g', '/close -c') { [void](Invoke-Mc $i $c) } }
+            Start-Sleep -Milliseconds 1500
+        }
+        # Keys for the names in the text, so that a wrong guess would show.
+        [void](Set-LegacyKey $A '#flood' 'cbc:floodtestkey'); [void](Set-LegacyKey $B '#flood' 'cbc:floodtestkey')
+        $mrc = @'
+on *:SOCKOPEN:e2e.*:{ hadd -m e2e.pos $sockname 0 | e2e.feed $sockname }
+on *:SOCKWRITE:e2e.*:{ e2e.feed $sockname }
+on *:SOCKREAD:e2e.*:{
+  sockread &r
+  while ($sockbr) {
+    bwrite $qt($sockname $+ .out) -1 -1 &r
+    sockread &r
+  }
+}
+alias e2e.feed {
+  var %file = $hget(e2e.sock,$1), %pos = $hget(e2e.pos,$1)
+  if ((%pos >= $file(%file).size) || ($sock($1).sq > 0)) { return }
+  bread $qt(%file) %pos 8000 &w
+  hadd -m e2e.pos $1 $calc(%pos + $bvar(&w,0))
+  sockwrite $1 &w
+}
+alias e2e.sock { hadd -m e2e.sock $1 $4- | sockopen $iif($3 == tls,-ea) $1 127.0.0.1 $2 }
+alias e2e.got { return }
+alias e2e.get { return $urlget($1,gfi,$2,e2e.got) }
+on *:CHAT:*:{ write chat.log $nick $1- }
+on ^*:LOGON:*:{
+  if (%e2e.logon == lines) { raw -q foo bar | raw -q PASS x }
+  if (%e2e.logon == register) { raw -q nick $me | raw -q user alice 0 * :alice | halt }
+}
+'@
+        foreach ($i in $A, $B) {
+            [IO.File]::WriteAllText((Join-Path $i.Dir 'others.mrc'), ($mrc -replace "`r?`n", "`r`n"))
+            foreach ($c in '/load -rs others.mrc', '/bindip on 127.0.0.1', '/localinfo 127.0.0.1 127.0.0.1', '/sreq auto', '/creq auto') { [void](Invoke-Mc $i $c) }
+        }
+        foreach ($c in @(@('HTTP download', 'http', 'web'), @('HTTPS download', 'https', 'tls+web'))) {
+            [void](Invoke-Mc $A ('$e2e.get(' + "$($c[1])://127.0.0.1:$($HostPort[$c[2]])/x,$($c[1]).out" + ')') -Eval)
+            Test-Same $c[0] (Join-Path $A.Dir "downloads\$($c[1]).out") $DataFile
+        }
+        foreach ($c in @(@('script socket', 'plain', 'echo'), @('script socket with TLS', 'tls', 'tls+echo'))) {
+            foreach ($f in 'data.zip', 'plain.txt') {
+                $name = "e2e.$($c[1]).$($f -replace '\..*')"
+                [void](Invoke-Mc $A "/e2e.sock $name $($HostPort[$c[2]]) $($c[1]) $f")
+                Test-Same "$($c[0]), $f" (Join-Path $A.Dir "$name.out") (Join-Path $A.Dir $f) 120
+                [void](Invoke-Mc $A "/sockclose $name")
+            }
+        }
+        foreach ($passive in 'off', 'on') {
+            foreach ($i in $A, $B) { [void](Invoke-Mc $i "/dcc passive $passive") }
+            foreach ($p in @(@($A, $B), @($B, $A))) {
+                $from, $to = $p
+                foreach ($f in 'data.zip', 'plain.txt') {
+                    $name = "$($from.Name)-$passive-$f"
+                    Copy-Item -LiteralPath (Join-Path $from.Dir $f) -Destination (Join-Path $from.Dir $name)
+                    $dir = Invoke-Mc $to ('$getdir(' + $name + ')') -Eval
+                    for ($try = 0; $try -lt 5; $try++) {
+                        Close-Dcc
+                        [void](Invoke-Mc $from "/dcc send $($to.Nick) $name")
+                        if (Wait-Until { Test-Path -LiteralPath (Join-Path $dir $name) } 6) { break }
+                    }
+                    Test-Same "DCC SEND $($from.Name) -> $($to.Name), passive $passive, $f" (Join-Path $dir $name) (Join-Path $from.Dir $f)
+                }
+                $open = $false
+                for ($try = 0; -not $open -and $try -lt 5; $try++) {
+                    Close-Dcc
+                    [void](Invoke-Mc $from "/dcc chat $($to.Nick)")
+                    $open = Wait-Until { (Invoke-Mc $from ('$chat(' + $to.Nick + ').status') -Eval) -eq 'active' -and (Invoke-Mc $to ('$chat(' + $from.Nick + ').status') -Eval) -eq 'active' } 6
+                }
+                $text = "nick bob", "PRIVMSG #flood :hello $passive", "last $passive"
+                foreach ($l in $text) { [void](Invoke-Mc $from "/msg =$($to.Nick) $l"); [void](Invoke-Mc $to "/msg =$($from.Nick) $l") }
+                foreach ($w in @(@($from, $to), @($to, $from))) {
+                    $ok = Wait-Until { $got = @(Read-Lines (Join-Path $w[1].Dir 'chat.log')); @($text | Where-Object { $got -notcontains "$($w[0].Nick) $_" }).Count -eq 0 } 10
+                    if ($open -and $ok) { Report PASS "DCC CHAT $($w[0].Name) -> $($w[1].Name), passive $passive" } else { Report FAIL "DCC CHAT $($w[0].Name) -> $($w[1].Name), passive ${passive}: open $open, got $(@(Read-Lines (Join-Path $w[1].Dir 'chat.log')) -join '; ')" }
+                }
+                foreach ($i in $A, $B) { [void](Invoke-Mc $i '/close -c'); Remove-Item -LiteralPath (Join-Path $i.Dir 'chat.log') -ErrorAction SilentlyContinue }
+            }
+        }
+        foreach ($i in $A, $B) { [void](Invoke-Mc $i '/dcc passive off') }
+    }
+
+    # ---- 37
+    Scenario 'S37 servers that send a lot before the registration' {
+        foreach ($t in '#leak', '#sealed') { [void](Set-LegacyKey $A $t 'cbc:leaktestkey') }
+        $sealed = Test-Export $Build 'FiSH_GenAeadKey10'
+        if ($sealed) { [void](Invoke-Mc $A "`$dll(%FiSH_dll,FiSH_GenAeadKey10,$Net #sealed)" -Eval) }
+        $k = 0
+        foreach ($s in $servers) {
+            $label, $name, $prefix, $proxy, $script = $s
+            $hport = $HostPort[$name]; $k++
+            [void](Invoke-Mc $A '/disconnect')
+            [void](Invoke-Mc $A $(if ($proxy) { "/proxy -m$proxy on 127.0.0.1 $hport" } else { '/proxy off' }))
+            [void](Invoke-Mc $A $(if ($script) { "/set %e2e.logon $script" } else { '/unset %e2e.logon' }))
+            [void](Invoke-Mc $A "/server 127.0.0.1 $prefix$hport")
+            if (-not (Wait-Until { (Invoke-Mc $A '$network $status' -Eval) -eq "$Net connected" } 30)) { Report FAIL "${label}: no connection"; continue }
+            [void](Invoke-Mc $A '/join #leak')
+            $m = New-Marker "hostile$k" -Plain
+            [void](Invoke-Mc $A "/msg #leak $m"); [void](Invoke-Mc $A "/msg #sealed $m"); [void](Invoke-Mc $A "/msg #open $m")
+            $lines = { @(Read-Lines $HostLog | Where-Object { $_.StartsWith("$name >> PRIVMSG ") }) }
+            [void](Wait-Until { @(& $lines).Count -ge 3 } 10)
+            $got = & $lines
+            $ok = @($got | Where-Object { $_ -match ' #leak :\+OK ' }).Count -eq 1 `
+                -and @($got | Where-Object { $_ -match $(if ($sealed) { ' #sealed :\+FISH-AEAD1 ' } else { ' #sealed :\+OK ' }) }).Count -eq 1 `
+                -and @($got | Where-Object { $_.EndsWith(" #open :$m") }).Count -eq 1 -and $got.Count -eq 3
+            if ($ok) { Report PASS "encrypted: $label" } else { Report FAIL "${label}: $($got -join ' / ')" }
+        }
+        [void](Invoke-Mc $A '/unset %e2e.logon'); [void](Invoke-Mc $A '/proxy off'); [void](Invoke-Mc $A '/disconnect')
+    }
     $script:Sc = 'summary'
     $failed = $false
 }
@@ -1601,6 +1779,7 @@ finally {
         try { Stop-Process -Id $i.Pid -Force -ErrorAction SilentlyContinue } catch {}
     }
     if ($web) { try { Stop-Process -Id $web.Id -Force -ErrorAction SilentlyContinue } catch {} }
+    if ($hostile) { try { Stop-Process -Id $hostile.Id -Force -ErrorAction SilentlyContinue } catch {} }
     if ($ircd) { try { Stop-Process -Id $ircd.Id -Force -ErrorAction SilentlyContinue } catch {} }
     Start-Sleep -Milliseconds 800
 }
