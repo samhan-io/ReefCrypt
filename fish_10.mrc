@@ -306,15 +306,17 @@ alias FiSH.DH1080_INIT {
 }
 
 on ^*:NOTICE:DH1080_*:?:{
-  if (($1 !== DH1080_INIT) && ($1 !== DH1080_FINISH)) return
+  if (($1 !== DH1080_INIT) && ($1 !== DH1080_FINISH) && ($1 !== DH1080_INIT_cbc)) return
   if (!$fish10.dh.peer.valid($nick)) return
-  if (!$regex($1-,/^DH1080_(?:INIT|FINISH) [A-Za-z0-9+\/]+(?: CBC)?\z/)) || (!$fish10.dh.public.valid($2)) {
+  if (!$regex($1-,/^DH1080_(?:(?:INIT|FINISH) [A-Za-z0-9+\/]+(?: CBC)?|INIT_cbc [A-Za-z0-9+\/]+)\z/)) || (!$fish10.dh.public.valid($2)) {
     echo -a ReefCrypt ignored an invalid DH1080 public key from $nick $+ .
     return
   }
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   haltdef
-  fish10.dh.receive $nick $1 $2 $iif($3 === CBC,1,0)
+  ; Mircryption asks for CBC with DH1080_INIT_cbc and only understands DH1080_FINISH_cbc as the answer.
+  if ($1 === DH1080_INIT_cbc) fish10.dh.receive $nick DH1080_INIT $2 1 _cbc
+  else fish10.dh.receive $nick $1 $2 $iif($3 === CBC,1,0)
 }
 
 alias -l fish10.dh.receive {
