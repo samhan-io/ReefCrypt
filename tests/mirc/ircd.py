@@ -248,6 +248,11 @@ class Client(threading.Thread):
 
     def c_TOPIC(self, args):
         if len(args) < 2:
+            ch = channels.get(args[0].lower()) if args else None
+            if ch and ch["topic"]:
+                self.num("332", ch["name"], ":" + ch["topic"])
+            elif ch:
+                self.num("331", ch["name"], ":No topic is set")
             return
         with lock:
             ch = channels.get(args[0].lower())

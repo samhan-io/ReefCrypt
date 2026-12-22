@@ -1642,6 +1642,7 @@ try {
             if (@(Get-Events $A | Select-Object -Skip $from | Where-Object { $_ -match ' Bob #old ' -and $_ -notmatch $m }).Count -eq 0) { Report PASS 'aead_drop_plaintext=1 drops a replay' } else { Report FAIL 'a replay was shown' }
         }
         finally { Set-Option $A 'aead_show_old' 0; Set-Option $A 'aead_drop_plaintext' 0 }
+    }
 
     # ---- 35
     $aliceHasMaster = Test-Export $Build 'FiSH_Master_Dialog'
