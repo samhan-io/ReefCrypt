@@ -5,12 +5,16 @@ on:
     branches: [master]
     paths:
       - docs/**
+      - website/**
+      - scripts/build-site.py
       - mkdocs.yml
       - .github/docs-requirements.txt
       - .github/workflows/docs.yml
   pull_request:
     paths:
       - docs/**
+      - website/**
+      - scripts/build-site.py
       - mkdocs.yml
       - .github/docs-requirements.txt
       - .github/workflows/docs.yml
@@ -25,7 +29,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build the manual
+    name: Build the site
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -38,7 +42,7 @@ jobs:
         run: pip install -r .github/docs-requirements.txt
 
       - name: Build (strict)
-        run: mkdocs build --strict
+        run: python scripts/build-site.py
 
       - uses: actions/upload-pages-artifact@v3
         with:

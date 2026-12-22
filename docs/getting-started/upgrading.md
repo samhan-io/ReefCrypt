@@ -2,7 +2,7 @@
 
 ## Check for a new version
 
-Right-click in mIRC and choose **ReefCrypt > Check for a new version**, or type
+With ReefCrypt 1.3 or later, right-click in mIRC and choose **ReefCrypt > Check for a new version**, or type
 `/FiSH.checkupdate`. ReefCrypt shows the installed version, the latest stable version and the
 download link. It does not download or install anything.
 
