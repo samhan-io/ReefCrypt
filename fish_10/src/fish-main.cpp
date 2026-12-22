@@ -813,6 +813,19 @@ static char* SuppressFailedEncryption(const std::string& a_target, const char* a
 }
 
 
+// Key exchange notices are public by design: "DH1080_INIT <key>", "DHAEAD1_INIT <data>" and those
+// of other scripts. One word that starts with DH and contains "_", then data. "DHL parcel" is text.
+static bool IsKeyExchangeNotice(std::string_view a_text)
+{
+	const size_t l_end = a_text.find(' ');
+	if(l_end == std::string_view::npos || a_text.find_first_not_of(' ', l_end) != l_end + 1)
+		return false;
+	const auto l_word = a_text.substr(0, l_end);
+	return l_word.starts_with("DH") && l_word.find('_') != std::string_view::npos
+		&& std::all_of(l_word.begin(), l_word.end(), [](unsigned char c) { return c == '_' || (c < 0x80 && std::isalnum(c)); });
+}
+
+
 /* called from fish_inject.dll */
 char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
@@ -943,8 +956,8 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	if(l_cmd_type == CMD_TOPIC && !l_ini->GetSectionBool(l_networkName, l_target, L"encrypt_topic", false))
 		return nullptr;
 
-	// don't encrypt DH1080 key exchange:
-	if((l_cmd_type == CMD_NOTICE || l_cmd_type == CMD_CNOTICE) && l_message.find("DH") == 0)
+	// don't encrypt key exchanges:
+	if((l_cmd_type == CMD_NOTICE || l_cmd_type == CMD_CNOTICE) && IsKeyExchangeNotice(l_message))
 		return nullptr;
 
 	// check for CTCPs:
