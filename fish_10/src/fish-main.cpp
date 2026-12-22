@@ -8,6 +8,7 @@
 #include "mircsendmessageapi.h"
 #include <cctype>
 #include <cstring>
+#include <set>
 #include <thread>
 #include <openssl/crypto.h>
 
@@ -30,6 +31,8 @@ static std::shared_ptr<CBlowIni> GetBlowIni()
 
 
 std::map<HANDLE, std::string> s_socketMap;
+// Contacts whose ECB messages were already reported on a connection. Uses s_socketMapLock.
+static std::set<std::pair<HANDLE, std::string>> s_ecbWarnings;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
 static HWND s_mircWindow = nullptr;
@@ -89,6 +92,32 @@ static void EchoToMirc(const std::string& a_text)
 	if(!l_api.Connect() || !l_api.SendCommand("/echo -ac highlight " + a_text))
 		::OutputDebugStringA("ReefCrypt: could not echo an error message to mIRC.\n");
 }
+
+
+// Names from IRC go into an mIRC command: keep a safe subset only.
+static std::string SafeName(std::string_view a_name)
+{
+	std::string l_name;
+	for(const char c : a_name)
+		l_name += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
+	return l_name;
+}
+
+
+// Messages are readable in either mode, so without this a CBC contact that sends ECB goes unnoticed.
+static void WarnEcbFromCbcContact(HANDLE a_socket, const std::string& a_contact, std::string_view a_sender)
+{
+	std::string l_contact = a_contact;
+	for(char& c : l_contact)
+		c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+	::EnterCriticalSection(&s_socketMapLock);
+	const bool l_first = s_ecbWarnings.emplace(a_socket, l_contact).second;
+	::LeaveCriticalSection(&s_socketMapLock);
+	if(l_first)
+		EchoToMirc("*** ReefCrypt: " + SafeName(a_sender) + " sent a message in ECB mode, but the key for " + SafeName(a_contact)
+			+ " is set to CBC. ECB is weaker. To use CBC, the sender has to set the key with cbc: in front.");
+}
+
 
 static char* DropAeadMessage(const char* a_reason)
 {
@@ -510,6 +539,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	std::string l_newMsg;
 
 	const bool l_messageCbc = !l_message.empty() && l_message[0] == '*';
+	const bool l_weakerMode = l_cbc && !l_messageCbc;
 	if(l_messageCbc != l_cbc && l_ini->GetBool(L"strict_cipher_mode", false))
 		return nullptr;
 	l_cbc = l_messageCbc;
@@ -517,6 +547,9 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		l_message.erase(0, 1);
 
 	int l_decryptionResult = blowfish_decrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
+
+	if(l_weakerMode && l_decryptionResult >= 0 && (l_cmd_type == CMD_PRIVMSG || l_cmd_type == CMD_ACTION || l_cmd_type == CMD_NOTICE))
+		WarnEcbFromCbcContact(a_socket, l_contact, std::string_view(l_line).substr(1, l_line.find_first_of("! ") - 1));
 
 	if(l_decryptionResult == 0)
 	{
@@ -765,12 +798,7 @@ static size_t LegacyPlaintextCapacity(bool a_cbc, size_t a_length)
 
 static char* SuppressFailedEncryption(const std::string& a_target, const char* a_reason)
 {
-	// The target is attacker-influenced text going into an mIRC command: keep a safe subset only.
-	std::string l_safeTarget;
-	for(const char c : a_target)
-		l_safeTarget += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
-
-	const std::string l_msg = "*** ReefCrypt: message to " + l_safeTarget + " NOT sent: " + a_reason;
+	const std::string l_msg = "*** ReefCrypt: message to " + SafeName(a_target) + " NOT sent: " + a_reason;
 	::OutputDebugStringA(("ReefCrypt: " + l_msg + "\n").c_str());
 	EchoToMirc(l_msg);
 	// An empty replacement tells the injector to drop the line.
@@ -991,6 +1019,7 @@ void _OnSocketClosed(HANDLE a_socket)
 {
 	::EnterCriticalSection(&s_socketMapLock);
 	s_socketMap.erase(a_socket);
+	std::erase_if(s_ecbWarnings, [a_socket](const auto& a_entry) { return a_entry.first == a_socket; });
 	::LeaveCriticalSection(&s_socketMapLock);
 }
 
