@@ -40,6 +40,11 @@ You can turn off the CBC offer for a single contact. Use the right-click menu *R
 CBC key exchange [On/Off]* in a query or on a nick. This only matters when **you** start the
 exchange. It is stored as `dh1080_cbc` in the contact's section of `blow.ini` (default on).
 
+Mircryption uses its own command for CBC, `DH1080_INIT_cbc`. ReefCrypt answers it, but never sends it.
+For a CBC key with a Mircryption user, let them start the exchange.
+
+The protocol is described in the [DH1080 specification](../dh1080.md).
+
 ## Automatic key exchange
 
 Turn on *ReefCrypt > Preferences > Auto-KeyXchange*. When a query window opens with a nick

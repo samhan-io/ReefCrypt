@@ -75,6 +75,16 @@ ReefCrypt decrypts incoming `+OK ` and `mcps ` messages. By default it uses the 
 incoming message indicates. Set `strict_cipher_mode=1` in `blow.ini` to leave a message
 encrypted when its CBC or ECB mode differs from the mode configured for the contact.
 
+If you set a contact to CBC and it sends an ECB message, ReefCrypt decrypts it and tells you so in
+the active window, once per contact and connection. Usually somebody set the key without `cbc:`.
+
+## Long messages
+
+Encryption makes a message longer, and IRC servers cut lines at 512 bytes. ReefCrypt sends a
+message that would not fit (from about 250 characters) as several complete encrypted messages, cut at
+a space when possible. Everybody can read them, also with an older client. Your own window shows the
+message once. Topics are not split. `split_long_messages=0` in `blow.ini` turns this off.
+
 ## Where keys are stored
 
 Keys live in `blow.ini`. ReefCrypt stores them as `+OK ` followed by the key wrapped with the

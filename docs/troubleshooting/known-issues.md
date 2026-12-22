@@ -7,11 +7,14 @@ run into this conflict, whitelist `mirc.exe` in AdMuncher.
 
 ## Crypt mark and `blow.ini` encoding
 
-If you keep using an old `blow.ini` and a non-ANSI crypt mark (such as the default middot
-`·`), then using any right-click menu inside mIRC converts your `blow.ini` from ANSI to UTF-8.
-That destroys ReefCrypt's ability to read the crypt mark.
+Before version 1.3, changing the plaintext prefix, the encryption marker or the marker position
+from the menu converted an ANSI `blow.ini` to UTF-8. A mark such as the middot `·` was then shown
+wrong, and keys of contacts with accented names were no longer found. ReefCrypt 1.3 keeps the
+encoding of the file.
 
-Workaround: use `$chr(183)` instead of `·` in `mark_encrypted`.
+A file that was already converted is not repaired. Set the mark again with *Set encryption marker*,
+and set the keys of contacts with accented names again. mIRC's own `/writeini` still converts the
+file, so do not use it on `blow.ini`.
 
 ## psyBNC multi-network
 
@@ -25,6 +28,14 @@ Some clients read the rest of the string in `DH1080_INIT` and `DH1080_FINISH` in
 splitting at spaces: "[G]Script (OrbitIRC)", "Trillian Astra" and "[FiSH-irssi]". Turn off the
 CBC key exchange for those contacts. See [DH1080 key exchange](../usage/key-exchange.md).
 
+About 1 in 250 exchanges with some other clients gives two different keys. See the
+[DH1080 specification](../dh1080.md#known-interoperability-problems). Run the exchange again.
+
+## Messages to channel operators only
+
+Messages to `@#channel` or `+#channel`, for example with `/onotice` or `/omsg`, are **not
+encrypted** with the key of `#channel`. They are sent in plain text.
+
 ## Outgoing messages fail closed
 
 This is not a bug. If a key is configured for a network and contact but cannot be read, the line
@@ -35,8 +46,3 @@ is not sent at all. See [Common problems](common-problems.md).
 From the project README ("The future"):
 
 - Clean up, fix and improve the `.mrc` file.
-- Avoid sending truncated Blowfish messages by splitting long messages into several lines
-  automatically, as AEAD does
-  (with an option to turn it off).
-- Support Mircryption's `DH1080_INIT_cbc` and `DH1080_FINISH_cbc` methods.
-- A DH1080 specification document.

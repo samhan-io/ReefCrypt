@@ -7,6 +7,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | --- | --- | --- |
 | ECB vectors | `tests\test-ecb.ps1` | Known-answer test of the Blowfish ECB code against the vectors of the original FiSH 10 code (`tests\ecb-vectors.inc`). |
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
+| Legacy lines | `tests\test-legacy-lines.ps1` | ECB and CBC lines through both DLLs' code: target lists, long messages, the ECB warning, the `blow.ini` encoding, and the DH1080 test vectors. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors, state machine, tampering, limits and the verified mark. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
@@ -18,7 +19,7 @@ Run a script with `pwsh -File`, for example:
 pwsh -File .\tests\test-aead.ps1
 ```
 
-The GitHub workflow `win32.yml` runs the legacy scope test, builds the DLLs, runs the AEAD test
+The GitHub workflow `win32.yml` runs the legacy scope and legacy line tests, builds the DLLs, runs the AEAD test
 and then the cross-version compatibility test, on every push and on pull requests to `master`.
 
 ## Cross-version compatibility
@@ -138,3 +139,8 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S16 | With a `-PeerBuild` before 1.2: the old client ignores the exchange, and DH1080 still works. |
 | S17 | Long AEAD messages arrive complete, in order, in several messages, also when mIRC cuts the line itself. |
 | S18 | `/FiSH.checkupdate` against a local web server: newer, same, older and pre-release versions, and unusable answers. |
+| S20 | A NOTICE to several channels is encrypted for each of them with its own key and mode. |
+| S21 | Long ECB and CBC messages and actions arrive complete and in order in several messages. `split_long_messages=0` sends one line. |
+| S22 | Mircryption's `DH1080_INIT_cbc` is answered with `DH1080_FINISH_cbc`, then an encrypted CBC query both ways. |
+| S23 | Saving a setting keeps the ANSI text of `blow.ini`. |
+| S24 | An ECB message from a contact set to CBC is decrypted, with one local warning. |
