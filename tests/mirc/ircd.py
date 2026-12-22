@@ -142,7 +142,7 @@ class Client(threading.Thread):
         self.num("002", f":Your host is {SRV}")
         self.num("003", ":This server was created today")
         self.num("004", SRV, "test", "io", "ntk")
-        self.num("005", f"NETWORK={NET}", "CHANTYPES=#&", "PREFIX=(ov)@+", "CASEMAPPING=ascii",
+        self.num("005", f"NETWORK={NET}", "CHANTYPES=#&", "PREFIX=(ov)@+", "STATUSMSG=@+", "CASEMAPPING=ascii",
                  ":are supported by this server")
         self.num("422", ":MOTD File is missing")
 
@@ -187,8 +187,9 @@ class Client(threading.Thread):
         for target in args[0].split(","):
             msg = f":{self.prefix()} {cmd} {target} :{args[1]}"
             with lock:
-                if target[:1] in "#&":
-                    ch = channels.get(target.lower())
+                if target[:1] in "#&@+":
+                    # @#chan and +#chan (STATUSMSG) reach everybody here, not only operators.
+                    ch = channels.get(target.lower().lstrip("@+"))
                     if ch:
                         for m in ch["members"]:
                             if m != self.nick.lower():
@@ -225,8 +226,17 @@ class Client(threading.Thread):
                     clients[m].send(msg)
 
     def c_MODE(self, args):
-        if args and args[0][:1] in "#&":
+        if not args or args[0][:1] not in "#&":
+            return
+        if len(args) == 1:
             self.num("324", args[0], "+nt")
+            return
+        # Any mode change is announced and nothing is checked or stored.
+        with lock:
+            ch = channels.get(args[0].lower())
+            if ch:
+                for m in ch["members"]:
+                    clients[m].send(f":{self.prefix()} MODE {ch['name']} {' '.join(args[1:])}")
 
     def c_WHO(self, args):
         self.num("315", args[0] if args else "*", ":End of /WHO list.")
