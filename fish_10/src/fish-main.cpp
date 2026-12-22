@@ -119,6 +119,13 @@ static void WarnEcbFromCbcContact(HANDLE a_socket, const std::string& a_contact,
 }
 
 
+// Messages that start with this text are sent without encryption. Empty: no such prefix.
+static std::string PlainPrefix(const CBlowIni& a_ini)
+{
+	return a_ini.GetString(L"plain_prefix", L"+p ");
+}
+
+
 static char* DropAeadMessage(const char* a_reason)
 {
 	EchoToMirc(std::string("*** ReefCrypt AEAD: ") + a_reason);
@@ -969,7 +976,7 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	std::string l_newMsg;
 
 	// check for plain prefix...
-	const std::string l_plainPrefix = l_ini->GetString(L"plain_prefix", L"+p ");
+	const std::string l_plainPrefix = PlainPrefix(*l_ini);
 	if(!l_plainPrefix.empty() && l_message.find(l_plainPrefix) == 0)
 	{
 		l_newMsg = l_tag + l_line.substr(0, l_msgPos + 2) + l_message.substr(l_plainPrefix.size()) + "\n";
@@ -1792,6 +1799,14 @@ MIRC_DLL_EXPORT(INI_SetString)
 	const string_vector l_data = SplitString(data, " ", 2);
 	const bool l_success = l_data.size() == 2 && GetBlowIni()->SetString(l_data[0], l_data[1]);
 	strcpy_s(data, s_maxMircReturnBytes, l_success ? "ok" : "error");
+	return MIRC_RET_DATA_RETURN;
+}
+
+
+// out: the plaintext prefix in quotes, which keep its trailing space
+MIRC_DLL_EXPORT(FiSH_GetPlainPrefix)
+{
+	strcpy_s(data, s_maxMircReturnBytes, ("\"" + PlainPrefix(*GetBlowIni()) + "\"").substr(0, 900).c_str());
 	return MIRC_RET_DATA_RETURN;
 }
 

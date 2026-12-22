@@ -215,9 +215,8 @@ alias -l fish10.ini.set {
 }
 
 alias -l fish10.plain.prefix {
-  var %prefix = $readini(%blow_ini,n,FiSH,plain_prefix)
-  if (%prefix == $null) return $+(+p,$chr(32))
-  return $noqt(%prefix)
+  ; The DLL knows the default, and tells a missing entry from an empty one.
+  return $noqt($dll(%FiSH_dll,FiSH_GetPlainPrefix,$null))
 }
 
 alias FiSH.prefix {
