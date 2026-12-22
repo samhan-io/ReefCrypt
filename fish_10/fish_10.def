@@ -33,6 +33,9 @@ EXPORTS
 	FiSH_AeadKx_Decline
 	FiSH_AeadKx_Cancel
 	FiSH_AeadKx_Expired
+	FiSH_AeadKx_Next
+	FiSH_AeadKx_Method
+	FiSH_AeadKx_Hybrid
 	FiSH_AeadKx_Status
 	FiSH_AeadKx_Reset
 	FiSH_AeadKx_Timeout

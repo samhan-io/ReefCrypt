@@ -62,7 +62,29 @@ a contact's key is not verified. A new key always starts unverified.
 - If only one side got the key because the last message was lost, run the exchange again.
 - Channels are not covered. Set their key by hand as described below.
 
-The protocol is described in the [key exchange specification](../fish-aead-keyx-v1.md).
+### Post-quantum exchange
+
+With ReefCrypt 1.3 or later on both sides, the exchange combines X25519 with ML-KEM-768. Somebody
+who records it today cannot recover the key later with a quantum computer, unless both methods are
+broken. There is nothing to configure. The keys travel in 12 more notices, sent slowly so that the
+server does not disconnect you, so the exchange takes about 25 seconds.
+
+ReefCrypt always says which exchange produced the key:
+
+| Message | Meaning |
+| --- | --- |
+| `X25519 + ML-KEM-768 (post-quantum)` | Both clients used the hybrid exchange. |
+| `X25519 only. <nick>'s client did not offer the post-quantum exchange.` | The other side has ReefCrypt 1.2, has turned the option off, or has an OpenSSL without ML-KEM. |
+| `X25519 only. The OpenSSL library loaded by mIRC (...) has no ML-KEM.` | mIRC loaded an OpenSSL older than 3.5. `/fishdebug` shows the version. |
+
+- You still have to compare the verification code. The hybrid exchange does not replace it.
+- To refuse exchanges with X25519 only, set
+  [`aead_keyx_hybrid=require`](../configuration/blow-ini.md). `off` turns the hybrid exchange off.
+- If ReefCrypt reports that the post-quantum offer was removed on the way, no key was installed and
+  someone may be interfering. ReefCrypt never retries with X25519 by itself.
+
+The protocols are described in the [key exchange specification](../fish-aead-keyx-v1.md) and in
+the [hybrid key exchange specification](../fish-aead-keyx-v2.md).
 
 ## Set up a key by hand
 

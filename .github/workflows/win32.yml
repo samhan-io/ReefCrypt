@@ -65,6 +65,10 @@ jobs:
         shell: pwsh
         run: ./tests/test-aead-keyx.ps1
 
+      - name: Check the OpenSSL functions that the DLLs import
+        shell: pwsh
+        run: ./tests/test-imports.ps1
+
       # Old releases -> this build through the committed fixtures, and this build -> old
       # releases through the release ZIPs, verified against the SHA256 in releases.csv.
       - name: Test cross-version compatibility
