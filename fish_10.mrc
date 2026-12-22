@@ -759,6 +759,7 @@ alias fishdebug {
   fish10.debug.line SSL version $sslversion
   fish10.debug.line Connection $status $fish10.network SSL $ssl
   if ($hget(reefcrypt.fish.runtime,initialized)) {
+    fish10.debug.line ReefCrypt version $dll(%FiSH_dll,FiSH_GetReleaseVersion,$null)
     fish10.debug.line $dll(%FiSH_dll,FiSH_GetVersion,$null)
     fish10.debug.line $dll($qt(%f10inj),FiSH_GetInjectVersion,$null)
     fish10.debug.capture NetworkDebugInfo %FiSH_dll
@@ -782,6 +783,46 @@ alias fishdebug {
     }
   }
   window -c @FiSH-Debug
+}
+
+; Asks GitHub for the latest stable release, only when the user asks for it. Nothing is downloaded or installed.
+alias FiSH.checkupdate {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) {
+    echo -a ReefCrypt is not loaded.
+    return
+  }
+  echo -a ReefCrypt is looking for a new version on GitHub.
+  if (!$urlget(https://api.github.com/repos/samhan-io/ReefCrypt/releases/latest,gb,&reefcrypt.update,fish10.update.done)) fish10.update.failed
+}
+
+alias -l fish10.update.page return https://github.com/samhan-io/ReefCrypt/releases/latest
+
+alias -l fish10.update.failed {
+  echo -a ReefCrypt could not look for a new version. Check it yourself: $fish10.update.page
+}
+
+; 1.2.3 or 1.2.3-rc1 as a number that can be compared.
+alias -l fish10.update.number {
+  var %n = $gettok($1,1,45)
+  return $calc($gettok(%n,1,46) * 1000000 + $gettok(%n,2,46) * 1000 + $gettok(%n,3,46))
+}
+
+alias -l fish10.update.done {
+  if ($urlget($1).state != ok) goto failed
+  var %pos = $bfind(&reefcrypt.update,1,"tag_name").text
+  if (!%pos) goto failed
+  ; Only a plain version number is taken from the answer. The link is always our own.
+  if (!$regex(reefcrypt.update,$bvar(&reefcrypt.update,%pos,60).text,/^"tag_name":\s*"v(\d\d?\d?\.\d\d?\d?\.\d\d?\d?)"/)) goto failed
+  var %latest = $regml(reefcrypt.update,1)
+  var %installed = $dll(%FiSH_dll,FiSH_GetReleaseVersion,$null)
+  var %new = $fish10.update.number(%latest), %old = $fish10.update.number(%installed)
+  if (%old == 0) echo -a This is a development build of ReefCrypt. The latest release is %latest $+ : $fish10.update.page
+  elseif (%new > %old) || ((%new == %old) && (- isin %installed)) echo -a ReefCrypt %latest is available, you have %installed $+ . Download: $fish10.update.page
+  elseif (%new == %old) echo -a ReefCrypt %installed is up to date.
+  else echo -a You have ReefCrypt %installed $+ . The latest stable release is %latest $+ .
+  return
+  :failed
+  fish10.update.failed
 }
 
 alias -l fish10.menu.target {
@@ -901,5 +942,6 @@ menu status,channel,query,nicklist {
   .Show diagnostics:fishdebug
   .Copy diagnostics:fishdebug copy
   .-
+  .Check for a new version:FiSH.checkupdate
   .About ReefCrypt - based on FiSH 10 by flakes and FiSH 1.30 by RXD:run https://samhan-io.github.io/ReefCrypt/
 }

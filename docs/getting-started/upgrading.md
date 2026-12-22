@@ -1,5 +1,14 @@
 # Upgrading
 
+## Check for a new version
+
+Right-click in mIRC and choose **ReefCrypt > Check for a new version**, or type
+`/FiSH.checkupdate`. ReefCrypt shows the installed version, the latest stable version and the
+download link. It does not download or install anything.
+
+ReefCrypt never checks on its own. When you ask, mIRC contacts `api.github.com` directly, so
+GitHub sees your IP address. No key, nick or channel is sent.
+
 ## From FiSH 10 or an older ReefCrypt
 
 ReefCrypt is designed as a drop-in replacement:

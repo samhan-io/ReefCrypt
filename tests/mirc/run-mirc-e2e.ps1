@@ -319,6 +319,12 @@ function New-Instance([string]$Name, [string]$BuildDir, [string]$Nick) {
         $src = Join-Path $BuildDir $f
         if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination $dir -Force }
     }
+    # The update check asks the local web server, and takes the installed version from %e2e.version.
+    $mrcFile = Join-Path $dir 'fish_10.mrc'
+    $mrcText = [IO.File]::ReadAllText($mrcFile, [Text.Encoding]::Latin1)
+    $mrcText = $mrcText.Replace('https://api.github.com/repos/samhan-io/ReefCrypt/releases/latest', $script:UpdateUrl)
+    $mrcText = $mrcText.Replace('var %installed = $dll(%FiSH_dll,FiSH_GetReleaseVersion,$null)', 'var %installed = %e2e.version')
+    [IO.File]::WriteAllText($mrcFile, $mrcText, [Text.Encoding]::Latin1)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'testhook.mrc') -Destination $dir -Force
     New-Item -ItemType File -Force -Path (Join-Path $dir 'events.log') | Out-Null
 
@@ -395,6 +401,7 @@ function Connect-Inst($Inst) {
 $script:Insts = [System.Collections.Generic.List[object]]::new()
 $script:McIndex = 1000 + (Get-Random -Maximum 8000)
 $ircd = $null
+$web = $null
 $failed = $true
 try {
     $py = Find-Python
@@ -415,6 +422,14 @@ try {
         try { $c.Connect('127.0.0.1', $Port); return $true } catch { return $false } finally { $c.Dispose() }
     } 10
     if (-not $up) { throw 'ircd.py did not start.' }
+
+    # Stands in for the GitHub API in S18. New-Instance points the script copies at it.
+    $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $webPort = $l.LocalEndpoint.Port; $l.Stop()
+    $script:WebDir = Join-Path $Work 'www'
+    New-Item -ItemType Directory -Force -Path $WebDir | Out-Null
+    $script:UpdateUrl = "http://127.0.0.1:$webPort/latest.json"
+    $web = Start-Process -FilePath $py -ArgumentList @('-m', 'http.server', $webPort, '--bind', '127.0.0.1', '--directory', "`"$WebDir`"") `
+        -WindowStyle Hidden -PassThru
 
     $script:A = New-Instance 'alice' $Build 'Alice'
     $script:B = New-Instance 'bob' $PeerBuild 'Bob'
@@ -777,6 +792,36 @@ try {
         $n = [regex]::Matches($got, [regex]::Escape($euro)).Count
         if ($n -eq 100) { Report PASS 'no UTF-8 character is cut' } else { Report FAIL "$n of 100 euro signs arrived" }
     }
+
+    # ---- 18
+    Scenario 'S18 update check' {
+        if (-not (Test-Export $Build 'FiSH_GetReleaseVersion')) { Report SKIP 'alice build has no update check'; return }
+        $v = Invoke-Mc $A '$dll(%FiSH_dll,FiSH_GetReleaseVersion,$null)' -Eval
+        if ($v -match '^\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?$') { Report PASS "the DLL reports version $v" } else { Report FAIL "the DLL reports version '$v'" }
+        $json = { param($Tag) '{"url":"x","html_url":"https://example.invalid/","tag_name":"' + $Tag + '","name":"ReefCrypt","body":"' + ('x' * 3000) + '"}' }
+        $page = 'https://github.com/samhan-io/ReefCrypt/releases/latest'
+        $cases = @(
+            @('a newer version', '1.2.0', (& $json 'v1.3.0'), "ReefCrypt 1.3.0 is available, you have 1.2.0. Download: $page"),
+            @('1.10.0 is newer than 1.9.9', '1.9.9', (& $json 'v1.10.0'), "ReefCrypt 1.10.0 is available, you have 1.9.9. Download: $page"),
+            @('the same version', '1.3.0', (& $json 'v1.3.0'), 'ReefCrypt 1.3.0 is up to date.'),
+            @('a pre-release of the latest version', '1.3.0-rc2', (& $json 'v1.3.0'), "ReefCrypt 1.3.0 is available, you have 1.3.0-rc2. Download: $page"),
+            @('a pre-release after the latest version', '1.4.0-rc1', (& $json 'v1.3.0'), 'You have ReefCrypt 1.4.0-rc1. The latest stable release is 1.3.0.'),
+            @('a development build', '0.0.0-dev', (& $json 'v1.3.0'), "This is a development build of ReefCrypt. The latest release is 1.3.0: $page"),
+            @('spaces in the JSON', '1.2.0', '{ "tag_name": "v1.3.0" }', "ReefCrypt 1.3.0 is available, you have 1.2.0. Download: $page"),
+            @('a tag that is not a version', '1.2.0', (& $json 'v1.3.0 $me /quit'), "ReefCrypt could not look for a new version. Check it yourself: $page"),
+            @('an answer without a version', '1.2.0', '{"message":"rate limit"}', "ReefCrypt could not look for a new version. Check it yourself: $page"),
+            @('an HTTP error', '1.2.0', $null, "ReefCrypt could not look for a new version. Check it yourself: $page")
+        )
+        foreach ($c in $cases) {
+            $file = Join-Path $WebDir 'latest.json'
+            if ($null -eq $c[2]) { Remove-Item -LiteralPath $file } else { [IO.File]::WriteAllText($file, $c[2]) }
+            [void](Invoke-Mc $A "/set %e2e.version $($c[1])")
+            [void](Invoke-Mc $A '/FiSH.checkupdate')
+            $script:last = ''
+            [void](Wait-Until { $script:last = Invoke-Mc $A '$strip($line($active,$line($active,0)))' -Eval; $script:last -and $script:last -notmatch 'is looking for' } 10)
+            if ($script:last.EndsWith($c[3])) { Report PASS $c[0] } else { Report FAIL "$($c[0]): '$($script:last)'" }
+        }
+    }
     $script:Sc = 'summary'
     $failed = $false
 }
@@ -788,6 +833,7 @@ finally {
     foreach ($i in $script:Insts) {
         try { Stop-Process -Id $i.Pid -Force -ErrorAction SilentlyContinue } catch {}
     }
+    if ($web) { try { Stop-Process -Id $web.Id -Force -ErrorAction SilentlyContinue } catch {} }
     if ($ircd) { try { Stop-Process -Id $ircd.Id -Force -ErrorAction SilentlyContinue } catch {} }
     Start-Sleep -Milliseconds 800
 }
