@@ -280,7 +280,12 @@ bool AcceptCounter(const Key& key, Header header)
 	return true;
 }
 
-bool DeriveTrafficKey(const Key& key, Header header, Key& trafficKey)
+std::string_view KindInfo(Kind kind)
+{
+	return kind == Kind::Message ? "FiSH-AEAD1 traffic" : kind == Kind::Notice ? "FiSH-AEAD1 notice" : "FiSH-AEAD1 key share";
+}
+
+bool DeriveTrafficKey(Kind kind, const Key& key, Header header, Key& trafficKey)
 {
 	const Kdf kdf(EVP_KDF_fetch(nullptr, "HKDF", nullptr), EVP_KDF_free);
 	if (!kdf)
@@ -290,35 +295,36 @@ bool DeriveTrafficKey(const Key& key, Header header, Key& trafficKey)
 		return false;
 
 	char digest[] = "SHA256";
-	char info[] = "FiSH-AEAD1 traffic";
+	const auto info = KindInfo(kind);
 	int mode = EVP_KDF_HKDF_MODE_EXTRACT_AND_EXPAND;
 	const OSSL_PARAM params[] = {
 		OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0),
 		OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
 		OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, const_cast<unsigned char*>(key.data()), key.size()),
 		OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, const_cast<unsigned char*>(header.data()), SessionSize),
-		OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, info, sizeof(info) - 1),
+		OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, const_cast<char*>(info.data()), info.size()),
 		OSSL_PARAM_construct_end()
 	};
 	return EVP_KDF_derive(context.get(), trafficKey.data(), trafficKey.size(), params) == 1;
 }
 
-bool InitCipher(EVP_CIPHER_CTX* context, const Key& trafficKey, Header header, bool encrypt)
+bool InitCipher(Kind kind, EVP_CIPHER_CTX* context, const Key& trafficKey, Header header, bool encrypt)
 {
+	const auto marker = KindMarker(kind);
 	std::array<unsigned char, 4 + CounterSize> nonce{};
 	const auto counter = header.last<CounterSize>();
 	std::copy(counter.begin(), counter.end(), nonce.begin() + 4);
 	int unused = 0;
 	return EVP_CipherInit_ex2(context, EVP_chacha20_poly1305(), trafficKey.data(), nonce.data(), encrypt, nullptr) == 1
-		&& EVP_CipherUpdate(context, nullptr, &unused, reinterpret_cast<const unsigned char*>(Marker.data()),
-			static_cast<int>(Marker.size())) == 1
+		&& EVP_CipherUpdate(context, nullptr, &unused, reinterpret_cast<const unsigned char*>(marker.data()),
+			static_cast<int>(marker.size())) == 1
 		&& EVP_CipherUpdate(context, nullptr, &unused, header.data(), static_cast<int>(header.size())) == 1;
 }
 
-std::string Encode(std::span<const unsigned char> bytes)
+std::string Encode(std::string_view marker, std::span<const unsigned char> bytes)
 {
-	std::string frame(Marker);
-	frame.reserve(Marker.size() + (4 * bytes.size() + 2) / 3);
+	std::string frame(marker);
+	frame.reserve(marker.size() + (4 * bytes.size() + 2) / 3);
 	std::uint32_t bits = 0;
 	unsigned int count = 0;
 	for (const auto byte : bytes)
@@ -473,9 +479,9 @@ bool SplitPlaintext(std::string_view text, std::size_t maxBytes, std::size_t max
 	return !parts.empty();
 }
 
-bool Seal(const Key& key, std::string_view plaintext, std::string& frame)
+bool Seal(Kind kind, const Key& key, std::string_view plaintext, std::string& frame)
 {
-	if (!ValidPlaintext(plaintext))
+	if (!ValidPlaintext(plaintext) || plaintext.size() > PlaintextCapacity(MaxFrameLength, kind))
 		return false;
 	const ErrorQueueScope errors;
 	std::array<unsigned char, MaxWireSize> wire{};
@@ -485,8 +491,8 @@ bool Seal(const Key& key, std::string_view plaintext, std::string& frame)
 
 	SensitiveBytes<32> trafficKey;
 	const CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-	if (!context || !DeriveTrafficKey(key, header, trafficKey.bytes)
-		|| !InitCipher(context.get(), trafficKey.bytes, header, true))
+	if (!context || !DeriveTrafficKey(kind, key, header, trafficKey.bytes)
+		|| !InitCipher(kind, context.get(), trafficKey.bytes, header, true))
 		return false;
 
 	auto* encrypted = wire.data() + HeaderSize;
@@ -498,17 +504,18 @@ bool Seal(const Key& key, std::string_view plaintext, std::string& frame)
 		|| written != size || EVP_EncryptFinal_ex(context.get(), encrypted + written, &final) != 1
 		|| final != 0 || EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_AEAD_GET_TAG, TagSize, encrypted + size) != 1)
 		return false;
-	frame = Encode(std::span(wire).first(HeaderSize + size + TagSize));
+	frame = Encode(KindMarker(kind), std::span(wire).first(HeaderSize + size + TagSize));
 	return true;
 }
 
-bool Open(const Key& key, std::string_view frame, std::string& plaintext)
+bool Open(Kind kind, const Key& key, std::string_view frame, std::string& plaintext)
 {
-	if (!frame.starts_with(Marker) || frame.size() > MaxFrameLength)
+	const auto marker = KindMarker(kind);
+	if (!frame.starts_with(marker) || frame.size() > MaxFrameLength)
 		return false;
 	std::array<unsigned char, MaxWireSize> wire{};
 	std::size_t wireSize = 0;
-	if (!Decode(frame.substr(Marker.size()), wire, wireSize) || wireSize <= HeaderSize + TagSize)
+	if (!Decode(frame.substr(marker.size()), wire, wireSize) || wireSize <= HeaderSize + TagSize)
 		return false;
 	const ErrorQueueScope errors;
 	const auto header = std::span(wire).first<HeaderSize>();
@@ -520,8 +527,8 @@ bool Open(const Key& key, std::string_view frame, std::string& plaintext)
 
 	SensitiveBytes<32> trafficKey;
 	const CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-	if (!context || !DeriveTrafficKey(key, header, trafficKey.bytes)
-		|| !InitCipher(context.get(), trafficKey.bytes, header, false))
+	if (!context || !DeriveTrafficKey(kind, key, header, trafficKey.bytes)
+		|| !InitCipher(kind, context.get(), trafficKey.bytes, header, false))
 		return false;
 
 	SensitiveBytes<MaxPlaintextLength + EVP_MAX_BLOCK_LENGTH> clear;
