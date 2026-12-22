@@ -1784,6 +1784,18 @@ MIRC_DLL_EXPORT(INI_SetBool)
 }
 
 
+// in: "<key> <value>" for [FiSH], out: "ok" or "error"
+MIRC_DLL_EXPORT(INI_SetString)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const string_vector l_data = SplitString(data, " ", 2);
+	const bool l_success = l_data.size() == 2 && GetBlowIni()->SetString(l_data[0], l_data[1]);
+	strcpy_s(data, s_maxMircReturnBytes, l_success ? "ok" : "error");
+	return MIRC_RET_DATA_RETURN;
+}
+
+
 MIRC_DLL_EXPORT(INI_GetSectionBool)
 {
 	if(data && *data)

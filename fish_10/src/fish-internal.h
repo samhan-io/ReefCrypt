@@ -34,6 +34,8 @@ public:
 	bool GetBool(const wchar_t* a_key, bool a_default) const;
 	int GetInt(const wchar_t* a_key, int a_default = 0) const;
 	bool SetInt(const wchar_t* a_key, int a_value) const;
+	// Writes the text as given, quotes included. Fails if it cannot be stored without loss.
+	bool SetString(const std::string& a_key, const std::string& a_value) const;
 	
 	bool NoLegacy() const { return m_noLegacy; }
 	bool IsWritable() const;
