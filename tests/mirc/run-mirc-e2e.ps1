@@ -1562,6 +1562,32 @@ try {
             if (@(Get-Events $A | Select-Object -Skip $from | Where-Object { $_ -match ' Bob #old ' -and $_ -notmatch $m }).Count -eq 0) { Report PASS 'aead_drop_plaintext=1 drops a replay' } else { Report FAIL 'a replay was shown' }
         }
         finally { Set-Option $A 'aead_show_old' 0; Set-Option $A 'aead_drop_plaintext' 0 }
+
+        # Every form of a line that mIRC displays has a mark. Mallory is not in the channel.
+        $cr = "`r"; $nul = [string][char]0; $ctcp = [string][char]1; $mark = '\[UNAUTHENTICATED\] \[AEAD\] fake'
+        if ((Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net Mallory $key" + ')') -Eval) -ne 'ok') { Report FAIL 'could not provision the query key'; return }
+        $src = ':Mallory!m@127.0.0.1'
+        $chan = "TEXT Mallory #old $mark"; $query = "TEXT Mallory query $mark"; $notice = "NOTICE Mallory $mark"
+        foreach ($f in @(
+                @('spaces in front of a message', "  $src PRIVMSG #old :[AEAD] fake", $chan),
+                @('a space in front of a notice', " $src NOTICE Alice :[AEAD] fake", $notice),
+                @('tags followed by spaces', "@time=2026-01-01T00:00:00.000Z   $src PRIVMSG #old :[AEAD] fake", $chan),
+                @('a CR inside the command', "$src PRI${cr}VMSG #old :[AEAD] fake", $chan),
+                @('a CR inside the channel name', "$src PRIVMSG #o${cr}ld :[AEAD] fake", $chan),
+                @('a CR in front of a line', "$cr$src PRIVMSG Alice :[AEAD] fake", $query),
+                @('a NUL after the text', "$src PRIVMSG #old :[AEAD] fake$nul hidden", $chan),
+                @('a notice without a target', "$src NOTICE :[AEAD] fake", $notice),
+                @('a private message to +Alice', "$src PRIVMSG +Alice :[AEAD] fake", $query),
+                @('a private message to a list', "$src PRIVMSG Alice,#old :[AEAD] fake", $query),
+                @('a lowercase action', "$src PRIVMSG #old :${ctcp}action [AEAD] fake$ctcp", "ACTION Mallory #old $mark"),
+                @('a sound request, which mIRC shows as an action', "$src PRIVMSG #old :${ctcp}SOUND a.wav [AEAD] fake$ctcp", 'ACTION Mallory #old \[UNAUTHENTICATED\] a\.wav \[AEAD\] fake'),
+                @('the nick of psyBNC', ':-psyBNC!psyBNC@127.0.0.1 PRIVMSG #old :[AEAD] fake', "TEXT -psyBNC #old $mark"),
+                @('a line of 5000 bytes', "$src PRIVMSG #old :[AEAD] fake $('x' * 5000)", "$chan x+"),
+                @('tags of 8000 bytes', "@a=$('x' * 8000) $src PRIVMSG #old :[AEAD] fake", $chan))) { Expect-Raw "marked: $($f[0])" $f[1] $f[2] }
+        # mIRC shows a notice without a source as one of the server, in the status window.
+        Send-Raw 'NOTICE #old :[AEAD] fake nosource'
+        if (Wait-Until { [int](Invoke-Mc $A '$fline(Status Window,*UNAUTHENTICATED?*fake nosource*,0)' -Eval) -ge 1 } 5) { Report PASS 'marked: a notice without a source' } else { Report FAIL 'a notice without a source has no mark' }
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Mallory" + ')') -Eval)
     }
     $script:Sc = 'summary'
     $failed = $false

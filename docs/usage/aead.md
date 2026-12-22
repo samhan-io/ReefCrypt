@@ -170,7 +170,8 @@ Incoming lines carry a mark:
 
 To drop these unauthenticated messages and actions instead of marking them, set
 `aead_drop_plaintext=1`. Notices and topics are always marked, never dropped. Key exchange
-notices, and other CTCP requests and replies, are not marked. The default marks are shown;
+notices, and CTCP requests and replies other than `/me` and `/sound`, are not marked. A `/sound`
+request is shown as a marked action with its file name, and no sound is played. The default marks are shown;
 change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
 
