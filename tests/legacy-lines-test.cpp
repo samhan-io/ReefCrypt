@@ -377,6 +377,210 @@ static void TestDh1080()
 }
 
 
+static bool Unchanged(Connection& a_irc, const std::string& a_line)
+{
+	return a_irc.Send(a_line) == a_line + "\r\n";
+}
+
+
+// Sends a line that must leave as a_head + "+OK ..." for the given key.
+static void CheckSent(Connection& a_irc, const std::string& a_line, const std::string& a_head, const std::string& a_key, bool a_cbc,
+	const std::string& a_text = "secret")
+{
+	const auto l_wire = a_irc.Send(a_line);
+	const std::string l_before = a_head + (a_cbc ? "+OK *" : "+OK ");
+	std::string l_plain;
+	Check(l_wire.starts_with(l_before) && l_wire.ends_with("\n")
+		&& blowfish_decrypt_auto(a_cbc, l_wire.substr(l_before.size(), l_wire.size() - l_before.size() - 1), l_plain, a_key) == 0
+		&& l_plain == a_text, "encrypted: " + a_line + " -> " + l_wire);
+}
+
+
+static bool Blocked(Connection& a_irc, const std::string& a_line)
+{
+	const size_t l_echoes = s_echoes.size();
+	return a_irc.Send(a_line).empty() && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "sent: ")
+		&& !Contains(s_echoes.back(), "secret");
+}
+
+
+static void TestTargetNames()
+{
+	Connection l_irc(4);
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+	SetKey("Bob", "bob-key");
+	SetKey("&local", "local-key");
+	SetKey("&#both", "both-key");
+	SetKey("#both", "wrong");
+	SetKey("%#lit", "lit-key");
+	SetKey("#lit", "wrong");
+	SetKey("+modeless", "modeless-key");
+	SetKey("foo", "wrong");
+
+	for(const std::string l_cmd : {"NOTICE ", "PRIVMSG "})
+	{
+		for(const std::string l_status : {"@", "+", "%", "~", "&", "!", "@+", "~&@%+", "&@", "@&"})
+		{
+			CheckSent(l_irc, l_cmd + l_status + "#ecb :secret", l_cmd + l_status + "#ecb :", "ecb-key", false);
+			CheckSent(l_irc, l_cmd + l_status + "#CBC :secret", l_cmd + l_status + "#CBC :", "cbc-key", true);
+			Check(Unchanged(l_irc, l_cmd + l_status + "#open :text"), "a status target without a key");
+
+			const std::string l_from = ":Eve!u@h " + l_cmd + l_status + "#ecb :";
+			Check(l_irc.Receive(l_from + Encrypted("hello", "ecb-key", false)) == l_from + "hello\n", "received: " + l_from);
+		}
+		// The literal name has priority, and "&", "+" and "!" also begin real channel names.
+		const std::pair<std::string, std::string> l_literal[] = {{"&#both", "both-key"}, {"@&#both", "both-key"}, {"%#lit", "lit-key"},
+			{"&local", "local-key"}, {"@&local", "local-key"}, {"@+modeless", "modeless-key"}};
+		for(const auto& [l_target, l_key] : l_literal)
+		{
+			CheckSent(l_irc, l_cmd + l_target + " :secret", l_cmd + l_target + " :", l_key, false);
+			const std::string l_from = ":Eve!u@h " + l_cmd + l_target + " :";
+			Check(l_irc.Receive(l_from + Encrypted("hello", l_key, false)) == l_from + "hello\n", "received: " + l_from);
+		}
+		CheckSent(l_irc, l_cmd + "+modeless :secret", l_cmd + "+modeless :", "modeless-key", false);
+		for(const std::string l_target : {"+foo", "@foo", "&ecb", "@", "&", "!foo", "$#ecb"})
+			Check(Unchanged(l_irc, l_cmd + l_target + " :text"), "no key belongs to " + l_target);
+
+		for(const std::string l_target : {"Bob@irc.example.org", "bob%host", "Bob!user@host"})
+			CheckSent(l_irc, l_cmd + l_target + " :secret", l_cmd + l_target + " :", "bob-key", false);
+		SetKey("Bob@literal", "literal-key");
+		CheckSent(l_irc, l_cmd + "Bob@literal :secret", l_cmd + "Bob@literal :", "literal-key", false);
+		Check(Unchanged(l_irc, l_cmd + "Al@irc.example.org :text"), "nick@server without a key");
+
+		const auto l_lines = Lines(l_irc.Send(l_cmd + "@#ecb,Bob@srv,+#open :secret"));
+		Check(l_lines.size() == 3 && l_lines[0].starts_with(l_cmd + "@#ecb :+OK ") && l_lines[1].starts_with(l_cmd + "Bob@srv :+OK ")
+			&& l_lines[2] == l_cmd + "+#open :secret\r", "a list of status targets");
+	}
+
+	for(const std::string l_cmd : {"CPRIVMSG ", "CNOTICE "})
+	{
+		CheckSent(l_irc, l_cmd + "Bob #open :secret", l_cmd + "Bob #open :", "bob-key", false);
+		CheckSent(l_irc, l_cmd + " Bob  #open  :secret", l_cmd + " Bob  #open  :", "bob-key", false);
+		CheckSent(l_irc, l_cmd + "Bob #open secret", l_cmd + "Bob #open :", "bob-key", false);
+		for(const std::string l_list : {"Bob,Al", "Al,Bob", "Al,,Bob,", "Al,@#ecb"})
+			Check(Blocked(l_irc, l_cmd + l_list + " #open :secret"), l_cmd + l_list + " is blocked");
+		Check(Unchanged(l_irc, l_cmd + "Al,Dave #open :text"), "a list without keys");
+	}
+	Check(Unchanged(l_irc, "CNOTICE Bob,Al #open :DH1080_INIT abc"), "a key exchange notice to a list");
+
+	GetBlowIni()->SetInt(L"encrypt_notice", 0);
+	for(const std::string l_target : {"@#ecb", "Bob@srv", "#ecb"})
+		Check(Unchanged(l_irc, "NOTICE " + l_target + " :text"), "encrypt_notice=0 applies to " + l_target);
+	Check(Unchanged(l_irc, "CNOTICE Bob,Al #open :text"), "encrypt_notice=0 applies to CNOTICE");
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+}
+
+
+static void TestAeadTargets()
+{
+	Connection l_irc(5);
+	const std::string l_key(64, 'a');
+	Check(GetBlowIni()->SetAeadKey("Net", "#aead", l_key) && GetBlowIni()->SetAeadKey("Net", "#dual", l_key)
+		&& GetBlowIni()->SetAeadKey("Net", "Carl", l_key), "store AEAD keys");
+	SetKey("#dual", "dual-key");
+
+	for(const std::string l_target : {"@#aead", "&#aead", "@+#aead", "&@#aead", "!#aead", "Carl@srv"})
+	{
+		for(const std::string l_before : {"", "@label=1 ", ":me ", " ", "@label=1  :me  "})
+		{
+			const auto l_wire = l_irc.Send(l_before + "PRIVMSG " + l_target + " :secret");
+			Check(l_wire.empty() || l_wire.starts_with(l_before + "PRIVMSG " + l_target + " :+FISH-AEAD1 "), "AEAD message to " + l_target + ": " + l_wire);
+			for(const int l_encrypt : {0, 1})
+			{
+				GetBlowIni()->SetInt(L"encrypt_notice", l_encrypt);
+				Check(Blocked(l_irc, l_before + "NOTICE " + l_target + " :secret"), "AEAD: notice to " + l_target + " is blocked");
+			}
+		}
+		Check(Unchanged(l_irc, "NOTICE " + l_target + " :DHAEAD1_INIT abc"), "AEAD: key exchange notice to " + l_target);
+	}
+	CheckSent(l_irc, "NOTICE @#dual :secret", "NOTICE @#dual :", "dual-key", false);
+	GetBlowIni()->SetInt(L"encrypt_notice", 0);
+	Check(Blocked(l_irc, "NOTICE @#dual :secret"), "AEAD: encrypt_notice=0 blocks a notice to a status target");
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+	Check(l_irc.Send("PRIVMSG #aead\rPRIVMSG #aead :secret").find("secret") == std::string::npos, "AEAD: second command after a CR");
+}
+
+
+static void TestLineForms()
+{
+	Connection l_irc(6);
+	GetBlowIni()->SetInt(L"encrypt_action", 1);
+	for(const std::string l_before : {"", " ", "   ", "@label=1 ", "@label=1   ", ":me ", ":me!u@h   ", "@label=1 :me ", " @label=1  :me  "})
+	{
+		for(const std::string l_cmd : {"PRIVMSG ", "privmsg   ", "NOTICE ", "Notice  "})
+		{
+			for(const std::string l_gap : {" ", "   "})
+			{
+				const std::string l_head = l_before + l_cmd + "#EcB" + l_gap;
+				CheckSent(l_irc, l_head + ":secret", l_head + ":", "ecb-key", false);
+				CheckSent(l_irc, l_head + ":two : secret", l_head + ":", "ecb-key", false, "two : secret");
+				CheckSent(l_irc, l_head + "secret", l_head + ":", "ecb-key", false);
+				Check(Blocked(l_irc, l_head + "two secret"), "blocked: " + l_head + "two secret");
+				Check(Blocked(l_irc, l_head + "two :secret"), "blocked: " + l_head + "two :secret");
+				const auto l_list = l_irc.Send(l_before + l_cmd + "#open,#ecb" + l_gap + "secret");
+				Check(Lines(l_list).size() == 2 && Contains(l_list, "#ecb :+OK "), "list: " + l_list);
+			}
+			Check(Unchanged(l_irc, l_before + l_cmd + "#open  two words"), "a target without a key is unchanged");
+			Check(Unchanged(l_irc, l_before + l_cmd + "#ecb"), "a line without text is unchanged");
+		}
+		Check(l_irc.Send(l_before + "PRIVMSG  #ecb  :\x01""ACTION secret\x01")
+			== l_before + "PRIVMSG  #ecb  :\x01""ACTION " + Encrypted("secret", "ecb-key", false) + "\x01\n", "an action after extra spaces");
+		CheckSent(l_irc, l_before + "TOPIC  #ecb  :secret", l_before + "TOPIC  #ecb  :", "ecb-key", false);
+		CheckSent(l_irc, l_before + "TOPIC #ecb secret", l_before + "TOPIC #ecb :", "ecb-key", false);
+		Check(Unchanged(l_irc, l_before + "TOPIC #ecb"), "asking for a topic is unchanged");
+	}
+	for(const std::string l_line : {"", " ", ":", "@", "@a", ":me", "@a :me", "PRIVMSG", "PRIVMSG ", "PRIVMSG #ecb ", "PRIVMSG #ecb :", "PRIVMSG  :secret",
+		"CPRIVMSG Bob", "CPRIVMSG Bob #x", "CPRIVMSG Bob #x ", "JOIN #ecb", "PRIVMSG #ecb :\x01VERSION\x01"})
+		Check(Unchanged(l_irc, l_line), "unchanged: " + l_line);
+
+	// Servers that end a line at a lone CR see a second command.
+	auto l_wire = l_irc.Send("PRIVMSG #open :text\rPRIVMSG #ecb,#cbc :secret\rJOIN #x");
+	auto l_lines = Lines(l_wire);
+	Check(l_wire.starts_with("PRIVMSG #open :text\rPRIVMSG #ecb :+OK ") && l_lines.size() == 3 && !Contains(l_wire, "secret")
+		&& l_wire.ends_with("\nJOIN #x\r\n"), "a second command after a lone CR");
+	for(const std::string l_line : {"PRIVMSG #open :a\rb", "JOIN #x\rPRIVMSG #open :text", "\r\r", "a\r"})
+		Check(Unchanged(l_irc, l_line), "a CR without a keyed target is unchanged");
+	CheckSent(l_irc, "PRIVMSG #ecb :a\rsecret", "PRIVMSG #ecb :", "ecb-key", false, "asecret"); // Decryption removes the CR.
+}
+
+
+static void TestKeyExchangeNotices()
+{
+	Connection l_irc(7);
+	for(const std::string l_text : {"DHL parcel secret", "DHL_parcel", "DH secret", "DH1080_INIT", "DH1080 _INIT secret", "DH-X_Y secret", "DH1080_INIT  secret",
+		"dh1080_INIT secret", "DH\xC9_X secret", "XDH1080_INIT secret"})
+		CheckSent(l_irc, "NOTICE #ecb :" + l_text, "NOTICE #ecb :", "ecb-key", false, l_text);
+	for(const std::string l_text : {"DH1080_INIT abc CBC", "DH1080_INIT_cbc abc", "DHAEAD1_REVEAL abc", "DHx_ abc", "DH_KX abc"})
+		Check(Unchanged(l_irc, "NOTICE #ecb :" + l_text), l_text + " is a key exchange");
+	CheckSent(l_irc, "PRIVMSG #ecb :DH1080_INIT secret", "PRIVMSG #ecb :", "ecb-key", false, "DH1080_INIT secret");
+}
+
+
+static void TestPlainPrefix()
+{
+	Connection l_irc(8);
+	const auto l_set = [](const wchar_t* a_value) { ::WritePrivateProfileStringW(L"FiSH", L"plain_prefix", a_value, s_iniPath); };
+	const std::string l_head = "PRIVMSG #ecb :";
+	for(const wchar_t* l_value : {static_cast<const wchar_t*>(nullptr), L"\"+p \""})
+	{
+		l_set(l_value);
+		Check(GetBlowIni()->GetString(L"plain_prefix", L"+p ") == "+p ", "the default prefix keeps its space");
+		CheckSent(l_irc, l_head + "+picard secret", l_head, "ecb-key", false, "+picard secret");
+		CheckSent(l_irc, l_head + "+p", l_head, "ecb-key", false, "+p");
+		Check(l_irc.Send(l_head + "+p text") == l_head + "text\n", "the default prefix works");
+	}
+	for(const wchar_t* l_value : {L"", L"\"\""})
+	{
+		l_set(l_value);
+		CheckSent(l_irc, l_head + "+p secret", l_head, "ecb-key", false, "+p secret");
+	}
+	l_set(L"PLAIN");
+	Check(l_irc.Send(l_head + "PLAINtext") == l_head + "text\n", "a configured prefix is used as it is");
+	l_set(L"\"+p \"");
+	Check(GetBlowIni()->GetStringW(L"missing").empty() && GetBlowIni()->GetStringW(L"missing", L" x ") == L" x ", "other defaults keep their spaces");
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -403,6 +607,11 @@ int wmain(int argc, wchar_t** argv)
 	TestNoticeTargets();
 	TestLongMessages();
 	TestEcbWarning();
+	TestTargetNames();
+	TestAeadTargets();
+	TestLineForms();
+	TestKeyExchangeNotices();
+	TestPlainPrefix();
 	TestIniEncoding();
 	TestDh1080();
 
