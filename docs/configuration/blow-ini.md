@@ -48,7 +48,8 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `aead_unauthenticated_mark` | text | `[UNAUTHENTICATED]` | Mark and a space put in front of incoming PRIVMSG and actions in an AEAD conversation that are not authenticated AEAD messages. An empty value uses the default. |
 | `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages instead of marking them. |
 | `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Incoming AEAD key exchanges. `auto` answers when you have no key for the nick and asks otherwise, `ask` always asks, `off` never answers. |
-| `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before an AEAD key exchange expires. |
+| `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before an AEAD key exchange expires. A post-quantum exchange always gets at least 90 seconds. |
+| `aead_keyx_hybrid` | `auto`, `require`, `off` | `auto` | Post-quantum AEAD key exchange (X25519 + ML-KEM-768). `auto` uses it when both clients can, `require` stops the exchange instead of using X25519 only, `off` never uses it. |
 | `MyIP_service` | URL or host name | none | Used by the *Show public IP* menu entry and `/FiSH.showmyip`. Examples: `checkip.dyndns.org`, `iplookup.flashfxp.com`, `ip4.me`, `www.ipchicken.com`, `ifconfig.me`. |
 | `no_legacy` | 0 or 1 | 0 | Faster, but breaks compatibility with old `blow.ini` files. See below. Needs a restart of mIRC. |
 | `enforce_max_key_length` | 0 or 1 | 1 | Limit ECB keys to 56 bytes. See [Keys and modes](../usage/keys-and-modes.md). |

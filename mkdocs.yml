@@ -90,6 +90,7 @@ nav:
       - Security model: security/model.md
       - AEAD v1 specification: fish-aead-v1.md
       - AEAD key exchange specification: fish-aead-keyx-v1.md
+      - Hybrid AEAD key exchange specification: fish-aead-keyx-v2.md
       - Reporting a vulnerability: security/reporting.md
   - Development:
       - Building from source: development/building.md

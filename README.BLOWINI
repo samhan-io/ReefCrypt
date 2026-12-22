@@ -74,6 +74,13 @@ This file explains all settings and their implications in blow.ini.
 		Value: 30 to 600
 		Default: 180
 		Seconds before an AEAD key exchange expires.
+		A post-quantum exchange always gets at least 90 seconds.
+
+	* Name: aead_keyx_hybrid
+		Value: auto, require or off
+		Default: auto
+		Post-quantum AEAD key exchange (X25519 + ML-KEM-768). auto uses it when both clients
+		can, require stops the exchange instead of using X25519 only, off never uses it.
 
 	* Name: aead_drop_plaintext
 		Value: 0 or 1

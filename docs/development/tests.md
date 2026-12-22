@@ -1,6 +1,6 @@
 # Tests
 
-ReefCrypt has six kinds of tests. All of them build with the Visual Studio x86 tools, so run
+ReefCrypt has several kinds of tests. All of them build with the Visual Studio x86 tools, so run
 them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 
 | Test | Script | What it checks |
@@ -9,7 +9,8 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
 | Key list | `tests\test-key-list.ps1` | What `/FiSH.listkeys` reports for each kind of `blow.ini` section, that no key is returned and `blow.ini` is not changed, and the `FiSH_ListKeys10` export of the built `fish_10.dll` (`-FishDir`, default `Release`). |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
-| AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors, state machine, tampering, limits and the verified mark. |
+| AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors of both exchanges, state machines, tampering, removed offers, limits and the verified mark. |
+| OpenSSL imports | `tests\test-imports.ps1` | That the built DLLs (`-FishDir`, default `Release`) import no OpenSSL function missing from OpenSSL 3.0. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
 | mIRC end-to-end | `tests\mirc\run-mirc-e2e.ps1` | Two real mIRC clients talking through a local IRC server. |
 
@@ -20,7 +21,7 @@ pwsh -File .\tests\test-aead.ps1
 ```
 
 The GitHub workflow `win32.yml` runs the legacy scope test, builds the DLLs, runs the key list,
-AEAD and key exchange tests and then the cross-version compatibility test, on every push and on
+AEAD, key exchange and import tests and then the cross-version compatibility test, on every push and on
 pull requests to `master`.
 
 ## Cross-version compatibility
@@ -141,6 +142,9 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S17 | Long AEAD messages arrive complete, in order, in several messages, also when mIRC cuts the line itself. |
 | S18 | `/FiSH.checkupdate` against a local web server: newer, same, older and pre-release versions, and unusable answers. |
 | S19 | `/FiSH.listkeys` with a few hundred keys, without key material or changes to `blow.ini`, and the full and simple menus of a query window. |
+| S30 | Hybrid key exchange: same code on both sides, both users told that ML-KEM was used, sixteen public paced notices even with a legacy key, its duration, a cancel that stops the parts, `/fishdebug`. |
+| S31 | Hybrid client and an older `-PeerBuild`, in both directions: the 1.2 exchange, and the user is told. Before 1.2: a timeout. `aead_keyx_hybrid=require` stops the exchange. |
+| S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |
 
 To read the menus, S19 right-clicks Alice's query window, so the mouse pointer moves for a
 moment. The menu checks are skipped when the window cannot be clicked, for example on a locked
