@@ -952,6 +952,7 @@ menu status,channel,query,nicklist {
   .$iif($fish10.kx.status($fish10.menu.target($1)) == wait_accept,Accept AEAD key exchange):FiSH.aeadaccept $fish10.menu.target($1)
   .$iif($fish10.kx.status($fish10.menu.target($1)) == wait_accept,Decline AEAD key exchange):FiSH.aeaddecline $fish10.menu.target($1)
   .$iif($istok(wait_reply wait_confirm wait_reveal,$fish10.kx.status($fish10.menu.target($1)),32),Cancel AEAD key exchange):FiSH.aeadcancel $fish10.menu.target($1)
+  .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start key exchange with an older client):FiSH.DH1080_INIT $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Verify AEAD key):FiSH.aeadverify $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Mark AEAD key as verified):fish10.menu.aeadverify $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)

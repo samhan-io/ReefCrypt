@@ -948,7 +948,7 @@ try {
             if ($null -eq $all) { Report SKIP "menu ($mode): the mIRC window could not be right-clicked (needs an unlocked desktop)"; continue }
             $menu = @($all | Where-Object { $_ -like 'ReefCrypt*' } | ForEach-Object { $_ -replace '^ReefCrypt( > )?', '' } | Where-Object { $_ })
             if ($mode -eq 'On') {
-                $want = @('Start AEAD key exchange', 'Verify AEAD key', 'Mark AEAD key as verified', 'Show the key', 'Remove the key',
+                $want = @('Start AEAD key exchange', 'Start key exchange with an older client', 'Verify AEAD key', 'Mark AEAD key as verified', 'Show the key', 'Remove the key',
                     'Remove AEAD key', 'List keys', 'Preferences', 'Preferences > Simple menu [On]', 'Check for a new version')
                 $rest = @($menu | Where-Object { $_ -notlike 'About ReefCrypt*' })
                 if (($rest -join '; ') -ceq ($want -join '; ') -and $menu[-1] -like 'About ReefCrypt*') { Report PASS 'the simple menu has the common entries only' }

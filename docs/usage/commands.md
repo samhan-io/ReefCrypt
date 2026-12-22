@@ -85,6 +85,7 @@ variable `%simple_menu`.
 The simple menu has:
 
 - Start AEAD key exchange, and Accept, Decline or Cancel when they apply
+- Start key exchange with an older client, which runs `/keyx`
 - Verify AEAD key, Mark AEAD key as verified
 - Show the key, Remove the key, and Remove AEAD key when the contact has one
 - List keys

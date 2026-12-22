@@ -5,6 +5,8 @@ repo_url: https://github.com/samhan-io/ReefCrypt
 repo_name: samhan-io/ReefCrypt
 edit_uri: edit/master/docs/
 docs_dir: docs
+exclude_docs: |
+  design/
 copyright: ReefCrypt, based on FiSH 10 by flakes
 
 theme:
