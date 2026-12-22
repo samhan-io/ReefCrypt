@@ -728,6 +728,12 @@ static void TestStorage()
 		WriteAll(l_path, l_original);
 		CheckKeys(l_ini, l_more, "repaired");
 
+		// Known limit of the format, see the documentation: it does not bind a value to its contact.
+		::WritePrivateProfileStringW(L"Net:hand", L"key", l_sealed, l_path.c_str());
+		bool l_swappedCbc = false;
+		CheckEqual(l_ini.GetBlowKey("Net", "hand", l_swappedCbc), "ecb secret", "a value of another contact opens");
+		WriteAll(l_path, l_original);
+
 		// Two sections of the same name: Windows reads the first. The other still holds a key.
 		WriteAll(l_path, l_original + "[Net:#ECB]\r\nkey=forgotten\r\n");
 		l_ini.LockMaster();
