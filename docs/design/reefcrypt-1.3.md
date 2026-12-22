@@ -659,7 +659,7 @@ A and C can be done in parallel. D changes how every key is read, so it needs th
 
 | Question | Recommendation |
 | --- | --- |
-| Encrypt `NOTICE` to AEAD targets by default, although 1.1 and 1.2 peers then see ciphertext? | Yes. Today it is plaintext in a protected conversation. `aead_notice=0` restores it. |
+| Encrypt `NOTICE` to AEAD targets by default, although 1.1 and 1.2 peers then see ciphertext? | **Decided: yes.** Today it is plaintext in a protected conversation. `aead_notice=0` restores it. |
 | Refuse to share a channel key when the private key is not verified, without an override? | Yes, on both sides. |
 | Accept that an old topic can be served again, with only the date as protection? | Yes. The alternative is no AEAD topic. |
 | Show old AEAD messages from bouncers by default? | No, opt-in. |
