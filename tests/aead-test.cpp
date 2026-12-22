@@ -142,6 +142,87 @@ void CheckGolden(const Key& key)
 	test::SetClock(INT64_MIN);
 }
 
+std::array<unsigned char, 30> DecodeHeader(std::string_view frame, Kind kind = Kind::Message)
+{
+	std::string encoded(frame.substr(KindMarker(kind).size(), 40));
+	std::replace(encoded.begin(), encoded.end(), '-', '+');
+	std::replace(encoded.begin(), encoded.end(), '_', '/');
+	std::array<unsigned char, 30> header{};
+	Require(EVP_DecodeBlock(header.data(), reinterpret_cast<const unsigned char*>(encoded.data()), 40) == 30,
+		"Could not decode the test frame header");
+	return header;
+}
+
+// The vectors for actions and notices, computed independently of this implementation.
+void CheckKinds(const Key& key)
+{
+	test::SetClock(VectorTime);
+	const auto session = DecodeHex<16>("000102030405060708090a0b0c0d0e0f");
+	const std::string action = "+FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqZnTqLcJxsZ-1Q39ROqr_aYypboMoAz74IA";
+	const std::string notice = "+FISH-AEAD1N AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqtJVX4CW1lTYzNjOTHsQFXwPnb8fl_hhNz2VqOw";
+	Key other = key;
+	other[9] ^= 0x20; // Counter 42 of this session was already used under the vector key.
+	std::string frame;
+	std::string opened;
+	SetPeerSender(key, session, 42);
+	Require(SealFromPeer(key, std::string(ActionPrefix) + "waves", frame) && frame == action, "The action vector differs");
+	SetPeerSender(key, session, 42);
+	test::UsePeer(SenderPeer);
+	Require(Seal(Kind::Notice, key, "FiSH AEAD v1", frame) && frame == notice, "The notice vector differs");
+	test::UsePeer(ReceiverPeer);
+	Require(!Open(key, action, opened) && !Open(Kind::Notice, key, notice, opened),
+		"Messages and notices do not share the replay window");
+
+	// Every kind opens only as itself. A rejected attempt does not use up the counter.
+	const Kind kinds[] = { Kind::Message, Kind::Notice, Kind::KeyShare };
+	for (const auto sealed : kinds)
+	{
+		test::UsePeer(SenderPeer);
+		Require(Seal(sealed, other, "kind", frame) && frame.starts_with(KindMarker(sealed)), "Could not seal a frame of each kind");
+		test::UsePeer(ReceiverPeer);
+		const auto payload = frame.substr(KindMarker(sealed).size());
+		for (const auto wrong : kinds)
+		{
+			if (wrong != sealed)
+				Require(!Open(wrong, other, frame, opened) && !Open(wrong, other, std::string(KindMarker(wrong)) + payload, opened),
+					"A frame opened as another kind");
+		}
+		Require(Open(sealed, other, frame, opened) && opened == "kind", "A frame did not open as its own kind");
+		Require(!Open(sealed, other, frame, opened), "A replayed frame of a kind was accepted");
+	}
+
+	// One session and one counter for all kinds.
+	std::array<std::string, 3> frames;
+	test::UsePeer(SenderPeer);
+	for (std::size_t i = 0; i < frames.size(); ++i)
+		Require(Seal(kinds[i], other, "shared", frames[i]), "Could not seal the counter fixtures");
+	test::UsePeer(ReceiverPeer);
+	const auto first = DecodeHeader(frames[0], kinds[0]);
+	for (std::size_t i = 1; i < frames.size(); ++i)
+	{
+		const auto header = DecodeHeader(frames[i], kinds[i]);
+		Require(std::equal(first.begin(), first.begin() + 22, header.begin()) && header.back() == first.back() + i,
+			"The kinds do not share one session and counter");
+	}
+
+	const std::size_t capacity = PlaintextCapacity(MaxFrameLength, Kind::Notice);
+	test::UsePeer(SenderPeer);
+	Require(Seal(Kind::Notice, other, std::string(capacity, 'x'), frame) && frame.size() <= MaxFrameLength, "The longest notice was rejected");
+	Require(!Seal(Kind::Notice, other, std::string(capacity + 1, 'x'), frame), "An oversized notice was sealed");
+	test::UsePeer(ReceiverPeer);
+	Require(Open(Kind::Notice, other, frame, opened) && opened.size() == capacity, "The longest notice did not open");
+	test::SetClock(INT64_MIN);
+}
+
+void CheckActionText()
+{
+	using namespace std::string_view_literals;
+	Require(ActionText("\x02\x02* waves"sv) == "waves"sv && ActionText("\x02\x02*  "sv) == " "sv, "An action was not recognised");
+	for (const auto text : { ""sv, "\x02"sv, "\x02\x02*"sv, "\x02\x02* "sv, "\x02\x02*waves"sv, "* waves"sv, "\x02* waves"sv,
+		" \x02\x02* waves"sv, "\x02\x02* wa\x01ves"sv, "\x02\x02* waves\x01"sv })
+		Require(ActionText(text).empty(), "An ordinary message was taken for an action");
+}
+
 void CheckFreshness(const Key& key)
 {
 	// Frames recorded before a restart are rejected once they leave the window.
@@ -311,17 +392,6 @@ void CheckConcurrent(const Key& key)
 	Require(accepted == 1, "Concurrent replay was accepted more or less than once");
 }
 
-std::array<unsigned char, 30> DecodeHeader(std::string_view frame)
-{
-	std::string encoded(frame.substr(Marker.size(), 40));
-	std::replace(encoded.begin(), encoded.end(), '-', '+');
-	std::replace(encoded.begin(), encoded.end(), '_', '/');
-	std::array<unsigned char, 30> header{};
-	Require(EVP_DecodeBlock(header.data(), reinterpret_cast<const unsigned char*>(encoded.data()), 40) == 30,
-		"Could not decode the test frame header");
-	return header;
-}
-
 std::array<unsigned char, 16> NumberedSession(unsigned char tag, std::uint32_t i)
 {
 	std::array<unsigned char, 16> session{};
@@ -478,6 +548,8 @@ int main(int argc, char** argv)
 	Require(GenerateKeyHex(generated) && generated.size() == 64 && ParseKey(generated, parsed)
 		&& GenerateKeyHex(generatedAgain) && generated != generatedAgain, "Generated keys are invalid or repeated");
 	CheckGolden(key);
+	CheckKinds(key);
+	CheckActionText();
 	CheckLimits(key);
 	CheckSplit(key);
 	CheckFreshness(key);

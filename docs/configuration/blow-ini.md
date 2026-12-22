@@ -40,14 +40,15 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `process_incoming` | 0 or 1 | 1 | Decrypt incoming messages (topics, notices, etc.). You will generally not want to turn this off. |
 | `process_outgoing` | 0 or 1 | 1 | Encrypt outgoing messages. You will generally not want to turn this off. |
 | `plain_prefix` | text, in quotes | `"+p "` | Messages that start with this prefix are sent without encryption. Put the value in quotes so the trailing space is kept. Case-sensitive. See [Plaintext prefix](../usage/plaintext-prefix.md). |
-| `encrypt_action` | 0 or 1 | 0 | Encrypt actions you send (`/me`). |
-| `encrypt_notice` | 0 or 1 | 0 | Encrypt notices you send. |
+| `encrypt_action` | 0 or 1 | 0 | Encrypt actions you send (`/me`). Contacts with an AEAD key always get encrypted actions. |
+| `encrypt_notice` | 0 or 1 | 0 | Encrypt notices you send with the Blowfish key. For contacts with an AEAD key, see `aead_notice`. |
 | `split_long_messages` | 0 or 1 | 1 | Send an ECB or CBC message, action or notice that is too long for one IRC line as several complete messages. Any FiSH client can read them. With 0, it is sent as one line and the server cuts off the end. Topics are never split. |
 | `mark_encrypted` | text | none | A short string added to decrypted messages so you can tell them from plain ones. You can use `$chr(N)` and `$+`. |
 | `mark_position` | 0, 1 or 2 | 0 | Where `mark_encrypted` goes: 1 appends, 2 prepends, 0 turns the mark off. |
 | `aead_mark` | text | `[AEAD]` | Mark and a space put in front of every message that was authenticated and decrypted with an `aead_key`. Cannot be turned off; an empty value uses the default. `mark_encrypted` and `mark_position` do not apply to AEAD messages. |
-| `aead_unauthenticated_mark` | text | `[UNAUTHENTICATED]` | Mark and a space put in front of incoming PRIVMSG and actions in an AEAD conversation that are not authenticated AEAD messages. An empty value uses the default. |
-| `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages instead of marking them. |
+| `aead_unauthenticated_mark` | text | `[UNAUTHENTICATED]` | Mark and a space put in front of incoming messages, actions and notices in an AEAD conversation that are not authenticated. An empty value uses the default. |
+| `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages and actions instead of marking them. Notices are only marked. |
+| `aead_notice` | 0 or 1 | 1 | Encrypt notices to contacts with an `aead_key`. They need ReefCrypt 1.3 to read them. A contact that also has a Blowfish key still gets Blowfish notices when `encrypt_notice` is 1. With 0, notices follow `encrypt_notice` only, as in version 1.2, and are **not** protected by AEAD. |
 | `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Incoming AEAD key exchanges. `auto` answers when you have no key for the nick and asks otherwise, `ask` always asks, `off` never answers. |
 | `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before an AEAD key exchange expires. A post-quantum exchange always gets at least 90 seconds. |
 | `aead_keyx_hybrid` | `auto`, `require`, `off` | `auto` | Post-quantum AEAD key exchange (X25519 + ML-KEM-768). `auto` uses it when both clients can, `require` stops the exchange instead of using X25519 only, `off` never uses it. Any other value counts as `require`. |

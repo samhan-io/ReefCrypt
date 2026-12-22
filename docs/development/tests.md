@@ -10,6 +10,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | Key list | `tests\test-key-list.ps1` | What `/FiSH.listkeys` reports for each kind of `blow.ini` section, that no key is returned and `blow.ini` is not changed, and the `FiSH_ListKeys10` export of the built `fish_10.dll` (`-FishDir`, default `Release`). |
 | Legacy lines | `tests\test-legacy-lines.ps1` | ECB and CBC lines through both DLLs' code: target lists, long messages, the ECB warning, the `blow.ini` encoding, and the DH1080 test vectors. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
+| AEAD lines | `tests\test-aead-lines.ps1` | AEAD messages, actions and notices as IRC lines: what is sealed, blocked, marked or passed on unchanged. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors of both exchanges, state machines, tampering, removed offers, limits and the verified mark. |
 | OpenSSL imports | `tests\test-imports.ps1` | That the built DLLs (`-FishDir`, default `Release`) import no OpenSSL function missing from OpenSSL 3.0. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
@@ -130,7 +131,7 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S4 | DH1080 `/keyx`, then an encrypted query both ways. |
 | S5 | The peer changes nick: the key follows and the query stays encrypted. |
 | S6 | A wrong key on one side: the other side shows undecryptable text, never plain text. |
-| S7 | AEAD: channel and query messages decrypt with the `[AEAD]` mark. `/me` and `/describe` to an AEAD target are refused with nothing on the wire. A replayed and a tampered frame are not accepted. |
+| S7 | AEAD: channel and query messages decrypt with the `[AEAD]` mark. `/me` and `/describe` look like messages on the wire. A replayed and a tampered frame are not accepted. |
 | S8 | The AEAD key follows a nick change of the peer in a query. |
 | S9 | `/fishdebug` runs to the end. |
 | S10 | AEAD key exchange: same code on both sides, four public notices, `[AEAD]` messages both ways, the verified mark. |
@@ -148,6 +149,8 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S22 | Mircryption's `DH1080_INIT_cbc` is answered with `DH1080_FINISH_cbc`, then an encrypted CBC query both ways. |
 | S23 | Saving a setting keeps the ANSI text of `blow.ini`. |
 | S24 | An ECB message from a contact set to CBC is decrypted, with one local warning. |
+| S25 | AEAD actions: `/me` and `/describe` both ways, also long ones, look like messages on the wire. An older peer shows them as text starting with `* `. |
+| S26 | AEAD notices both ways, to operators and to several channels. A Blowfish key with `encrypt_notice=1` stays in use, and a faked `[AEAD]` notice is marked. An older peer sees ciphertext. |
 | S30 | Hybrid key exchange: same code on both sides, both users told that ML-KEM was used, sixteen public paced notices even with a legacy key, its duration, a cancel that stops the parts, `/fishdebug`. |
 | S31 | Hybrid client and an older `-PeerBuild`, in both directions: the 1.2 exchange, and the user is told. Before 1.2: a timeout. `aead_keyx_hybrid=require` stops the exchange. |
 | S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |

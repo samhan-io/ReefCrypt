@@ -119,8 +119,8 @@ The simple menu has:
 | Simple menu [On/Off] | Switches to the [simple menu](#simple-menu). |
 | Decrypt incoming [On/Off] | Toggles `process_incoming`. |
 | Encrypt outgoing [On/Off] | Toggles `process_outgoing`. |
-| Encrypt ACTION [On/Off] | Toggles `encrypt_action`. |
-| Encrypt NOTICE [On/Off] | Toggles `encrypt_notice`. |
+| Encrypt ACTION [On/Off] | Toggles `encrypt_action`, for contacts without an AEAD key. |
+| Encrypt NOTICE [On/Off] | Toggles `encrypt_notice`, for contacts with a Blowfish key. |
 | Auto-KeyXchange [On/Off] | Starts a key exchange when a query opens with a nick that has no key. |
 | NickTracker [On/Off] | Moves keys to a contact's new nick. See [Nick changes](nick-changes.md). |
 | Set local IP after connecting [On/Off] | After connecting, sets mIRC's local IP to your public IP (looked up with `MyIP_service`). |

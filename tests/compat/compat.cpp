@@ -339,12 +339,13 @@ long long FrameTimestamp(const std::string& a_frame)
 {
 	// 40 Base64url characters of header: 16-byte session, 6-byte big-endian timestamp, 8-byte counter.
 	static const std::string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-	const size_t start = a_frame.find("+FISH-AEAD1 ");
-	if(start == std::string::npos || a_frame.size() < start + 12 + 40)
+	const size_t start = a_frame.find("+FISH-AEAD1");
+	const size_t encoded = start == std::string::npos ? start : a_frame.find(' ', start);
+	if(encoded == std::string::npos || a_frame.size() < encoded + 1 + 40)
 		return 0;
 	std::string header;
 	unsigned bits = 0, count = 0;
-	for(char c : a_frame.substr(start + 12, 40))
+	for(char c : a_frame.substr(encoded + 1, 40))
 	{
 		const size_t value = alphabet.find(c);
 		if(value == std::string::npos)
@@ -579,6 +580,13 @@ struct Writer
 	}
 };
 
+// Whether this fish_10.dll has AEAD notices and actions (1.3). Needs the AEAD key of #aead.
+bool SealsNotices()
+{
+	Returned("FiSH_WriteAeadKey10", std::string(Network) + " #aead " + s_aeadKeys[0]);
+	return EngineLine(true, Socket(Network), "NOTICE #aead :probe\r\n").find("+FISH-AEAD1N ") != std::string::npos;
+}
+
 void GenerateMessages(Writer& a_writer)
 {
 	PrepareMessageIni();
@@ -654,6 +662,25 @@ void GenerateMessages(Writer& a_writer)
 					continue;
 				}
 				a_writer.Record({"aead", id, kind, target.first, target.second, Hex(text.bytes), Hex(out), std::to_string(FrameTimestamp(out))});
+			}
+		}
+	}
+
+	// AEAD actions and notices (releases that have them).
+	if(SealsNotices())
+	{
+		for(const auto& text : texts)
+		{
+			if(!text.engine)
+				continue;
+			for(const std::string type : {"action", "anotice"})
+			{
+				const std::string out = EngineLine(true, Socket(Network), OutgoingLine(type == "action" ? "action" : "notice", "#aead", text.bytes));
+				const std::string id = "aead/" + type + "/#aead/" + text.id;
+				if(out.find(type == "action" ? "+FISH-AEAD1 " : "+FISH-AEAD1N ") == std::string::npos)
+					a_writer.Self(false, id, "no frame produced: " + Printable(out));
+				else if(out.find('\n') == out.size() - 1) // Longer texts are sent as several frames.
+					a_writer.Record({type, id, "#aead", s_aeadKeys[0], Hex(text.bytes), Hex(out), std::to_string(FrameTimestamp(out))});
 			}
 		}
 	}
@@ -929,6 +956,30 @@ void OpenParts(const std::string& a_what, const std::string& a_network, const st
 		Result(false, a_what, "a part was not authenticated: " + Printable(text));
 }
 
+// Releases before 1.3 show an action as text with "* " in front, and a notice as ciphertext.
+void CheckActionOrNotice(Checker& a_checker, const std::vector<std::string>& a_fields)
+{
+	const std::string& id = a_fields[1];
+	if(!a_checker.hasAead)
+	{
+		NotApplicable(id, "this fish_10.dll has no AEAD support");
+		return;
+	}
+	SetIni(a_checker.referenceIni);
+	const bool current = SealsNotices();
+	const std::string text = Unhex(a_fields[4]), frame = Unhex(a_fields[5]), from = ":Peer!user@compat.test ";
+	const long long sealed = std::stoll(a_fields[6]);
+	if(std::llabs(static_cast<long long>(time(nullptr)) - sealed) > 300)
+		s_pinnedTime = sealed;
+	std::string expected;
+	if(a_fields[0] == "action")
+		expected = from + "PRIVMSG #aead :" + (current ? "\x01" "ACTION " + std::string(AeadMark) + text + "\x01\n" : AeadMark + ("\x02\x02* " + text) + "\n");
+	else
+		expected = current ? from + "NOTICE #aead :" + AeadMark + text + "\n" : "<unchanged>";
+	Expect(id + (current ? " open" : " on a release before 1.3"), EngineLine(false, Socket(Network), from + frame), expected);
+	s_pinnedTime = 0;
+}
+
 void CheckAead(Checker& a_checker, const std::vector<std::string>& a_fields, std::map<std::string, std::pair<std::string, long long>>& a_firstFrames)
 {
 	const std::string& id = a_fields[1];
@@ -1067,7 +1118,7 @@ void Check(const std::string& a_fixture)
 		const auto fields = Split(line, '\t');
 		const std::string& type = fields[0];
 		static const std::map<std::string, size_t> arity = {{"format", 2}, {"version", 2}, {"ecb", 5}, {"cbc", 5}, {"line", 8},
-			{"aead", 8}, {"dh", 7}, {"inikey", 5}, {"iniaead", 7}};
+			{"aead", 8}, {"action", 7}, {"anotice", 7}, {"dh", 7}, {"inikey", 5}, {"iniaead", 7}};
 		const auto expected = arity.find(type);
 		if(expected == arity.end() || fields.size() != expected->second)
 		{
@@ -1088,6 +1139,8 @@ void Check(const std::string& a_fixture)
 			CheckLine(checker, fields);
 		else if(type == "aead")
 			CheckAead(checker, fields, firstFrames);
+		else if(type == "action" || type == "anotice")
+			CheckActionOrNotice(checker, fields);
 		else if(type == "dh")
 			CheckDh(fields);
 		else if(!haveIni)

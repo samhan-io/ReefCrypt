@@ -8,8 +8,9 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
 
 ## What it protects
 
-- The text of regular `PRIVMSG` messages in private chats and in channels starting with `#`
-  or `&`.
+- Messages, `/me` actions and notices in private chats and in channels starting with `#` or
+  `&`. Actions and notices need ReefCrypt 1.3 or later. See
+  [Actions and notices](#actions-and-notices).
 - Messages are checked for tampering and replays. A receiver also rejects any message whose
   timestamp is more than 600 seconds away from its own clock.
 
@@ -18,9 +19,9 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
 !!! warning "Know the limits"
     - **Not a person's identity.** Everyone who holds the shared key can read and create
       messages for the conversation, and IRC can attribute them to any nickname.
-    - `NOTICE` is not AEAD-protected. It keeps its existing settings.
     - `TOPIC` is not AEAD-protected. See below.
-    - CTCP, including `/me` actions, and `CPRIVMSG` are not carried.
+    - CTCP requests other than `/me`, and `CPRIVMSG`, are not carried. They are blocked.
+    - Replies to CTCP requests, which mIRC sends by itself, are not encrypted.
     - Channel keys are up to you to distribute. For a private chat, use the
       [key exchange](#exchange-a-key-in-a-private-chat). DH1080, aliases and legacy sections do
       **not** provision AEAD keys.
@@ -126,6 +127,33 @@ Remove AEAD key*.
     - Use a new key when the group changes or when a key may have been exposed.
     - An all-zero key is rejected.
 
+## Actions and notices
+
+ReefCrypt 1.3 and later also protects these. Contacts with an older version see:
+
+| You send | ReefCrypt 1.1 and 1.2 show |
+| --- | --- |
+| `/me waves` | `<you> [AEAD] * waves`, as a normal message |
+| `/notice` | Unreadable text that starts with `+FISH-AEAD1N` |
+
+The first time you send a notice to a contact, ReefCrypt reminds you: `NOTICE to Bob is now
+encrypted. Bob needs ReefCrypt 1.3 to read it.` To send notices as in version 1.2, set
+[`aead_notice=0`](../configuration/blow-ini.md). They are then **not** protected by AEAD.
+
+If a contact also has a Blowfish key and `encrypt_notice` is on, notices keep using that key,
+with a warning. Older versions can read them.
+
+!!! note "Notices from an operator"
+    On some networks, mIRC sends the notices of a channel operator with the command `CNOTICE`,
+    and messages with `CPRIVMSG`. AEAD cannot protect these, so ReefCrypt blocks them. Key
+    exchanges still work.
+
+!!! note "Messages to channel operators only"
+    `/onotice` and `/omsg` for an AEAD channel are encrypted with the key of the channel. On a
+    server that has no messages to operators, mIRC sends them to each operator as a private
+    notice or message instead. The key of the channel then does not apply, and a nick without a
+    key gets plain text.
+
 ## What you see
 
 Incoming lines carry a mark:
@@ -133,10 +161,11 @@ Incoming lines carry a mark:
 | Mark | Meaning | Option |
 | --- | --- | --- |
 | `[AEAD]` | The message was authenticated and decrypted. Cannot be turned off. | `aead_mark` |
-| `[UNAUTHENTICATED]` | In an AEAD conversation, this PRIVMSG or action was not an authenticated AEAD message: plain text, legacy ECB/CBC ciphertext (left encrypted), or an AEAD frame that failed authentication, freshness or replay checks (left encrypted). | `aead_unauthenticated_mark` |
+| `[UNAUTHENTICATED]` | In an AEAD conversation, this message, action or notice was not an authenticated AEAD one: plain text, legacy ECB/CBC ciphertext (left encrypted, except in a notice), or an AEAD frame that failed authentication, freshness or replay checks (left encrypted). | `aead_unauthenticated_mark` |
 
-To drop these unauthenticated messages instead of marking them, set `aead_drop_plaintext=1`.
-Other CTCP requests, `NOTICE` and `TOPIC` are not affected. The default marks are shown;
+To drop these unauthenticated messages and actions instead of marking them, set
+`aead_drop_plaintext=1`. Notices are always marked, never dropped. Key exchange notices, other
+CTCP requests and replies, and `TOPIC` are not marked. The default marks are shown;
 change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
 
@@ -147,15 +176,13 @@ in plain text.
 
 | You do this | What happens |
 | --- | --- |
-| `/me`, `/action` or `/describe` | Refused before mIRC shows it: `ReefCrypt AEAD: ... is not supported for <target>. The message was not sent.` |
-| `CPRIVMSG` or other CTCP | Blocked. |
+| `CPRIVMSG`, `CNOTICE`, `WALLCHOPS`, or a CTCP other than `/me` | Blocked, with a local error. |
 | Set a `TOPIC` | Dropped, unless the contact also has a legacy key with `encrypt_topic` on. Then it is sent with legacy encryption and a warning says that AEAD does not protect it. |
-| Send a `NOTICE` | Sent according to your NOTICE settings, with a local warning that NOTICE is not AEAD-protected. |
-| Send a message that is too long for one IRC line (about 200 characters) | Sent as several AEAD messages, cut at a space when possible. Nothing is lost. A line that would need more than four messages is blocked. |
+| Send a message, action or notice that is too long for one IRC line (about 200 characters) | Sent as several AEAD messages, cut at a space when possible. Nothing is lost. A line that would need more than four messages is blocked. |
 | Send with an invalid key, or when the network cannot be matched | Blocked, with a local error. There is no automatic fallback. |
 
-The plaintext prefix (`+p `) does not make a message plain on an AEAD target. Regular
-messages to a configured AEAD target always use AEAD.
+The plaintext prefix (`+p `) does not make a message or notice plain on an AEAD
+target.
 
 ## Replay and tampering
 

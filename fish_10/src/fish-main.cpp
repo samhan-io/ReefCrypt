@@ -33,6 +33,8 @@ static std::shared_ptr<CBlowIni> GetBlowIni()
 std::map<HANDLE, std::string> s_socketMap;
 // Contacts whose ECB messages were already reported on a connection. Uses s_socketMapLock.
 static std::set<std::pair<HANDLE, std::string>> s_ecbWarnings;
+// AEAD contacts already reported as needing a newer version for notices. Uses s_socketMapLock.
+static std::set<std::pair<HANDLE, std::string>> s_aeadNoticeHints;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
 static HWND s_mircWindow = nullptr;
@@ -104,16 +106,22 @@ static std::string SafeName(std::string_view a_name)
 }
 
 
+// True the first time a contact is reported on a connection.
+static bool FirstReport(std::set<std::pair<HANDLE, std::string>>& a_reported, HANDLE a_socket, std::string a_contact)
+{
+	for(char& c : a_contact)
+		c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+	::EnterCriticalSection(&s_socketMapLock);
+	const bool l_first = a_reported.emplace(a_socket, std::move(a_contact)).second;
+	::LeaveCriticalSection(&s_socketMapLock);
+	return l_first;
+}
+
+
 // Messages are readable in either mode, so without this a CBC contact that sends ECB goes unnoticed.
 static void WarnEcbFromCbcContact(HANDLE a_socket, const std::string& a_contact, std::string_view a_sender)
 {
-	std::string l_contact = a_contact;
-	for(char& c : l_contact)
-		c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
-	::EnterCriticalSection(&s_socketMapLock);
-	const bool l_first = s_ecbWarnings.emplace(a_socket, l_contact).second;
-	::LeaveCriticalSection(&s_socketMapLock);
-	if(l_first)
+	if(FirstReport(s_ecbWarnings, a_socket, a_contact))
 		EchoToMirc("*** ReefCrypt: " + SafeName(a_sender) + " sent a message in ECB mode, but the key for " + SafeName(a_contact)
 			+ " is set to CBC. ECB is weaker. To use CBC, the sender has to set the key with cbc: in front.");
 }
@@ -177,6 +185,60 @@ static std::string UnauthenticatedMark(const CBlowIni& a_ini)
 }
 
 
+// Key exchange and key sharing notices are public by design. Apart from DH1080, only their
+// exact shape counts, so that typed text never passes for one.
+static bool IsKeyNotice(std::string_view a_text)
+{
+	if(a_text.starts_with("DH1080_"))
+		return true;
+	const std::string_view l_share = fish_aead::KindMarker(fish_aead::Kind::KeyShare);
+	if(!a_text.starts_with(l_share))
+		return fish_aead_kx::IsExchangeNotice(a_text);
+	return a_text.size() > l_share.size() && a_text.find_first_not_of(
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_", l_share.size()) == std::string_view::npos;
+}
+
+
+// Removes status prefixes such as @ from a channel and the server from nick@server.
+static std::string_view AeadTarget(std::string_view a_target);
+
+
+// mIRC also shows a PRIVMSG or NOTICE with extra spaces, a missing colon or a lowercase command.
+// Rewrites one to the usual form, so that such a line cannot avoid the marks. Returns false for
+// other commands.
+static bool NormalizeTextLine(std::string& a_line)
+{
+	const std::string_view l_line = a_line;
+	size_t l_start[3], l_end = l_line.find(' '); // command, target, text
+	const size_t l_prefixEnd = l_end;
+	std::string_view l_words[2];
+	for(int i = 0; i < 3; ++i)
+	{
+		l_start[i] = l_line.find_first_not_of(' ', l_end);
+		if(l_start[i] == std::string_view::npos)
+			return false;
+		if(i == 2)
+			break;
+		l_end = l_line.find(' ', l_start[i]);
+		if(l_end == std::string_view::npos)
+			return false;
+		l_words[i] = l_line.substr(l_start[i], l_end - l_start[i]);
+		if(i == 0 && !(l_words[0].size() == 7 && !_strnicmp(l_words[0].data(), "PRIVMSG", 7))
+			&& !(l_words[0].size() == 6 && !_strnicmp(l_words[0].data(), "NOTICE", 6)))
+			return false;
+	}
+	auto l_text = l_line.substr(l_start[2]);
+	if(l_text.starts_with(':'))
+		l_text.remove_prefix(1);
+	std::string l_result(l_line.substr(0, l_prefixEnd));
+	for(const auto l_word : l_words)
+		l_result.append(" ").append(l_word);
+	l_result.append(" :").append(l_text);
+	a_line = std::move(l_result);
+	return true;
+}
+
+
 /* called from fish_inject.dll */
 char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
@@ -229,10 +291,10 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		}
 	}
 
-	// quick exit to save some CPU cycles. Plaintext PRIVMSG lines continue
+	// quick exit to save some CPU cycles. Plaintext PRIVMSG and NOTICE lines continue
 	// so that plaintext in an AEAD conversation can be marked as unauthenticated.
-	if(!strstr(a_line, "+OK ") && !strstr(a_line, "mcps ")
-		&& !strstr(a_line, fish_aead::Marker.data()) && !strstr(l_afterTag, " PRIVMSG "))
+	std::string l_line(l_afterTag, a_len - static_cast<size_t>(l_afterTag - a_line));
+	if(!NormalizeTextLine(l_line) && !strstr(a_line, "+OK ") && !strstr(a_line, "mcps "))
 		return nullptr;
 
 	const auto l_ini = GetBlowIni();
@@ -261,18 +323,8 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	*/
 
 	// back up message tag, then process without it:
-	std::string l_tag;
-	std::string l_line;
-
-	if (l_hasTag)
-	{
-		l_tag = std::string(a_line, static_cast<size_t>(l_afterTag - a_line));
-		l_line = std::string(l_afterTag, a_len - l_tag.size());
-	}
-	else
-	{
-		l_line = std::string(a_line, a_len);
-	}
+	const std::string l_tag(a_line, static_cast<size_t>(l_afterTag - a_line));
+	const std::string l_untrimmed = l_line;
 
 	std::string l_cmd, l_contact, l_message, l_ircTarget;
 	std::string::size_type l_cmdPos, l_tmpPos, l_msgPos;
@@ -305,7 +357,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 	// check if +OK is in the message part of the line:
 	const bool l_legacyCipher = l_message.find("+OK ") != std::string::npos || l_message.find("mcps ") != std::string::npos;
-	if(!l_legacyCipher && !l_message.starts_with(fish_aead::Marker) && _stricmp(l_cmd.c_str(), "PRIVMSG"))
+	if(!l_legacyCipher && _stricmp(l_cmd.c_str(), "PRIVMSG") && _stricmp(l_cmd.c_str(), "NOTICE"))
 		return nullptr;
 
 	enum {
@@ -330,7 +382,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	else
 		return nullptr;
 
-	std::string l_leading, l_trailing;
+	std::string l_leading, l_trailing, l_aeadContact;
 
 	if(l_cmd_type == CMD_N322 || l_cmd_type == CMD_N332 || l_cmd_type == CMD_TOPIC)
 	{
@@ -447,28 +499,46 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 				// :TODO: for future versions: keep track of local nickname and use that to determine channel/query.
 			}
 		}
+
+		// Several status prefixes (@+#chan) and a sender without user@host must not avoid the AEAD rules.
+		const auto l_channel = AeadTarget(l_ircTarget);
+		if(l_psyLogHack)
+			l_aeadContact = l_contact;
+		else if(l_channel.starts_with('#') || l_channel.starts_with('&'))
+			l_aeadContact = l_channel;
+		else if(l_ircTarget.find_first_of("@+%~") == 0)
+			l_aeadContact = l_contact;
+		else
+			l_aeadContact = l_line.substr(1, l_line.find_first_of("!@ ", 1) - 1);
 	}
 
-	if(l_contact.empty())
+	if(l_contact.empty() && l_aeadContact.empty())
 		return nullptr;
 
 	const std::string l_networkName = SocketNetwork(a_socket);
-	if(l_cmd_type == CMD_PRIVMSG)
+	const std::string l_received = l_message;
+	bool l_markNotice = false;
+	// Leaves the text as it is, with the mark if this is a notice in an AEAD conversation.
+	const auto l_unchanged = [&]() -> char* {
+		return l_markNotice ? CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + UnauthenticatedMark(*l_ini) + " " + l_received + "\n") : nullptr;
+	};
+	if(l_cmd_type == CMD_PRIVMSG || l_cmd_type == CMD_NOTICE)
 	{
+		// Messages and notices have their own frames, so neither can be passed off as the other.
+		const auto l_kind = l_cmd_type == CMD_NOTICE ? fish_aead::Kind::Notice : fish_aead::Kind::Message;
 		const std::string l_network = AeadNetworkName(l_networkName);
 		const bool l_explicitChannel = l_ircTarget.starts_with('#') || l_ircTarget.starts_with('&');
 		std::string l_aeadKey = l_explicitChannel ? l_ini->GetAeadKey(l_network, l_ircTarget) : std::string();
 		if(l_aeadKey.empty())
-			l_aeadKey = l_ini->GetAeadKey(l_network, l_contact);
-		const bool l_aeadFrame = l_message.starts_with(fish_aead::Marker);
+			l_aeadKey = l_ini->GetAeadKey(l_network, l_aeadContact);
+		const bool l_aeadFrame = l_message.starts_with(fish_aead::KindMarker(l_kind));
 		if(l_aeadFrame)
 		{
-			const size_t l_payload = l_tag.size() + l_msgPos;
-			const auto l_frame = WithoutIrcTerminator(std::string_view(a_line + l_payload, a_len - l_payload));
+			const auto l_frame = WithoutIrcTerminator(std::string_view(l_untrimmed).substr(l_msgPos));
 			fish_aead::Key l_key{};
 			std::string l_plaintext;
 			const bool l_opened = l_leading.empty() && l_line.size() + 2 <= 512
-				&& fish_aead::ParseKey(l_aeadKey, l_key) && fish_aead::Open(l_key, l_frame, l_plaintext)
+				&& fish_aead::ParseKey(l_aeadKey, l_key) && fish_aead::Open(l_kind, l_key, l_frame, l_plaintext)
 				&& l_plaintext.front() != 0x01;
 			OPENSSL_cleanse(l_key.data(), l_key.size());
 			OPENSSL_cleanse(l_aeadKey.data(), l_aeadKey.size());
@@ -476,15 +546,25 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 			{
 				// Authenticated lines always carry a mark that ordinary text cannot obtain
 				// from FiSH, so that they can be told apart from injected plaintext.
-				return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + AeadMark(*l_ini) + " " + l_plaintext + "\n");
+				const std::string l_head = l_tag + l_line.substr(0, l_msgPos), l_mark = AeadMark(*l_ini) + " ";
+				const auto l_action = l_kind == fish_aead::Kind::Message ? fish_aead::ActionText(l_plaintext) : std::string_view();
+				if(!l_action.empty())
+					return CopyIrcLine(l_head + "\x01""ACTION " + l_mark + std::string(l_action) + "\x01\n");
+				return CopyIrcLine(l_head + l_mark + l_plaintext + "\n");
 			}
 		}
 		// Plaintext lookups stay cheap. Ciphertext also checks for keys on other networks.
-		const bool l_aeadConversation = !l_aeadKey.empty() || ((l_legacyCipher || l_aeadFrame)
-			&& (l_ini->HasAeadKeyForTarget(l_contact)
-			|| (l_explicitChannel && l_ircTarget != l_contact && l_ini->HasAeadKeyForTarget(l_ircTarget))));
+		const bool l_aeadConversation = !l_aeadKey.empty() || (((l_legacyCipher && l_cmd_type == CMD_PRIVMSG) || l_aeadFrame)
+			&& (l_ini->HasAeadKeyForTarget(l_aeadContact)
+			|| (l_explicitChannel && l_ircTarget != l_aeadContact && l_ini->HasAeadKeyForTarget(l_ircTarget))));
 		OPENSSL_cleanse(l_aeadKey.data(), l_aeadKey.size());
-		if(l_aeadConversation)
+		if(l_cmd_type == CMD_NOTICE)
+		{
+			// Legacy settings still apply to notices, so ciphertext is decrypted below and then marked.
+			// Key exchanges and CTCP replies must reach the script and mIRC as they are.
+			l_markNotice = l_aeadConversation && !IsKeyNotice(l_message) && !l_message.starts_with('\x01');
+		}
+		else if(l_aeadConversation)
 		{
 			// Anything else in an AEAD conversation, including legacy ciphertext and
 			// frames that fail authentication, stays opaque and is marked or dropped.
@@ -502,8 +582,8 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 			return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + l_leading + l_action
 				+ UnauthenticatedMark(*l_ini) + " " + l_text + "\n");
 		}
-		if(l_aeadFrame || !l_legacyCipher)
-			return nullptr;
+		if(l_contact.empty() || l_aeadFrame || !l_legacyCipher)
+			return l_unchanged();
 	}
 
 	if(l_cmd_type == CMD_PRIVMSG && l_message.find("\x01""ACTION ") == 0)
@@ -518,7 +598,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	else if(l_message.find("mcps ") == 0)
 		l_message.erase(0, 5);
 	else
-		return nullptr; // something must have gone awry.
+		return l_unchanged(); // something must have gone awry.
 
 	// account for stuff like trailing time stamps from BNCs:
 	if((l_tmpPos = l_message.find(' ')) != std::string::npos)
@@ -533,7 +613,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_contact, l_cbc);
 
 	if(l_blowKey.empty())
-		return nullptr;
+		return l_unchanged();
 
 	// put together new message:
 	std::string l_newMsg;
@@ -541,7 +621,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	const bool l_messageCbc = !l_message.empty() && l_message[0] == '*';
 	const bool l_weakerMode = l_cbc && !l_messageCbc;
 	if(l_messageCbc != l_cbc && l_ini->GetBool(L"strict_cipher_mode", false))
-		return nullptr;
+		return l_unchanged();
 	l_cbc = l_messageCbc;
 	if(l_cbc)
 		l_message.erase(0, 1);
@@ -594,6 +674,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	// form new line:
 	l_newMsg = l_tag + l_line.substr(0, l_msgPos) +
 		(l_cmd_type == CMD_ACTION ? "\x01""ACTION " : "") +
+		(l_markNotice ? UnauthenticatedMark(*l_ini) + " " : "") +
 		l_leading + l_newMsg +
 		(l_cmd_type == CMD_ACTION ? "\x01\n" : "\n");
 
@@ -619,7 +700,7 @@ static std::string_view AeadTarget(std::string_view a_target)
 }
 
 
-// AEAD v1 carries PRIVMSG only, so a topic set on an AEAD channel follows the legacy
+// AEAD does not carry topics, so a topic set on an AEAD channel follows the legacy
 // settings. Unless those encrypt it, it would reach the server in plaintext: refuse it.
 static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_t a_cmdEnd, const CBlowIni& a_ini)
 {
@@ -664,6 +745,168 @@ static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_
 static constexpr size_t RelayPrefixAllowance = 128;
 
 
+// Finds the first target of a list that has an AEAD key. ar_keyHex stays empty when that key
+// belongs to another network or another spelling of the target.
+static bool FindAeadTarget(const CBlowIni& a_ini, const std::string& a_network, std::string_view a_targets, std::string& ar_keyHex)
+{
+	for(size_t l_start = 0, l_comma; l_start <= a_targets.size(); l_start = l_comma + 1)
+	{
+		l_comma = a_targets.find(',', l_start);
+		const auto l_target = a_targets.substr(l_start, l_comma - l_start);
+		const auto l_contact = AeadTarget(l_target);
+		ar_keyHex = a_ini.GetAeadKey(a_network, std::string(l_target));
+		if(ar_keyHex.empty() && l_contact != l_target)
+			ar_keyHex = a_ini.GetAeadKey(a_network, std::string(l_contact));
+		if(!ar_keyHex.empty() || a_ini.HasAeadKeyForTarget(std::string(l_target))
+			|| (l_contact != l_target && a_ini.HasAeadKeyForTarget(std::string(l_contact))))
+			return true;
+		if(l_comma == std::string_view::npos)
+			break;
+	}
+	return false;
+}
+
+
+enum class SealResult { Ok, TooLong, Failed };
+
+// Seals a_text as one or more complete lines that start with a_head. a_prefix is sealed in front
+// of every part. Wipes the key.
+static SealResult SealLines(fish_aead::Kind a_kind, std::string& ar_keyHex, std::string_view a_tag, const std::string& a_head,
+	std::string_view a_prefix, std::string_view a_text, std::string& ar_lines)
+{
+	// mIRC cuts very long input into separate lines before they get here. Blocking one of
+	// them would still deliver the others, so send a long line as several messages.
+	constexpr size_t MaxMessagesPerLine = 4;
+	const size_t l_overhead = a_head.size() + 2 + RelayPrefixAllowance;
+	const size_t l_space = l_overhead < 512 ? fish_aead::PlaintextCapacity(512 - l_overhead, a_kind) : 0;
+	const size_t l_capacity = l_space > a_prefix.size() ? l_space - a_prefix.size() : 0;
+	std::vector<std::string_view> l_parts;
+	const bool l_fits = fish_aead::SplitPlaintext(a_text, l_capacity, MaxMessagesPerLine, l_parts);
+
+	// Seal every part before sending any, so that a failure never leaves half a message.
+	fish_aead::Key l_key{};
+	std::string l_lines;
+	bool l_sealed = l_fits && fish_aead::ParseKey(ar_keyHex, l_key);
+	for(const auto l_part : l_parts)
+	{
+		std::string l_plaintext(a_prefix), l_frame;
+		l_plaintext += l_part;
+		l_sealed = l_sealed && fish_aead::Seal(a_kind, l_key, l_plaintext, l_frame);
+		l_lines.append(a_tag).append(a_head).append(l_frame).append("\r\n");
+	}
+	OPENSSL_cleanse(l_key.data(), l_key.size());
+	OPENSSL_cleanse(ar_keyHex.data(), ar_keyHex.size());
+	if(!l_sealed)
+		return l_fits ? SealResult::Failed : SealResult::TooLong;
+	ar_lines = std::move(l_lines);
+	return SealResult::Ok;
+}
+
+
+static char* OnOutgoingLegacy(HANDLE a_socket, const char* a_line, size_t a_len);
+
+
+// A NOTICE, or a server command that delivers one, to a target with an AEAD key.
+// a_line has no terminator. Returns nullptr to leave the line to the legacy settings.
+static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size_t a_cmdStart, size_t a_cmdEnd, const CBlowIni& a_ini)
+{
+	const auto l_cmd = a_line.substr(a_cmdStart, a_cmdEnd - a_cmdStart);
+	const bool l_plainNotice = l_cmd.size() == 6, l_cnotice = l_cmd.size() == 7;
+	const size_t l_targetStart = a_line.find_first_not_of(' ', a_cmdEnd);
+	if(l_targetStart == std::string_view::npos)
+		return nullptr;
+	size_t l_targetEnd = a_line.find(' ', l_targetStart);
+	const auto l_targets = a_line.substr(l_targetStart, l_targetEnd - l_targetStart);
+	std::string l_keyHex;
+	if(!FindAeadTarget(a_ini, AeadNetworkName(SocketNetwork(a_socket)), l_targets, l_keyHex))
+		return nullptr;
+	const auto l_reject = [&l_keyHex](const std::string& a_reason) {
+		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+		return DropAeadMessage(a_reason.c_str());
+	};
+
+	std::string l_head(a_line.substr(a_cmdStart, a_cmdEnd - a_cmdStart));
+	l_head.append(" ").append(l_targets);
+	size_t l_bodyStart = a_line.find_first_not_of(' ', l_targetEnd);
+	if(l_cnotice && l_bodyStart != std::string_view::npos)
+	{
+		// CNOTICE nick #channel :text
+		l_targetEnd = a_line.find(' ', l_bodyStart);
+		l_head.append(" ").append(a_line.substr(l_bodyStart, l_targetEnd - l_bodyStart));
+		l_bodyStart = a_line.find_first_not_of(' ', l_targetEnd);
+	}
+	l_head += " :";
+	const bool l_hasColon = l_bodyStart != std::string_view::npos && a_line[l_bodyStart] == ':';
+	const auto l_text = l_bodyStart == std::string_view::npos ? std::string_view() : a_line.substr(l_bodyStart + l_hasColon);
+	if(l_text.empty())
+	{
+		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+		return nullptr; // There is nothing to protect.
+	}
+
+	const auto l_tag = a_line.substr(0, a_cmdStart);
+	if((l_plainNotice || l_cnotice) && IsKeyNotice(l_text))
+	{
+		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+		return CopyIrcLine(std::string(a_line) + "\r\n");
+	}
+	constexpr auto LegacyWarning = "*** ReefCrypt AEAD: warning, NOTICE is not protected by AEAD. Legacy settings apply to it.";
+	// mIRC answers CTCP requests by itself, and the other client has to parse the answer.
+	if(!a_ini.GetBool(L"aead_notice", true) || ((l_plainNotice || l_cnotice) && l_text.front() == 0x01))
+	{
+		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+		EchoToMirc(LegacyWarning);
+		return nullptr;
+	}
+	if(l_targets.find(',') != std::string_view::npos || (!l_hasColon && l_text.find(' ') != std::string_view::npos))
+		return l_reject("notice not sent: unsupported IRC message format.");
+
+	if(l_plainNotice || l_cnotice)
+	{
+		// A contact that also has a legacy key and encrypt_notice=1 keeps receiving legacy notices.
+		// Anything the legacy path would let through in plaintext is sealed instead.
+		const std::string l_legacyHead = std::string(l_tag) + l_head;
+		const std::string l_legacyLine = l_legacyHead + std::string(l_text) + "\r\n";
+		if(char* l_legacy = OnOutgoingLegacy(a_socket, l_legacyLine.data(), l_legacyLine.size()))
+		{
+			const std::string_view l_result(l_legacy);
+			if(l_result.empty() || l_result.starts_with(l_legacyHead + "+OK "))
+			{
+				OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+				if(!l_result.empty())
+					EchoToMirc(LegacyWarning);
+				return l_legacy;
+			}
+			delete[] l_legacy;
+		}
+	}
+
+	if(!l_plainNotice)
+		return l_reject("notice not sent: " + SafeName(l_cmd) + " cannot be encrypted.");
+	if(l_keyHex.empty())
+		return DropAeadMessage("notice blocked because the network or target spelling does not match the key.");
+	if(!a_ini.GetBool(L"process_outgoing", true))
+		return l_reject("notice blocked because outgoing encryption is disabled.");
+
+	std::string l_lines;
+	switch(SealLines(fish_aead::Kind::Notice, l_keyHex, l_tag, l_head, {}, l_text, l_lines))
+	{
+	case SealResult::TooLong:
+		return DropAeadMessage("notice is too long, nothing was sent.");
+	case SealResult::Failed:
+		return DropAeadMessage("notice could not be encrypted.");
+	case SealResult::Ok:
+		break;
+	}
+	if(FirstReport(s_aeadNoticeHints, a_socket, std::string(l_targets)))
+	{
+		const std::string l_name = SafeName(l_targets);
+		EchoToMirc("*** ReefCrypt AEAD: NOTICE to " + l_name + " is now encrypted. " + l_name + " needs ReefCrypt 1.3 to read it.");
+	}
+	return CopyIrcLine(l_lines);
+}
+
+
 static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
 {
 	const auto l_line = WithoutIrcTerminator(a_line);
@@ -679,8 +922,13 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(l_cmd.size() == 5 && !_strnicmp(l_cmd.data(), "TOPIC", 5))
 		return OnOutgoingAeadTopic(a_socket, l_line, l_cmdEnd, a_ini);
 	const bool l_privmsg = l_cmd.size() == 7 && !_strnicmp(l_cmd.data(), "PRIVMSG", 7);
-	const bool l_notice = l_cmd.size() == 6 && !_strnicmp(l_cmd.data(), "NOTICE", 6);
-	if(!l_privmsg && !l_notice && !(l_cmd.size() == 8 && !_strnicmp(l_cmd.data(), "CPRIVMSG", 8)))
+	// WALLCHOPS and its variants are channel notices to operators or voiced users.
+	for(const std::string_view l_notice : {"NOTICE", "CNOTICE", "WALLCHOPS", "WALLHOPS", "WALLVOICES"})
+	{
+		if(l_cmd.size() == l_notice.size() && !_strnicmp(l_cmd.data(), l_notice.data(), l_notice.size()))
+			return OnOutgoingAeadNotice(a_socket, l_line, l_cmdStart, l_cmdEnd, a_ini);
+	}
+	if(!l_privmsg && !(l_cmd.size() == 8 && !_strnicmp(l_cmd.data(), "CPRIVMSG", 8)))
 		return nullptr;
 	const size_t l_targetStart = l_line.find_first_not_of(' ', l_cmdEnd);
 	if(l_targetStart == std::string_view::npos)
@@ -688,60 +936,15 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	const size_t l_targetEnd = l_line.find(' ', l_targetStart);
 	const auto l_targets = l_line.substr(l_targetStart, l_targetEnd - l_targetStart);
 
-	if(l_notice)
-	{
-		// Key exchange messages are public by design and never encrypted.
-		const size_t l_textStart = l_targetEnd == std::string_view::npos ? l_targetEnd : l_line.find(':', l_targetEnd);
-		if(l_textStart != std::string_view::npos)
-		{
-			const auto l_text = l_line.substr(l_textStart + 1);
-			if(fish_aead_kx::IsExchangeNotice(l_text) || l_text.starts_with("DH1080_"))
-				return nullptr;
-		}
-		// NOTICE keeps its legacy settings in v1, so it is not AEAD-protected.
-		// Warn instead of letting the user assume otherwise.
-		for(size_t l_start = 0, l_comma; l_start <= l_targets.size(); l_start = l_comma + 1)
-		{
-			l_comma = l_targets.find(',', l_start);
-			const auto l_target = l_targets.substr(l_start, l_comma - l_start);
-			const auto l_contact = AeadTarget(l_target);
-			if(a_ini.HasAeadKeyForTarget(std::string(l_target))
-				|| (l_contact != l_target && a_ini.HasAeadKeyForTarget(std::string(l_contact))))
-			{
-				EchoToMirc("*** ReefCrypt AEAD: warning, NOTICE is not protected by AEAD. Legacy settings apply to it.");
-				break;
-			}
-			if(l_comma == std::string_view::npos)
-				break;
-		}
-		return nullptr;
-	}
-
-	const std::string l_network = AeadNetworkName(SocketNetwork(a_socket));
 	std::string l_keyHex;
-	size_t l_start = 0;
 	// Normally the socket layer has already split multi-target PRIVMSG lines.
 	// If it could not split this variant, suppress the entire list if any target uses AEAD.
-	for(size_t l_comma; l_start <= l_targets.size(); l_start = l_comma + 1)
-	{
-		l_comma = l_targets.find(',', l_start);
-		const auto l_target = l_targets.substr(l_start, l_comma - l_start);
-		const auto l_contact = AeadTarget(l_target);
-		l_keyHex = a_ini.GetAeadKey(l_network, std::string(l_target));
-		if(l_keyHex.empty() && l_contact != l_target)
-			l_keyHex = a_ini.GetAeadKey(l_network, std::string(l_contact));
-		if(!l_keyHex.empty())
-			break;
-		// NETWORK is supplied by the server. A mismatched or missing token must
-		// not make a known protected target silently switch to a weaker mode.
-		if(a_ini.HasAeadKeyForTarget(std::string(l_target))
-			|| (l_contact != l_target && a_ini.HasAeadKeyForTarget(std::string(l_contact))))
-			return DropAeadMessage("message blocked because the network or target spelling does not match the key.");
-		if(l_comma == std::string_view::npos)
-			break;
-	}
-	if(l_keyHex.empty())
+	if(!FindAeadTarget(a_ini, AeadNetworkName(SocketNetwork(a_socket)), l_targets, l_keyHex))
 		return nullptr;
+	// NETWORK is supplied by the server. A mismatched or missing token must
+	// not make a known protected target silently switch to a weaker mode.
+	if(l_keyHex.empty())
+		return DropAeadMessage("message blocked because the network or target spelling does not match the key.");
 
 	const auto l_reject = [&l_keyHex](const char* a_reason) {
 		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
@@ -753,34 +956,28 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(!l_privmsg || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
 		return l_reject("unsupported IRC message format.");
 	const bool l_hasColon = l_line[l_bodyStart] == ':';
-	const auto l_plaintext = l_line.substr(l_bodyStart + l_hasColon);
-	if(l_plaintext.empty() || l_plaintext.front() == 0x01
+	auto l_plaintext = l_line.substr(l_bodyStart + l_hasColon);
+	// An action is an ordinary message with a prefix. Every other CTCP stays blocked.
+	constexpr std::string_view ActionStart = "\x01""ACTION ";
+	const bool l_action = l_plaintext.size() > ActionStart.size() + 1 && l_plaintext.starts_with(ActionStart) && l_plaintext.ends_with('\x01');
+	if(l_action)
+		l_plaintext = l_plaintext.substr(ActionStart.size(), l_plaintext.size() - ActionStart.size() - 1);
+	if(l_plaintext.empty() || l_plaintext.front() == 0x01 || (l_action && l_plaintext.find('\x01') != std::string_view::npos)
 		|| (!l_hasColon && l_plaintext.find(' ') != std::string_view::npos))
 		return l_reject("unsupported IRC message format.");
 
-	// mIRC cuts very long input into separate lines before they get here. Blocking one of
-	// them would still deliver the others, so send a long line as several messages.
-	constexpr size_t MaxMessagesPerLine = 4;
-	const size_t l_overhead = l_bodyStart - l_cmdStart + 1 + 2 + RelayPrefixAllowance;
-	const size_t l_capacity = l_overhead < 512 ? fish_aead::PlaintextCapacity(512 - l_overhead) : 0;
-	std::vector<std::string_view> l_parts;
-	if(!fish_aead::SplitPlaintext(l_plaintext, l_capacity, MaxMessagesPerLine, l_parts))
-		return l_reject("message is too long, nothing was sent.");
-
-	// Seal every part before sending any, so that a failure never leaves half a message.
-	fish_aead::Key l_key{};
 	std::string l_lines;
-	bool l_sealed = fish_aead::ParseKey(l_keyHex, l_key);
-	for(const auto l_part : l_parts)
+	const std::string l_head = std::string(l_line.substr(l_cmdStart, l_bodyStart - l_cmdStart)) + ":";
+	switch(SealLines(fish_aead::Kind::Message, l_keyHex, l_line.substr(0, l_cmdStart), l_head,
+		l_action ? fish_aead::ActionPrefix : std::string_view(), l_plaintext, l_lines))
 	{
-		std::string l_frame;
-		l_sealed = l_sealed && fish_aead::Seal(l_key, l_part, l_frame);
-		l_lines += std::string(l_line.substr(0, l_bodyStart)) + ":" + l_frame + "\r\n";
-	}
-	OPENSSL_cleanse(l_key.data(), l_key.size());
-	OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
-	if(!l_sealed)
+	case SealResult::TooLong:
+		return DropAeadMessage("message is too long, nothing was sent.");
+	case SealResult::Failed:
 		return DropAeadMessage("message could not be encrypted.");
+	case SealResult::Ok:
+		break;
+	}
 	return CopyIrcLine(l_lines);
 }
 
@@ -806,16 +1003,10 @@ static char* SuppressFailedEncryption(const std::string& a_target, const char* a
 }
 
 
-/* called from fish_inject.dll */
-char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
+// ECB and CBC. Returns nullptr to send the line unchanged.
+static char* OnOutgoingLegacy(HANDLE a_socket, const char* a_line, size_t a_len)
 {
-	if(!a_socket || !a_line || a_len < 1)
-		return nullptr;
-
 	const auto l_ini = GetBlowIni();
-
-	if(char* l_aead = OnOutgoingAead(a_socket, std::string_view(a_line, a_len), *l_ini))
-		return l_aead;
 
 	if(!l_ini->GetBool(L"process_outgoing", true))
 		return nullptr;
@@ -1008,6 +1199,19 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 
 /* called from fish_inject.dll */
+char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
+{
+	if(!a_socket || !a_line || a_len < 1)
+		return nullptr;
+
+	if(char* l_aead = OnOutgoingAead(a_socket, std::string_view(a_line, a_len), *GetBlowIni()))
+		return l_aead;
+
+	return OnOutgoingLegacy(a_socket, a_line, a_len);
+}
+
+
+/* called from fish_inject.dll */
 void _FreeString(const char* a_str)
 {
 	if(a_str) delete[] a_str;
@@ -1019,7 +1223,8 @@ void _OnSocketClosed(HANDLE a_socket)
 {
 	::EnterCriticalSection(&s_socketMapLock);
 	s_socketMap.erase(a_socket);
-	std::erase_if(s_ecbWarnings, [a_socket](const auto& a_entry) { return a_entry.first == a_socket; });
+	for(auto* l_reported : {&s_ecbWarnings, &s_aeadNoticeHints})
+		std::erase_if(*l_reported, [a_socket](const auto& a_entry) { return a_entry.first == a_socket; });
 	::LeaveCriticalSection(&s_socketMapLock);
 }
 
