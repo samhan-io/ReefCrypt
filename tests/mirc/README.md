@@ -15,7 +15,7 @@ and never stores or publishes a mIRC file.
   clicked away automatically).
 - PowerShell 7.
 - Visual Studio 2022 or Build Tools with the C++ x86 tools (only to compile the tiny
-  `mcmd.cpp` helper once; it is cached under `%TEMP%\reefcrypt-e2e-tools`).
+  `mcmd.cpp` helper once; it is built in the work directory).
 - Python 3 on `PATH` (runs `ircd.py` and `mallory.py`).
 - A clean mIRC 7.73+ install folder (containing `mirc.exe`). It is only copied, never
   modified, and nothing of mIRC is stored in this repository.

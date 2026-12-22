@@ -91,6 +91,7 @@ public static class E2EWin {
         }, IntPtr.Zero);
         return found;
     }
+    public static void ClearControl(IntPtr dialog, int id) { SendText(GetDlgItem(dialog, id), 0x000C, IntPtr.Zero, ""); }
     // One character message for each letter, like the keyboard.
     public static void TypeInto(IntPtr dialog, int id, string text) {
         var field = GetDlgItem(dialog, id);
@@ -238,7 +239,8 @@ function Find-Python {
 }
 
 function Get-McmdExe {
-    $tools = Join-Path ([IO.Path]::GetTempPath()) 'reefcrypt-e2e-tools'
+    # Not a shared folder: another run would replace the file while this one uses it.
+    $tools = Join-Path $Work 'tools'
     New-Item -ItemType Directory -Force -Path $tools | Out-Null
     $exe = Join-Path $tools 'mcmd.exe'
     $src = Join-Path $PSScriptRoot 'mcmd.cpp'
@@ -456,6 +458,8 @@ function Submit-Password($Inst, $Dialog, [string]$Password, [string]$New) {
         foreach ($id in $Pw.New, $Pw.Repeat) { [E2EWin]::TypeInto($Dialog, $id, $New) }
         [E2EWin]::Check($Dialog, $Pw.Understood)
     }
+    # The message of the last try is still there until the button is handled.
+    [E2EWin]::ClearControl($Dialog, $Pw.Status)
     [E2EWin]::Press($Dialog, $Pw.OK)
     [void](Wait-Until {
             if ([E2EWin]::PasswordDialog([uint32]$Inst.Pid) -eq [IntPtr]::Zero) { $script:tmp = ''; return $true }
@@ -1058,7 +1062,9 @@ try {
             $menu = @($all | Where-Object { $_ -like 'ReefCrypt*' } | ForEach-Object { $_ -replace '^ReefCrypt( > )?', '' } | Where-Object { $_ })
             if ($mode -eq 'On') {
                 $want = @('Start AEAD key exchange', 'Start key exchange with an older client', 'Verify AEAD key', 'Mark AEAD key as verified', 'Show the key', 'Remove the key',
-                    'Remove AEAD key', 'List keys', 'Preferences', 'Preferences > Simple menu [On]', 'Check for a new version')
+                    'Remove AEAD key', 'List keys')
+                if (Test-Export $Build 'FiSH_Master_Dialog') { $want += 'Master password', 'Master password > Set a master password' }
+                $want += @('Preferences', 'Preferences > Simple menu [On]', 'Check for a new version')
                 $rest = @($menu | Where-Object { $_ -notlike 'About ReefCrypt*' })
                 if (($rest -join '; ') -ceq ($want -join '; ') -and $menu[-1] -like 'About ReefCrypt*') { Report PASS 'the simple menu has the common entries only' }
                 else { Report FAIL "simple menu: $($menu -join '; ')" }
