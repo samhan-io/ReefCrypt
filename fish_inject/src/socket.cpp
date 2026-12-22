@@ -1,5 +1,6 @@
 #include "inject-main.h"
 #include "inject-socket.h"
+#include <algorithm>
 #include <vector>
 
 
@@ -7,8 +8,8 @@ CSocketInfo::CSocketInfo(SOCKET s, const PInjectEngines& engines) :
 	m_socket(s),
 	m_engines(engines),
 	m_state(MSCK_INITIALIZING),
-	m_ssl(false), m_sslHandshakeComplete(false), m_usedSTARTTLS(false),
-	m_bytesSent(0), m_bytesReceived(0),
+	m_ssl(false), m_usedSTARTTLS(false),
+	m_firstLine(true), m_longLine(false), m_registering(false), m_socks5(false), m_midLine(false), m_unknownLines(0),
 	m_linesSent(0), m_linesReceived(0),
 	m_linesEncrypted(0), m_linesDecrypted(0)
 {
@@ -20,29 +21,191 @@ void CSocketInfo::OnSSLHandshakeComplete()
 {
 	INJECT_DEBUG_MSG("");
 
-	m_sslHandshakeComplete = true;
-
-	if (!m_usedSTARTTLS)
+	if (m_state == MSCK_TLS_HANDSHAKE)
 	{
-		m_state = MSCK_INITIALIZING;
-		// reset counters so we can more easily detect stuff in OnSending:
-		m_bytesSent = 0;
-		m_bytesReceived = 0;
-	}
-	else
-	{
-		m_state = MSCK_IRC_IDENTIFIED;
+		m_state = m_usedSTARTTLS ? MSCK_IRC_IDENTIFIED : MSCK_INITIALIZING;
+		m_midLine = false;
 	}
 }
 
 
-static bool IsTLSHandshakePacket(const char* a_data, size_t a_len)
+// A ClientHello, which is always shorter than 64 KB. mIRC cannot send NUL in an IRC line.
+static bool IsClientHello(const char* a_data, size_t a_len)
 {
-	(void)a_len;
-
 	// http://en.wikipedia.org/wiki/Transport_Layer_Security#TLS_record
-	return (*a_data == 22);
+	return a_len > 6 && a_data[0] == 22 && a_data[1] == 3 && a_data[5] == 1 && a_data[6] == 0;
 }
+
+
+static std::vector<std::string> SplitWords(const std::string& a_line)
+{
+	std::vector<std::string> words;
+	for (size_t start = a_line.find_first_not_of(" \r"); start != std::string::npos;)
+	{
+		const size_t end = std::min(a_line.find_first_of(" \r", start), a_line.size());
+		words.push_back(a_line.substr(start, end - start));
+		start = a_line.find_first_not_of(" \r", end);
+	}
+	return words;
+}
+
+
+// Lines that an IRC client needs to register, and no other protocol has. FTP and POP3 also have
+// USER, but with a single name. Scripts can register in lower case. mIRC sends USERHOST by itself
+// after the welcome, which is a second chance to notice an unusual registration.
+static bool IsRegistration(const std::vector<std::string>& a_words)
+{
+	const auto is = [&a_words](size_t a_pos, const char* a_text) { return _stricmp(a_words[a_pos].c_str(), a_text) == 0; };
+
+	if (a_words.size() >= 5 && is(0, "USER"))
+		return a_words[0] == "USER" || a_words[4][0] == ':';
+	if (a_words.size() < 2)
+		return false;
+	if (is(0, "CAP"))
+		return is(1, "LS") || is(1, "LIST") || is(1, "REQ") || is(1, "END");
+	return a_words.size() == 2 && a_words[0] == "USERHOST";
+}
+
+
+// The method matters: a server chooses the words of the PONG that mIRC answers to a PING.
+static bool IsHttpRequest(const std::vector<std::string>& a_words)
+{
+	static const char* const METHODS[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" };
+	return a_words.size() == 3 && a_words[2].compare(0, 5, "HTTP/") == 0
+		&& std::find(std::begin(METHODS), std::end(METHODS), a_words[0]) != std::end(METHODS);
+}
+
+
+// Commands are in capitals. Text files and chats rarely look like that.
+static bool IsCommand(const std::string& a_word)
+{
+	return a_word.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ") == std::string::npos;
+}
+
+
+// The size of the complete proxy request at the start of a_data, 0 if it is incomplete, or npos if
+// there is none. ar_socks5 is true between the greeting and the last request of SOCKS5.
+static size_t GetProxyRequestSize(const std::string& a_data, bool& ar_socks5)
+{
+	const auto byte = [&a_data](size_t a_pos) { return a_pos < a_data.size() ? static_cast<unsigned char>(a_data[a_pos]) : 0u; };
+	const auto complete = [&a_data](size_t a_size) { return a_data.size() >= a_size ? a_size : 0; };
+
+	if (ar_socks5 && byte(0) == 1) // user name and password
+	{
+		const size_t password = 2 + byte(1);
+		return a_data.size() > password ? complete(password + 1 + byte(password)) : 0;
+	}
+	if (ar_socks5 && byte(0) == 5)
+	{
+		if (a_data.size() < 5)
+			return 0;
+		const size_t address = byte(3) == 1 ? 4 : byte(3) == 4 ? 16 : 1 + byte(4);
+		const size_t size = complete(4 + address + 2);
+		if (size)
+			ar_socks5 = false;
+		return size;
+	}
+	if (byte(0) == 5)
+	{
+		const size_t size = a_data.size() < 2 ? 0 : complete(2 + byte(1));
+		if (size)
+			ar_socks5 = true;
+		return size;
+	}
+	if (byte(0) == 4 && (a_data.size() < 2 || byte(1) == 1))
+	{
+		// SOCKS4a: the address 0.0.0.x means that a host name follows the user name.
+		const bool name = byte(4) == 0 && byte(5) == 0 && byte(6) == 0 && byte(7) != 0;
+		size_t end = a_data.size() < 9 ? std::string::npos : a_data.find('\0', 8);
+		if (name && end != std::string::npos)
+			end = a_data.find('\0', end + 1);
+		return end == std::string::npos ? 0 : end + 1;
+	}
+	if (a_data.compare(0, 8, std::string("CONNECT ").substr(0, a_data.size())) == 0)
+	{
+		const size_t end = a_data.find("\r\n\r\n");
+		return end == std::string::npos ? 0 : end + 4;
+	}
+	return std::string::npos;
+}
+
+
+// Decides from the data that mIRC sends whether this is an IRC connection. Nothing that the server
+// sends counts, because the server could then turn off the encryption. For the same reason, a line
+// that is not known (from a script, for example) does not decide anything: the registration can
+// still follow. Called for all data that is sent until there is a decision.
+void CSocketInfo::Identify(const char* a_data, size_t a_len)
+{
+	// Only for a line without an end or an incomplete proxy request.
+	const size_t MAX_UNDECIDED = 8192;
+	// A script can send some before the registration. A server cannot cause them: mIRC answers with
+	// commands in capitals.
+	const size_t MAX_UNKNOWN_LINES = 100;
+
+	if (!m_ssl && IsClientHello(a_data, a_len))
+	{
+		m_ssl = true;
+		m_state = MSCK_TLS_HANDSHAKE;
+		m_undecided.clear();
+		return;
+	}
+	m_undecided.append(a_data, a_len);
+
+	// What follows the requests to a proxy is what counts, whatever the proxy answers.
+	while (m_firstLine && !m_ssl && !m_undecided.empty())
+	{
+		const size_t size = GetProxyRequestSize(m_undecided, m_socks5);
+		if (size == std::string::npos)
+			break;
+		if (size == 0)
+		{
+			if (m_undecided.size() > MAX_UNDECIDED)
+				Discard();
+			return;
+		}
+		m_undecided.erase(0, size);
+	}
+
+	// Binary data. mIRC cannot send NUL in an IRC line.
+	if (m_undecided.find('\0') != std::string::npos)
+		return Discard();
+
+	size_t start = 0;
+	if (m_longLine)
+	{
+		start = m_undecided.find('\n');
+		m_longLine = start == std::string::npos;
+		start = m_longLine ? m_undecided.size() : start + 1;
+	}
+	for (size_t end; (end = m_undecided.find('\n', start)) != std::string::npos; start = end + 1)
+	{
+		const auto words = SplitWords(m_undecided.substr(start, end - start));
+		if (words.empty())
+			continue;
+		if (m_firstLine && IsHttpRequest(words))
+			return Discard();
+		m_firstLine = false;
+		const bool command = IsCommand(words[0]);
+		m_registering = IsRegistration(words) || (m_registering && command);
+		if (!m_registering && !command && ++m_unknownLines > MAX_UNKNOWN_LINES)
+			return Discard();
+	}
+	m_undecided.erase(0, start);
+
+	// An IRC connection holds back an incomplete line. Text files would lose their end, so wait for
+	// the end of a line.
+	if (m_registering && m_undecided.empty() && !m_longLine)
+		m_state = MSCK_IRC_IDENTIFIED;
+	else if (m_undecided.size() > MAX_UNDECIDED)
+	{
+		// Do not collect more, but the answer to a long PING must not rule out IRC either.
+		m_undecided.clear();
+		m_longLine = true;
+		m_firstLine = false;
+		m_registering = false;
+	}
+}
+
 
 // Each recipient needs its own engine dispatch: keys and even the engine may differ.
 static std::vector<std::string> SplitRecipients(const std::string& line)
@@ -135,150 +298,29 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
  **/
 bool CSocketInfo::OnSending(bool a_ssl, const char* a_data, size_t a_len)
 {
-	const size_t l_bytesSentBefore = m_bytesSent;
+	_ASSERT(!a_ssl || m_ssl);
 
-	m_bytesSent += a_len;
+	// SSL_write can also finish the handshake by itself.
+	if (a_ssl)
+		OnSSLHandshakeComplete();
 
-	_ASSERT(a_ssl == m_ssl || (m_state == MSCK_TLS_HANDSHAKE && l_bytesSentBefore == 0));
-
-	if(m_state == MSCK_NOT_IRC)
+	if (m_state == MSCK_INITIALIZING)
 	{
-		return false;
+		Identify(a_data, a_len);
 	}
-	else if(m_state == MSCK_INITIALIZING)
+	else if (m_state == MSCK_IRC_IDENTIFIED && !m_ssl && IsClientHello(a_data, a_len))
 	{
-		if(l_bytesSentBefore == 0 && !a_ssl)
-		{
-			INJECT_DEBUG_MSG("initial (no SSL)");
-			INJECT_DEBUG_MSG(std::string(a_data, std::min(size_t(30), a_len)));
+		INJECT_DEBUG_MSG("STARTTLS");
 
-			if (IsInitialIRCCommand(a_data, a_len))
-			{
-				// well, this was easy.
-				m_state = MSCK_IRC_IDENTIFIED;
-			}
-			else if (IsTLSHandshakePacket(a_data, a_len))
-			{
-				m_ssl = true;
-
-				m_state = MSCK_TLS_HANDSHAKE;
-			}
-			else if(*a_data == 0x04 && a_len > sizeof(socks4_conn_request_t)) // PROXY: SOCKS4/SOCKS4a
-			{
-				socks4_conn_request_t l_req;
-				memcpy_s(&l_req, sizeof(socks4_conn_request_t), a_data, sizeof(socks4_conn_request_t));
-
-				if(l_req.version == 0x04 && l_req.command == 0x01 && l_req.port > 0 && l_req.ip_addr > 0)
-				{
-					// seems legit enough...
-
-					m_state = MSCK_SOCKS4_HANDSHAKE;
-				}
-				else
-				{
-					INJECT_DEBUG_MSG("bail socks4_conn_request");
-
-					m_state = MSCK_NOT_IRC;
-				}
-			}
-			else if(*a_data == 0x05 && a_len > sizeof(socks5_greeting_t)) // PROXY: SOCKS5
-			{
-				socks5_greeting_t l_gre;
-				memcpy_s(&l_gre, sizeof(socks5_greeting_t), a_data, sizeof(socks5_greeting_t));
-
-				if(l_gre.version == 0x05 && l_gre.num_auth_methods < 5)
-				{
-					m_state = MSCK_SOCKS5_GREETING;
-				}
-				else
-				{
-					INJECT_DEBUG_MSG("bail socks5_greeting");
-
-					m_state = MSCK_NOT_IRC;
-				}
-			}
-			else if(a_len >= 19 && strncmp("CONNECT ", a_data, 8) == 0) // PROXY: HTTP
-			{
-				char _dummy1[300];
-				unsigned int _dummy2;
-
-				if(sscanf_s(a_data, "CONNECT %299s HTTP/1.%u\r\n", _dummy1, 299, &_dummy2) == 2)
-				{
-					m_state = MSCK_HTTP_PROXY_HANDSHAKE;
-				}
-				else
-				{
-					INJECT_DEBUG_MSG("bail http_connect");
-
-					m_state = MSCK_NOT_IRC;
-				}
-			}
-			else
-			{
-				// this ain't nothing we know about :(
-
-				INJECT_DEBUG_MSG("Sending unknown initial data packet!");
-
-				m_state = MSCK_NOT_IRC;
-			}
-		}
-		else if(l_bytesSentBefore == 0 && a_ssl && m_sslHandshakeComplete)
-			// after the TLS handshake, it's a normal IRC stream, maybe, at least:
-		{
-			INJECT_DEBUG_MSG("initial (SSL)");
-			INJECT_DEBUG_MSG(std::string(a_data, std::min(size_t(30), a_len)));
-
-			if (IsInitialIRCCommand(a_data, a_len))
-			{
-				m_state = MSCK_IRC_IDENTIFIED;
-			}
-		}
-		else if(m_bytesSent > 2048)
-		{
-			INJECT_DEBUG_MSG("Sent too much data without any signs for IRC activity.");
-
-			m_state = MSCK_NOT_IRC;
-		}
-	}
-	else if(m_state == MSCK_SOCKS5_AUTHENTICATION)
-	{
-		if(a_len > sizeof(socks5_conn_request_t))
-		{
-			socks5_conn_request_t l_req;
-			memcpy_s(&l_req, sizeof(socks5_conn_request_t), a_data, sizeof(socks5_conn_request_t));
-
-			if(l_req.version == 0x05 && l_req.command == 0x01 && l_req.addr_type <= 0x04 && l_req.reserved1 == 0)
-			{
-				m_state = MSCK_SOCKS5_CONNECTION;
-			}
-		}
-	}
-	else if (m_state == MSCK_IRC_IDENTIFIED && !m_ssl && a_len >= 8 && memcmp(a_data, "STARTTLS", 8) == 0)
-	{
-		INJECT_DEBUG_MSG("identified STARTTLS");
-
+		m_ssl = true;
 		m_usedSTARTTLS = true;
-		m_state = MSCK_STARTTLS_SENT;
+		m_state = MSCK_TLS_HANDSHAKE;
+		// What arrived in plain text must not appear on the encrypted connection.
+		m_receivingBuffer.clear();
+		m_receivedBuffer.clear();
+		m_sendingBuffer.clear();
 	}
-	else if (m_state == MSCK_STARTTLS_SENT)
-	{
-		if (IsTLSHandshakePacket(a_data, a_len))
-		{
-			INJECT_DEBUG_MSG("STARTTLS is continuing");
 
-			m_ssl = true;
-			m_state = MSCK_TLS_HANDSHAKE;
-		}
-		else
-		{
-			INJECT_DEBUG_MSG("STARTTLS aborted");
-
-			// looks like the server rejected STARTTLS offer, fall back to previous state:
-			// (mIRC will probably terminate the connection, so we most likely will not even get here)
-			m_state = MSCK_IRC_IDENTIFIED;
-		}
-	}
-	
 	if(m_state == MSCK_IRC_IDENTIFIED)
 	{
 		m_sendingBuffer.append(a_data, a_len);
@@ -305,150 +347,56 @@ bool CSocketInfo::OnSending(bool a_ssl, const char* a_data, size_t a_len)
 }
 
 
+// For data that goes to mIRC as it is, because this is not known to be an IRC connection (yet).
+void CSocketInfo::OnPassedThrough(char a_last)
+{
+	m_midLine = a_last != '\n';
+}
+
+
+// Only for IRC connections.
 void CSocketInfo::OnReceiving(bool a_ssl, const char* a_data, size_t a_len)
 {
 	_ASSERT(m_ssl == a_ssl);
 
-	const size_t l_bytesReceivedBefore = m_bytesReceived;
-
-	m_bytesReceived += a_len;
-
-	if(m_state == MSCK_NOT_IRC)
-	{
+	if (m_state != MSCK_IRC_IDENTIFIED)
 		return;
-	}
-	else if(m_state == MSCK_IRC_IDENTIFIED)
+
+	if (m_midLine)
 	{
-		m_receivingBuffer.append(a_data, a_len);
+		// mIRC already has the start of this line. The rest alone could look like another line.
+		const char* const l_end = std::find(a_data, a_data + a_len, '\n');
+		const size_t l_rest = l_end - a_data + (l_end != a_data + a_len ? 1 : 0);
+		m_receivedBuffer.append(a_data, l_rest);
+		if (l_end == a_data + a_len)
+			return;
+		m_midLine = false;
+		a_data += l_rest;
+		a_len -= l_rest;
+	}
 
-		std::string::size_type l_pos;
-		while((l_pos = m_receivingBuffer.find("\n")) != std::string::npos)
+	m_receivingBuffer.append(a_data, a_len);
+
+	std::string::size_type l_pos;
+	while((l_pos = m_receivingBuffer.find("\n")) != std::string::npos)
+	{
+		std::string l_line = m_receivingBuffer.substr(0, l_pos + 1);
+		m_receivingBuffer.erase(0, l_pos + 1);
+
+		INJECT_DEBUG_MSG(l_line);
+
+		++m_linesReceived;
+
+		if (m_engines->OnIncomingLine(m_socket, l_line))
 		{
-			std::string l_line = m_receivingBuffer.substr(0, l_pos + 1);
-			m_receivingBuffer.erase(0, l_pos + 1);
-
+			INJECT_DEBUG_MSG("decrypted:");
 			INJECT_DEBUG_MSG(l_line);
 
-			++m_linesReceived;
-
-			if (m_engines->OnIncomingLine(m_socket, l_line))
-			{
-				INJECT_DEBUG_MSG("decrypted:");
-				INJECT_DEBUG_MSG(l_line);
-
-				++m_linesDecrypted;
-			}
-
-			m_receivedBuffer += l_line;
-		}
-	}
-	else if(m_state == MSCK_HTTP_PROXY_HANDSHAKE)
-	{
-		if(l_bytesReceivedBefore == 0
-			&& a_len >= 18
-			&& memcmp("HTTP/1.", a_data, 7) == 0
-			&& (strstr(a_data, "\r\n\r\n") != nullptr || strstr(a_data, "\n\n") != nullptr))
-			// this will fail if the response is not received in one chunk...
-		{
-			unsigned int _dummy, l_httpCode = 0;
-
-			if(sscanf_s(a_data, "HTTP/1.%u %u %*s", &_dummy, &l_httpCode) && l_httpCode == 200)
-			{
-				INJECT_DEBUG_MSG("HTTP proxy response is okay!");
-
-				return OnProxyHandshakeComplete();
-			}
+			++m_linesDecrypted;
 		}
 
-		INJECT_DEBUG_MSG("Received bad or unrecognized HTTP proxy response.");
-
-		m_state = MSCK_NOT_IRC;
+		m_receivedBuffer += l_line;
 	}
-	else if(m_state == MSCK_SOCKS4_HANDSHAKE)
-	{
-		if(l_bytesReceivedBefore == 0 && a_len == sizeof(socks4_conn_response_t))
-		{
-			socks4_conn_response_t l_resp;
-			memcpy_s(&l_resp, sizeof(socks4_conn_response_t), a_data, sizeof(socks4_conn_response_t));
-
-			if(l_resp.nulbyte == 0 && l_resp.status == 0x5A)
-			{
-				INJECT_DEBUG_MSG("SOCKS4 proxy response is okay!");
-
-				return OnProxyHandshakeComplete();
-			}
-		}
-
-		INJECT_DEBUG_MSG("Received bad or unrecognized SOCKS4 proxy response.");
-
-		m_state = MSCK_NOT_IRC;
-	}
-	else if(m_state == MSCK_SOCKS5_GREETING)
-	{
-		if(l_bytesReceivedBefore == 0 && a_len == sizeof(socks5_greeting_response_t))
-		{
-			socks5_greeting_response_t l_resp;
-			memcpy_s(&l_resp, sizeof(socks5_greeting_response_t), a_data, sizeof(socks5_greeting_response_t));
-
-			if(l_resp.version == 0x05 && l_resp.auth_method != 0xFF)
-			{
-				m_state = MSCK_SOCKS5_AUTHENTICATION;
-
-				return;
-			}
-		}
-
-		INJECT_DEBUG_MSG("bail socks5_greeting");
-
-		m_state = MSCK_NOT_IRC;
-	}
-	else if(m_state == MSCK_SOCKS5_CONNECTION)
-	{
-		if(a_len > sizeof(socks5_conn_response_t))
-		{
-			socks5_conn_response_t l_resp;
-			memcpy_s(&l_resp, sizeof(socks5_conn_response_t), a_data, sizeof(socks5_conn_response_t));
-
-			if(l_resp.version == 0x05 && l_resp.status == 0 && l_resp.addr_type <= 0x04 && l_resp.reserved1 == 0)
-			{
-				INJECT_DEBUG_MSG("SOCKS5 proxy response is okay!");
-
-				return OnProxyHandshakeComplete();
-			}
-		}
-
-		INJECT_DEBUG_MSG("bail socks5_response");
-
-		m_state = MSCK_NOT_IRC;
-	}
-	else if(m_bytesReceived > 2048) // 2 KB ought to be enough for any IRC pre-register message
-	{
-		INJECT_DEBUG_MSG("Received too much data without any signs for IRC activity.");
-
-		m_state = MSCK_NOT_IRC;
-	}
-}
-
-
-void CSocketInfo::OnProxyHandshakeComplete()
-{
-	INJECT_DEBUG_MSG("");
-
-	// similar to OnSSLHandshakeComplete.
-	m_state = MSCK_INITIALIZING;
-	m_bytesSent = 0;
-	m_bytesReceived = 0;
-}
-
-
-bool CSocketInfo::IsInitialIRCCommand(const char* a_data, size_t a_len)
-{
-	return (a_len >= 7 && (
-			memcmp(a_data, "CAP LS ", 7) == 0 ||
-			memcmp(a_data, "CAP LS\n", 7) == 0)
-		) || (
-			a_len >= 8 && memcmp(a_data, "CAP LS\r\n", 8) == 0)
-		;
 }
 
 
@@ -477,6 +425,7 @@ void CSocketInfo::Discard()
 	INJECT_DEBUG_MSG("");
 
 	m_state = MSCK_NOT_IRC;
+	m_undecided.clear();
 }
 
 

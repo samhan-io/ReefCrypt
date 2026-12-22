@@ -13,13 +13,7 @@
 typedef enum {
 	MSCK_INITIALIZING = 0,
 	MSCK_TLS_HANDSHAKE,
-	MSCK_SOCKS4_HANDSHAKE,
-	MSCK_SOCKS5_GREETING,
-	MSCK_SOCKS5_AUTHENTICATION,
-	MSCK_SOCKS5_CONNECTION,
-	MSCK_HTTP_PROXY_HANDSHAKE,
 	MSCK_IRC_IDENTIFIED,
-	MSCK_STARTTLS_SENT,
 	MSCK_NOT_IRC
 } MIRC_SOCKET_STATE;
 
@@ -32,12 +26,16 @@ protected:
 	MIRC_SOCKET_STATE m_state;
 
 	bool m_ssl;
-	bool m_sslHandshakeComplete;
 	bool m_usedSTARTTLS;
 
-	// also used for packet detection:
-	size_t m_bytesSent;
-	size_t m_bytesReceived;
+	// for the detection of IRC:
+	bool m_firstLine; // no complete line was sent yet
+	bool m_longLine; // the start of the current line was too long to keep
+	bool m_registering; // the last lines were an IRC registration
+	bool m_socks5; // the SOCKS5 greeting was sent, the last request was not
+	bool m_midLine; // mIRC received the start of a line that is not complete
+	size_t m_unknownLines; // lines so far that are not commands
+	std::string m_undecided; // the incomplete line or proxy request
 
 	// for stats only:
 	size_t m_linesSent;
@@ -59,10 +57,8 @@ protected:
 	std::string m_receivingBuffer;
 
 	// used internally:
-	void OnProxyHandshakeComplete();
+	void Identify(const char* a_data, size_t a_len);
 	std::string ProcessOutgoingLine(const std::string& a_line);
-
-	static bool IsInitialIRCCommand(const char* a_data, size_t a_len);
 
 public:
 	CSocketInfo(SOCKET s, const PInjectEngines& engines);
@@ -89,6 +85,7 @@ public:
 	**/
 	bool OnSending(bool a_ssl, const char* a_data, size_t a_len);
 	void OnReceiving(bool a_ssl, const char* a_data, size_t a_len);
+	void OnPassedThrough(char a_last);
 
 	std::string GetSendBuffer();
 	bool HasReceivedLine() const;
@@ -96,51 +93,3 @@ public:
 
 	std::string GetStats() const;
 };
-
-
-/** structs for SOCKS proxy detection.
-source: http://en.wikipedia.org/wiki/SOCKS **/
-
-typedef struct {
-	uint8_t version; // field 1: SOCKS version number, 1 byte, must be 0x04 for this version
-	uint8_t command; // field 2: command code, 1 byte: 0x01 = establish a TCP/IP stream connection / 0x02 = establish a TCP/IP port binding
-	uint16_t port;
-	uint32_t ip_addr;
-	// :TODO: + variable length field 5
-} socks4_conn_request_t;
-
-typedef struct {
-	uint8_t nulbyte;
-	uint8_t status; // 0x5a = request granted
-	uint16_t junk1;
-	uint32_t junk2;
-} socks4_conn_response_t;
-
-typedef struct {
-	uint8_t version; // must be 0x05
-	uint8_t num_auth_methods;
-	// field 3: authentication methods, variable length, 1 byte per method supported
-} socks5_greeting_t;
-
-typedef struct {
-	uint8_t version; // must be 0x05
-	uint8_t auth_method;
-} socks5_greeting_response_t;
-
-typedef struct {
-	uint8_t version; // must be 0x05
-	uint8_t command; // 0x01 = establish a TCP/IP stream connection
-	uint8_t reserved1;
-	uint8_t addr_type;
-	// field 5: destination address of: 4 bytes for IPv4 address / 1 byte of name length followed by the name for Domain name / 16 bytes for IPv6 address
-	// field 6: port number in a network byte order, 2 bytes
-} socks5_conn_request_t;
-
-typedef struct {
-	uint8_t version; // must be 0x05
-	uint8_t status; // 0x00 = request granted
-	uint8_t reserved1;
-	uint8_t addr_type;
-	// field 5: destination address of: 4 bytes for IPv4 address / 1 byte of name length followed by the name for Domain name / 16 bytes for IPv6 address
-	// field 6: port number in a network byte order, 2 bytes
-} socks5_conn_response_t;
