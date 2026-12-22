@@ -720,20 +720,33 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 		|| (!l_hasColon && l_plaintext.find(' ') != std::string_view::npos))
 		return l_reject("unsupported IRC message format.");
 
+	// Reserve space for the server's :nick!user@host prefix on a relayed line.
+	// Message tags have their own IRCv3 budget outside this length.
+	constexpr size_t RelayPrefixAllowance = 128;
+	// mIRC cuts very long input into separate lines before they get here. Blocking one of
+	// them would still deliver the others, so send a long line as several messages.
+	constexpr size_t MaxMessagesPerLine = 4;
+	const size_t l_overhead = l_bodyStart - l_cmdStart + 1 + 2 + RelayPrefixAllowance;
+	const size_t l_capacity = l_overhead < 512 ? fish_aead::PlaintextCapacity(512 - l_overhead) : 0;
+	std::vector<std::string_view> l_parts;
+	if(!fish_aead::SplitPlaintext(l_plaintext, l_capacity, MaxMessagesPerLine, l_parts))
+		return l_reject("message is too long, nothing was sent.");
+
+	// Seal every part before sending any, so that a failure never leaves half a message.
 	fish_aead::Key l_key{};
-	std::string l_frame;
-	const bool l_sealed = fish_aead::ParseKey(l_keyHex, l_key) && fish_aead::Seal(l_key, l_plaintext, l_frame);
+	std::string l_lines;
+	bool l_sealed = fish_aead::ParseKey(l_keyHex, l_key);
+	for(const auto l_part : l_parts)
+	{
+		std::string l_frame;
+		l_sealed = l_sealed && fish_aead::Seal(l_key, l_part, l_frame);
+		l_lines += std::string(l_line.substr(0, l_bodyStart)) + ":" + l_frame + "\r\n";
+	}
 	OPENSSL_cleanse(l_key.data(), l_key.size());
 	OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
 	if(!l_sealed)
 		return DropAeadMessage("message could not be encrypted.");
-
-	// Reserve space for the server's :nick!user@host prefix on a relayed line.
-	// Message tags have their own IRCv3 budget outside this length.
-	constexpr size_t RelayPrefixAllowance = 128;
-	if(l_bodyStart - l_cmdStart + 1 + l_frame.size() + 2 + RelayPrefixAllowance > 512)
-		return DropAeadMessage("message is too long for an IRC line.");
-	return CopyIrcLine(std::string(l_line.substr(0, l_bodyStart)) + ":" + l_frame + "\r\n");
+	return CopyIrcLine(l_lines);
 }
 
 

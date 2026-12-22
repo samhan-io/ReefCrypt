@@ -185,6 +185,44 @@ void CheckLimits(const Key& key)
 	Require(Open(key, frame, opened) && opened == plaintext, "Maximum-length round trip failed");
 }
 
+void CheckSplit(const Key& key)
+{
+	// Capacity is exact: one byte more no longer fits.
+	for (std::size_t limit = 80; limit <= MaxFrameLength; ++limit)
+	{
+		const std::size_t size = PlaintextCapacity(limit);
+		std::string frame;
+		Require(size > 0 && SealFromPeer(key, std::string(size, 'x'), frame) && frame.size() <= limit, "Capacity exceeds the frame limit");
+		if (size < MaxPlaintextLength)
+			Require(SealFromPeer(key, std::string(size + 1, 'x'), frame) && frame.size() > limit, "Capacity wastes space");
+	}
+	Require(PlaintextCapacity(0) == 0 && PlaintextCapacity(70) == 0, "Tiny frames have no capacity");
+
+	std::vector<std::string_view> parts;
+	const auto join = [&parts] { std::string all; for (const auto part : parts) all += part; return all; };
+	Require(SplitPlaintext("hello", 5, 4, parts) && parts.size() == 1 && parts[0] == "hello", "Text that fits is not cut");
+	Require(SplitPlaintext("hello world", 8, 4, parts) && parts.size() == 2 && parts[0] == "hello " && parts[1] == "world", "Cut after a space");
+	Require(SplitPlaintext("abcdefghij", 4, 4, parts) && parts.size() == 3 && join() == "abcdefghij", "Cut a long word");
+	Require(!SplitPlaintext("abcdefghij", 2, 4, parts) && parts.empty(), "Refuse more parts than allowed");
+	Require(!SplitPlaintext("abc", 0, 4, parts) && !SplitPlaintext("", 10, 4, parts), "Refuse no capacity and empty text");
+	Require(!SplitPlaintext(std::string(20, '\x01'), 10, 4, parts) && parts.empty(), "Refuse a part that starts with a CTCP delimiter");
+	Require(SplitPlaintext("abcd\x01" "efg", 4, 4, parts) && join() == "abcd\x01" "efg" && parts[0] == "abc", "Never start a part with a CTCP delimiter");
+	for (const std::string symbol : { "\xC3\xA9", "\xE2\x82\xAC", "\xF0\x9F\x90\xA0" })
+	{
+		std::string text;
+		while (text.size() < 300)
+			text += symbol;
+		for (std::size_t limit = 100; limit < 110; ++limit)
+		{
+			Require(SplitPlaintext(text, limit, 4, parts) && join() == text, "UTF-8 text changed by the split");
+			for (const auto part : parts)
+				Require(part.size() <= limit && part.size() % symbol.size() == 0, "UTF-8 character cut in two");
+		}
+	}
+	const std::string latin(300, '\x80');
+	Require(SplitPlaintext(latin, 100, 4, parts) && parts.size() == 3 && join() == latin, "Split text that is not UTF-8");
+}
+
 void CheckReflection(const Key& key)
 {
 	std::string frame;
@@ -441,6 +479,7 @@ int main(int argc, char** argv)
 		&& GenerateKeyHex(generatedAgain) && generated != generatedAgain, "Generated keys are invalid or repeated");
 	CheckGolden(key);
 	CheckLimits(key);
+	CheckSplit(key);
 	CheckFreshness(key);
 	CheckReflection(key);
 	CheckPerKeySessions(key);
