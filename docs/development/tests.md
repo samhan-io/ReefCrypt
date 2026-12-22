@@ -12,6 +12,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD lines | `tests\test-aead-lines.ps1` | AEAD messages, actions and notices as IRC lines: what is sealed, blocked, marked or passed on unchanged. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors of both exchanges, state machines, tampering, removed offers, limits and the verified mark. |
+| Master password | `tests\test-master.ps1` | Test vectors, every operation on ANSI, UTF-8 and UTF-16 files, a failure, a damaged copy and a killed process at every step of a rewrite, read-only and busy files, IRC lines and exports while the keys are locked, and the password dialog of the built `fish_10.dll` (`-FishDir`, default `Release`). With `-OldRelease <folder>`: an older release does not touch the protected keys, and both write the same bytes without a master password. Takes about four minutes. |
 | OpenSSL imports | `tests\test-imports.ps1` | That the built DLLs (`-FishDir`, default `Release`) import no OpenSSL function missing from OpenSSL 3.0. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
 | mIRC end-to-end | `tests\mirc\run-mirc-e2e.ps1` | Two real mIRC clients talking through a local IRC server. |
@@ -23,7 +24,7 @@ pwsh -File .\tests\test-aead.ps1
 ```
 
 The GitHub workflow `win32.yml` runs the legacy scope and legacy line tests, builds the DLLs, runs
-the key list, AEAD, key exchange and import tests and then the cross-version compatibility test, on
+the key list, AEAD, key exchange, master password and import tests and then the cross-version compatibility test, on
 every push and on pull requests to `master`.
 
 ## Cross-version compatibility

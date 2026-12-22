@@ -27,6 +27,8 @@ In the menu, use *ReefCrypt > Show diagnostics* and *Copy diagnostics*.
 - The current connection status and network.
 - The ReefCrypt version.
 - Sockets and active networks known to ReefCrypt.
+- The state of the [master password](../usage/master-password.md), and whether Argon2id is
+  available. While the keys are locked, the self-test below is not run.
 - A self-test: ReefCrypt writes a temporary key to `blow.ini`, reads it back, deletes it, and
   reports `Test result passed` or `FAILED`.
 

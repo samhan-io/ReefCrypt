@@ -555,7 +555,7 @@ The file format is unchanged. These points differ from the text above:
 
 - The copy replaces `blow.ini` with `MoveFileExW` (`MOVEFILE_REPLACE_EXISTING`, `MOVEFILE_WRITE_THROUGH`) after its access rights were copied. `ReplaceFileW` can fail in a way that leaves no file called `blow.ini` (errors 1176 and 1177).
 - **Remove** refuses to work while a `+MP1` entry cannot be opened. The data key goes away with the `master` item, and the entry would be lost for good.
-- A `blow.ini.new` that was not left by ReefCrypt is not deleted. The operation stops instead.
+- While `blow.ini` has no master password, a `blow.ini.new` that does not look like a copy of it is not deleted. Setting the password stops instead.
 - `FiSH_Master_Dialog` returns `ok <newly protected keys> <keys that could not be protected>`, and `FiSH_Master_Status` with `argon2id` returns `available` or `unavailable`.
 - A damaged or missing `master` item blocks every target with a key, not only those with a `+MP1` entry.
 - While locked, key exchange notices to a contact with a key are blocked like any notice. Locking ends all running exchanges.

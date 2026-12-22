@@ -95,7 +95,7 @@ is only obfuscation: whoever can read `blow.ini` has your keys.
 With a [master password](../usage/master-password.md) (1.3 or later), each key is encrypted with
 ChaCha20-Poly1305 under a random data key. The data key is stored in `blow.ini`, encrypted with a
 key that Argon2id derives from the password (64 MiB, 3 passes). The format is described in the
-[design](../design/reefcrypt-1.3.md#4-master-password).
+[design](https://github.com/samhan-io/ReefCrypt/blob/master/docs/design/reefcrypt-1.3.md#4-master-password).
 
 What it gives you:
 
