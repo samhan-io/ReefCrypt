@@ -52,6 +52,7 @@ on *:UNLOAD:{
   if ($hget(reefcrypt.fish.runtime)) hfree reefcrypt.fish.runtime
   if ($hget(reefcrypt.fish.pending)) hfree reefcrypt.fish.pending
   if ($window(@FiSH-Key)) window -c @FiSH-Key
+  if ($window(@FiSH-Keys)) window -c @FiSH-Keys
 }
 
 ; Use the same NETWORK token as the DLL when mIRC normalizes its display name.
@@ -134,6 +135,45 @@ alias FiSH.showkey {
   echo -g @FiSH-Key Key for %target on $fish10.network
   echo -g @FiSH-Key %key
   window -a @FiSH-Key
+}
+
+; Lists the contacts that have a key in blow.ini. The DLL never returns key material here.
+alias FiSH.listkeys {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) {
+    echo -a ReefCrypt is not loaded.
+    return
+  }
+  var %count = $dll(%FiSH_dll,FiSH_ListKeys10,count)
+  if (%count !isnum) {
+    echo -a ReefCrypt could not read blow.ini.
+    return
+  }
+  if (!$window(@FiSH-Keys)) window @FiSH-Keys
+  clear @FiSH-Keys
+  if (%count == 0) aline @FiSH-Keys ReefCrypt has no key in blow.ini.
+  else aline @FiSH-Keys Network $chr(124) Contact $chr(124) Mode $+($chr(40),%count,$chr(41))
+  var %i = 1
+  while (%i <= %count) {
+    fish10.listkeys.line $dll(%FiSH_dll,FiSH_ListKeys10,%i)
+    inc %i
+  }
+  window -a @FiSH-Keys
+}
+
+; $1 network, $2 contact, $3 Blowfish mode, $4 AEAD state, $5 Alias= contact ("-" when none).
+alias -l fish10.listkeys.line {
+  var %network = $1
+  if ($1 == *) var %network = (any network)
+  elseif ($1 == ?) var %network = (unknown network)
+  var %mode, %legacy = $3
+  if ($4 == verified) var %mode = AEAD (verified)
+  elseif ($4 == unverified) var %mode = AEAD (not verified)
+  elseif ($4 == unreadable) var %mode = AEAD (unreadable key)
+  if ($3 == unreadable) var %legacy = unreadable key
+  elseif ($3 == broken) var %legacy = no key
+  if ($5 != -) var %legacy = %legacy (alias of $5 $+ )
+  if ($3 != -) var %mode = $iif(%mode != $null,%mode $+ $chr(44)) %legacy
+  aline @FiSH-Keys %network $chr(124) $2 $chr(124) %mode
 }
 
 alias FiSH.removekey {
@@ -895,8 +935,36 @@ alias -l fish10.contact.toggle {
   .dll %FiSH_dll INI_SetSectionBool $fish10.network $1 $2 $iif(%current == 1,0,1)
 }
 
+; The simple menu keeps the common entries. It is off unless the user turns it on.
+alias -l fish10.menu.simple {
+  return $fish10.enabled(%simple_menu)
+}
+
+alias -l fish10.menu.aeadkey {
+  if (!$fish10.target.valid($1)) || (!$hget(reefcrypt.fish.runtime,initialized)) || ($network == $null) return $false
+  return $iif($dll(%FiSH_dll,FiSH_AeadVerify,$network $1) != none,$true,$false)
+}
+
+; mIRC hides a submenu whose title is empty, so only one of the two menus below shows.
 menu status,channel,query,nicklist {
-  ReefCrypt
+  $iif($fish10.menu.simple,ReefCrypt)
+  .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start AEAD key exchange):FiSH.aeadkeyx $fish10.menu.target($1)
+  .$iif($fish10.kx.status($fish10.menu.target($1)) == wait_accept,Accept AEAD key exchange):FiSH.aeadaccept $fish10.menu.target($1)
+  .$iif($fish10.kx.status($fish10.menu.target($1)) == wait_accept,Decline AEAD key exchange):FiSH.aeaddecline $fish10.menu.target($1)
+  .$iif($istok(wait_reply wait_confirm wait_reveal,$fish10.kx.status($fish10.menu.target($1)),32),Cancel AEAD key exchange):FiSH.aeadcancel $fish10.menu.target($1)
+  .$iif($fish10.menu.target($1),Verify AEAD key):FiSH.aeadverify $fish10.menu.target($1)
+  .$iif($fish10.menu.target($1),Mark AEAD key as verified):fish10.menu.aeadverify $fish10.menu.target($1)
+  .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)
+  .$iif($fish10.menu.target($1),Remove the key):FiSH.removekey $fish10.menu.target($1)
+  .$iif($fish10.menu.aeadkey($fish10.menu.target($1)),Remove AEAD key):FiSH.removeaeadkey $fish10.menu.target($1)
+  .List keys:FiSH.listkeys
+  .-
+  .Preferences
+  ..Simple menu $fish10.flag(%simple_menu):set %simple_menu Off
+  .Check for a new version:FiSH.checkupdate
+  .About ReefCrypt - based on FiSH 10 by flakes and FiSH 1.30 by RXD:run https://samhan-io.github.io/ReefCrypt/
+
+  $iif($fish10.menu.simple,$null,ReefCrypt)
   .$iif($fish10.menu.target($1),Set key (UTF-8)):fish10.menu.setkey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Set key (ANSI)):fish10.menu.setkey.ansi $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)
@@ -917,7 +985,10 @@ menu status,channel,query,nicklist {
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),CBC key exchange $fish10.contact.state($fish10.menu.target($1),dh1080_cbc,1)):fish10.contact.toggle $fish10.menu.target($1) dh1080_cbc 1
   .$iif($menu == channel,Topic encryption $fish10.contact.state($fish10.menu.target($1),encrypt_topic,0)):fish10.contact.toggle $fish10.menu.target($1) encrypt_topic 0
   .$iif($fish10.menu.target($1),Incoming marker for this contact $fish10.contact.state($fish10.menu.target($1),mark_encrypted,$fish10.mark.default)):fish10.contact.toggle $fish10.menu.target($1) mark_encrypted $fish10.mark.default
+  .List keys:FiSH.listkeys
   .Preferences
+  ..Simple menu $fish10.flag(%simple_menu):set %simple_menu On
+  ..-
   ..Decrypt incoming $fish10.opt.state(process_incoming,1):fish10.option.toggle process_incoming 1
   ..Encrypt outgoing $fish10.opt.state(process_outgoing,1):fish10.option.toggle process_outgoing 1
   ..Encrypt ACTION $fish10.opt.state(encrypt_action,0):fish10.option.toggle encrypt_action 0

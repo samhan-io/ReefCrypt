@@ -53,6 +53,10 @@ jobs:
         shell: pwsh
         run: ./tests/test-aead.ps1
 
+      - name: Test the key list
+        shell: pwsh
+        run: ./tests/test-key-list.ps1
+
       - name: Test the AEAD key exchange
         shell: pwsh
         run: ./tests/test-aead-keyx.ps1

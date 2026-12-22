@@ -11,6 +11,7 @@
 | `/FiSH.showkey [target]` | Shows the key in the `@FiSH-Key` window. |
 | `/FiSH.removekey [target]` | Removes the key. |
 | `/FiSH.usechankey <target> <source>` | Makes `<target>` use the key (and CBC mode) of `<source>`. |
+| `/FiSH.listkeys` | Lists the contacts that have a key, in the `@FiSH-Keys` window. See [Key list](#key-list). |
 | `/keyx [nick]` | Starts a DH1080 key exchange with a nick. Without a nick it uses the current query. |
 | `/FiSH.DH1080_INIT [nick]` | Same as `/keyx`. |
 | `/FiSH.setaeadkey [target]` | Asks for an AEAD key (64 hexadecimal characters) in a masked prompt and stores it. |
@@ -42,10 +43,54 @@ Examples:
 /fishdebug copy
 ```
 
+## Key list
+
+`/FiSH.listkeys`, or **List keys** in the menu, opens the `@FiSH-Keys` window with one line for
+each contact that has a key in `blow.ini`:
+
+```text
+Network | Contact | Mode (3)
+(any network) | #old | ECB
+TestNet | #channel | AEAD (verified), CBC
+TestNet | SomeNick | AEAD (not verified)
+```
+
+The window never shows a key. Use `/FiSH.showkey` for that. Listing does not change `blow.ini`.
+
+| Shown | Meaning |
+| --- | --- |
+| ECB, CBC | The mode of the Blowfish key. |
+| AEAD (verified), AEAD (not verified) | An AEAD key, and whether you [marked it as verified](aead.md). |
+| unreadable key | An entry exists but cannot be read. |
+| (alias of X) | An old `Alias=` entry that uses the key of X. `no key` means that X has none. |
+| (any network) | A section without a network, from older versions or written for them. |
+
+A Blowfish key can appear twice, once for its network and once under `(any network)`, because
+ReefCrypt writes both unless `no_legacy=1`. For a contact with `[` or `]` in its name, the
+Blowfish part shows `~` in their place, unless the contact also has an AEAD key.
+
 ## Menu
 
 Right-click a status window, channel, query or nick, and open **ReefCrypt**. Entries that
 need a target only appear when there is a valid one.
+
+The menu described below is the full one, shown by default.
+
+### Simple menu
+
+*ReefCrypt > Preferences > Simple menu* switches to a short menu and back. It only changes
+which entries the menu shows: every command keeps working. The choice is stored in the mIRC
+variable `%simple_menu`.
+
+The simple menu has:
+
+- Start AEAD key exchange, and Accept, Decline or Cancel when they apply
+- Verify AEAD key, Mark AEAD key as verified
+- Show the key, Remove the key, and Remove AEAD key when the contact has one
+- List keys
+- Preferences > Simple menu, to get the full menu back
+- Check for a new version
+- About ReefCrypt
 
 ### Contact entries
 
@@ -56,6 +101,7 @@ need a target only appear when there is a valid one.
 | Show the key | `/FiSH.showkey` |
 | Remove the key | `/FiSH.removekey` |
 | Use another contact's key | Asks for a channel or nick, then runs `/FiSH.usechankey`. |
+| List keys | `/FiSH.listkeys`. Also available without a target. |
 | AEAD > Set AEAD key / Generate AEAD key / Remove AEAD key | The three AEAD commands. |
 | AEAD > Start / Accept / Decline / Cancel AEAD key exchange | The AEAD key exchange commands. Entries appear only when they apply. |
 | AEAD > Verify AEAD key | `/FiSH.aeadverify` |
@@ -69,6 +115,7 @@ need a target only appear when there is a valid one.
 
 | Entry | What it does |
 | --- | --- |
+| Simple menu [On/Off] | Switches to the [simple menu](#simple-menu). |
 | Decrypt incoming [On/Off] | Toggles `process_incoming`. |
 | Encrypt outgoing [On/Off] | Toggles `process_outgoing`. |
 | Encrypt ACTION [On/Off] | Toggles `encrypt_action`. |

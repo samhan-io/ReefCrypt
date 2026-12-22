@@ -1,4 +1,5 @@
 #include "fish-internal.h"
+#include <algorithm>
 #include <cwchar>
 #include <string_view>
 #include <time.h>
@@ -551,6 +552,179 @@ bool CBlowIni::SetAeadVerified(const std::string& a_network, const std::string& 
 		return false;
 	const std::wstring l_value(a_tag.begin(), a_tag.end());
 	return SetSectionValue(AeadSection(a_network, a_contact), AEAD_VERIFIED_ITEM, a_tag.empty() ? nullptr : l_value.c_str());
+}
+
+
+std::vector<std::string> CBlowIni::ListKeys(bool (*a_verifiedTag)(std::string_view, std::string&), bool& ar_ok) const
+{
+	const UINT l_codePage = m_noLegacy ? CP_UTF8 : CP_ACP;
+	ar_ok = true;
+
+	constexpr DWORD l_maxSize = 4 * 1024 * 1024;
+	std::vector<wchar_t> l_names(4096);
+	for(;;)
+	{
+		const DWORD l_size = static_cast<DWORD>(l_names.size());
+		const DWORD l_length = ::GetPrivateProfileSectionNamesW(l_names.data(), l_size, m_iniPath.c_str());
+		if(l_length == 0)
+		{
+			// An empty list is only believable when the file is missing or can be opened.
+			const HANDLE l_file = ::CreateFileW(m_iniPath.c_str(), GENERIC_READ,
+				FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+				FILE_ATTRIBUTE_NORMAL, nullptr);
+			if(l_file != INVALID_HANDLE_VALUE)
+				::CloseHandle(l_file);
+			else if(::GetLastError() != ERROR_FILE_NOT_FOUND)
+				ar_ok = false;
+			return {};
+		}
+		if(l_length < l_size - 2)
+			break;
+		if(l_size >= l_maxSize)
+		{
+			ar_ok = false; // A partial list would look complete.
+			return {};
+		}
+		l_names.resize(l_size * 2);
+	}
+
+	struct Entry
+	{
+		std::wstring network, contact;
+		std::string mode = "-", aead = "-", alias = "-";
+		bool encoded = false, merged = false;
+	};
+	const auto l_compare = [](const std::wstring& a_left, const std::wstring& a_right) {
+		return ::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, a_left.c_str(), -1, a_right.c_str(), -1) - CSTR_EQUAL;
+	};
+
+	std::vector<Entry> l_entries;
+	for(const wchar_t* l_section = l_names.data(); *l_section; l_section += std::wcslen(l_section) + 1)
+	{
+		const std::wstring_view l_view(l_section);
+		Entry l_entry;
+		l_entry.encoded = l_view.starts_with(AeadSectionPrefix);
+		const auto l_start = l_entry.encoded ? AeadSectionPrefix.size() : 0;
+		const auto l_separator = l_view.find(L':', l_start);
+		if(l_entry.encoded)
+		{
+			l_entry.contact = AeadSectionContact(l_view, l_codePage);
+			if(l_entry.contact.empty())
+				continue;
+			l_entry.network = l_view.substr(l_start, l_separator - l_start);
+		}
+		else if(l_separator == std::wstring_view::npos)
+		{
+			l_entry.network = L"*";
+			l_entry.contact = l_view;
+		}
+		else
+		{
+			l_entry.network = l_separator ? std::wstring(l_view.substr(0, l_separator)) : std::wstring(L"?");
+			l_entry.contact = l_view.substr(l_separator + 1);
+		}
+		if(l_entry.contact.empty())
+			continue;
+
+		// Only asks whether the item is set, without copying a key.
+		const auto l_has = [&](const wchar_t* a_item) {
+			wchar_t l_value[2] = {};
+			return ::GetPrivateProfileStringW(l_section, a_item, L"", l_value, _countof(l_value), m_iniPath.c_str()) != 0;
+		};
+		const std::string l_name = UnicodeToCp(l_codePage, l_section);
+		const std::string l_contact = UnicodeToCp(l_codePage, l_entry.contact);
+		const std::string l_network = l_entry.network == L"*" || l_entry.network == L"?"
+			? std::string() : UnicodeToCp(l_codePage, l_entry.network);
+
+		if(!l_entry.encoded)
+		{
+			const std::string l_alias = UnicodeToCp(l_codePage, GetSectionValue(l_name, ALIAS_ITEM));
+			if(!l_alias.empty() || l_has(L"key"))
+			{
+				bool l_cbc = false, l_unreadable = false, l_broken = false;
+				std::string l_key;
+				if(l_alias.empty())
+					l_key = GetBlowKey(l_name, l_cbc, l_unreadable);
+				else
+				{
+					l_entry.alias = l_alias;
+					l_key = ResolveBlowKey(l_network, l_contact, l_cbc, l_broken, l_unreadable);
+				}
+				if(!l_key.empty())
+					l_entry.mode = l_cbc ? "CBC" : "ECB";
+				else if(l_unreadable)
+					l_entry.mode = "unreadable";
+				else if(!l_alias.empty())
+					l_entry.mode = "broken";
+				WipeString(l_key);
+			}
+		}
+
+		if(l_has(AEAD_KEY_ITEM))
+		{
+			// The same lookup as for sending, so a section it never uses is not listed as AEAD.
+			std::string l_key = GetAeadKey(l_network, l_contact);
+			if(!l_key.empty())
+			{
+				std::string l_tag;
+				if(l_key.size() != 64 || l_key.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos
+					|| !a_verifiedTag(l_key, l_tag))
+					l_entry.aead = "unreadable";
+				else
+					l_entry.aead = GetAeadVerified(l_network, l_contact) == l_tag ? "verified" : "unverified";
+				WipeString(l_key);
+			}
+		}
+
+		if(l_entry.mode != "-" || l_entry.aead != "-" || l_entry.alias != "-")
+			l_entries.push_back(std::move(l_entry));
+	}
+
+	// A contact with [ ] or ~ keeps its AEAD key apart from its legacy section: show one line.
+	for(auto& l_aead : l_entries)
+	{
+		if(!l_aead.encoded)
+			continue;
+		const std::wstring l_folded = UnicodeFromCp(l_codePage, FixContactName(UnicodeToCp(l_codePage, l_aead.contact)));
+		for(auto& l_legacy : l_entries)
+		{
+			if(l_legacy.encoded || l_compare(l_legacy.network, l_aead.network) || l_compare(l_legacy.contact, l_folded))
+				continue;
+			l_aead.mode = l_legacy.mode;
+			l_aead.alias = l_legacy.alias;
+			l_legacy.merged = true;
+		}
+	}
+
+	std::stable_sort(l_entries.begin(), l_entries.end(), [&](const Entry& a_left, const Entry& a_right) {
+		const int l_order = l_compare(a_left.network, a_right.network);
+		return l_order ? l_order < 0 : l_compare(a_left.contact, a_right.contact) < 0;
+	});
+
+	// Section names edited by hand could hold spaces, which separate the fields.
+	const auto l_field = [](std::string a_value) {
+		for(char& l_char : a_value)
+		{
+			if(static_cast<unsigned char>(l_char) <= ' ' || l_char == 127)
+				l_char = '?';
+		}
+		return a_value;
+	};
+	std::vector<std::string> l_result;
+	const Entry* l_previous = nullptr;
+	for(const auto& l_entry : l_entries)
+	{
+		if(l_entry.merged)
+			continue;
+		// Windows only reads the first of two sections with the same name.
+		if(l_previous && !l_compare(l_previous->network, l_entry.network) && !l_compare(l_previous->contact, l_entry.contact))
+			continue;
+		l_previous = &l_entry;
+		l_result.push_back(l_field(UnicodeToCp(l_codePage, l_entry.network)) + " "
+			+ l_field(UnicodeToCp(l_codePage, l_entry.contact)) + " " + l_entry.mode + " " + l_entry.aead + " "
+			+ l_field(l_entry.alias));
+	}
+	return l_result;
 }
 
 

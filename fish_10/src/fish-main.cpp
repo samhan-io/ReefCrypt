@@ -1372,6 +1372,34 @@ MIRC_DLL_EXPORT(FiSH_AeadVerifyMark)
 }
 
 
+// Read-only key list for scripts. "count" reads blow.ini and returns the number of contacts that
+// have a key; "<n>" returns entry n (from 1) of that reading, so that the entries stay consistent
+// while the script walks them. See CBlowIni::ListKeys for the format: it never holds key material.
+MIRC_DLL_EXPORT(FiSH_ListKeys10)
+{
+	static std::vector<std::string> ls_entries;
+
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const std::string l_arg(data);
+	std::string l_result = "error";
+	if(l_arg == "count")
+	{
+		bool l_ok = false;
+		ls_entries = GetBlowIni()->ListKeys(fish_aead_kx::VerifiedTag, l_ok);
+		if(l_ok)
+			l_result = std::to_string(ls_entries.size());
+	}
+	else if(l_arg.find_first_not_of("0123456789") == std::string::npos)
+	{
+		const size_t l_index = std::strtoul(l_arg.c_str(), nullptr, 10);
+		l_result = l_index >= 1 && l_index <= ls_entries.size() ? ls_entries[l_index - 1] : std::string();
+	}
+	strncpy_s(data, s_maxMircReturnBytes, l_result.c_str(), _TRUNCATE);
+	return MIRC_RET_DATA_RETURN;
+}
+
+
 MIRC_DLL_EXPORT(FiSH_WriteKey10)
 {
 	if(data && *data)

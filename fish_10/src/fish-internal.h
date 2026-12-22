@@ -1,6 +1,7 @@
 #include "targetver.h"
 #include <windows.h>
 #include <string>
+#include <string_view>
 #include <memory>
 #include <map>
 #include <vector>
@@ -58,6 +59,12 @@ public:
 	// The aead_verified fingerprint of a contact ("" when none). An empty tag removes it.
 	std::string GetAeadVerified(const std::string& a_network, const std::string& a_contact) const;
 	bool SetAeadVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_tag) const;
+	// One line per contact that has a key, for display: "<network> <contact> <mode> <aead> <alias>".
+	// network is "*" for a section without one ("?" for an empty one); mode is ECB, CBC, unreadable,
+	// broken (an Alias= without a key) or "-"; aead is verified, unverified, unreadable or "-"; alias
+	// is the Alias= contact or "-". Never holds key material and only reads blow.ini.
+	// ar_ok is false when an existing blow.ini cannot be read.
+	std::vector<std::string> ListKeys(bool (*a_verifiedTag)(std::string_view, std::string&), bool& ar_ok) const;
 	bool GetSectionBool(const std::string& a_network, const std::string& a_contact, const wchar_t* a_key, bool a_default) const;
 	bool SetSectionBool(const std::string& a_network, const std::string& a_contact, const wchar_t* a_key, bool a_value) const;
 };
