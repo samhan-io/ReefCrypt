@@ -1,12 +1,20 @@
 # ReefCrypt
 
-ReefCrypt is a Blowfish encryption plug-in for mIRC 7 based on
+ReefCrypt is an encryption plug-in for mIRC 7 based on
 [FiSH 10](https://github.com/flakes/mirc_fish_10) by flakes. It interoperates with
 FiSH clients, the original *blowcrypt/bloW* script, and *Mircryption*. Existing
 installations use the same DLL filenames, mIRC commands, and blow.ini profiles.
-It supports private chat, channel, topic encryption and comes with a secure key exchange
-system (DH1080). In addition to the regular ECB Blowfish mode, it also supports the more
-secure CBC mode.
+It encrypts private chats, channels, actions, notices and topics in three formats:
+
+| Format | Works with | Key exchange |
+| --- | --- | --- |
+| AEAD (ChaCha20-Poly1305), recommended | ReefCrypt 1.1 or later | `/FiSH.aeadkeyx`, 1.2 or later |
+| Blowfish CBC | FiSH 10, Mircryption and other CBC clients | `/keyx` (DH1080) |
+| Blowfish ECB | All FiSH clients | `/keyx` (DH1080) |
+
+**[Website](https://samhan-io.github.io/ReefCrypt/)** ·
+**[Manual](https://samhan-io.github.io/ReefCrypt/manual/)** ·
+**[Roadmap](https://samhan-io.github.io/ReefCrypt/manual/development/roadmap/)**
 
 The official ReefCrypt channel is **#reefcrypt on EFnet**, for questions, help and
 release news.
@@ -118,6 +126,34 @@ mIRC 7.83 using OpenSSL 3.6.0 and with mIRC 7.85 using OpenSSL 3.5.9.
 
 ## FEATURES
 
+### AEAD
+
+AEAD messages cannot be changed, replayed or forged without the key. ReefCrypt shows them with
+the `[AEAD]` mark, and marks anything else in the same conversation as `[UNAUTHENTICATED]`.
+The format is public: [docs/fish-aead-v1.md](docs/fish-aead-v1.md).
+
+* Private chat: run `/FiSH.aeadkeyx nick`, then compare the 12-digit code by voice and confirm it
+  with `/FiSH.aeadverify nick confirm`.
+* Channel: one person runs `/FiSH.genaeadkey #channel` and passes the key on through a safe
+  channel. The others enter it with `/FiSH.setaeadkey #channel`.
+
+New in version 1.3:
+
+* `/me`, notices and channel topics are encrypted with AEAD too. Notices and topics need 1.3 on
+  both sides. `aead_notice=0` restores the notices of version 1.2.
+* The key exchange combines X25519 with ML-KEM-768 when both sides have version 1.3, so that it
+  also resists quantum computers. With 1.2 clients, it works as before.
+  See [docs/fish-aead-keyx-v2.md](docs/fish-aead-keyx-v2.md).
+* `aead_show_old=1` shows the messages that a bouncer plays back, with their date.
+
+See [AEAD channels and queries](docs/usage/aead.md) for details and limits.
+
+### KEY LIST, SIMPLE MENU AND UPDATE CHECK
+
+Version 1.3 adds `/FiSH.listkeys`, which lists the contacts that have a key without showing the
+keys, an optional simple right-click menu, and `/FiSH.checkupdate`, which looks for a newer
+version when you ask for it. See [Commands and menus](docs/usage/commands.md).
+
 ### MULTI-NETWORK SUPPORT
 
 The old FiSH never supported using different keys for #chan on NetworkOne and #chan
@@ -222,4 +258,4 @@ and no global key is used instead). mIRC shows "*** ReefCrypt: message to <targe
 
 ## THE FUTURE
 
-* Clean up/fix/improve .mrc file
+See the [roadmap](docs/development/roadmap.md).
