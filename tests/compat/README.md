@@ -42,6 +42,10 @@ UTF-8, Latin-1, mIRC control codes, text that looks like `+OK`/`mcps`/AEAD prefi
 lines of 255 to 1000 bytes. The `blow.ini` part covers per-network sections, the global
 fallback for other networks, CBC flags, `[nick]` contacts, aliases and deleted keys.
 
+The scratch `blow.ini` sets `split_long_messages=0`, so that every message is one line as in the
+releases before 1.3 and can be compared byte for byte. `check` also sends each long message with the
+default setting and verifies that the lines, decrypted one by one, give the whole text.
+
 Releases without AEAD (1.0.0) report the AEAD records as not applicable.
 
 ### AEAD frames and the clock
