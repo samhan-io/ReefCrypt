@@ -76,6 +76,17 @@ interoperate.
 | S17 | Long AEAD messages arrive complete, in order, in several messages, also when mIRC cuts the line itself. |
 | S18 | `/FiSH.checkupdate` against a local web server: newer, same, older and pre-release versions, and unusable answers. |
 | S19 | `/FiSH.listkeys` with a few hundred keys, without key material or changes to `blow.ini`, and the full and simple menus of a query window. |
+| S30 | Hybrid key exchange: same code on both sides, both users told that ML-KEM was used, sixteen public paced notices even with a legacy key, its duration, a cancel that stops the parts, `/fishdebug`. |
+| S31 | Hybrid client and an older `-PeerBuild`, in both directions: the 1.2 exchange, and the user is told. Before 1.2: a timeout. `aead_keyx_hybrid=require` stops the exchange. |
+| S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |
+
+S10 to S16 run with `aead_keyx_hybrid=off`, so they keep covering the exchange of 1.2. S30 to S32
+turn the hybrid exchange on, and are skipped when a build does not have it. With the same build on
+both sides, Bob stands in for the older client in S31.
+
+The exchange scenarios attack through `wire.log.filter`, which `ircd.py` reads for every message.
+A line is `<drop|tamper|delay|downgrade> <text prefix> [n]`, where `n` limits it to the n-th
+matching message.
 
 Every scenario uses unique markers. After each scenario the wire log is searched and
 any marker found in a client-to-server line is a `FAIL`, except the deliberate `+p`

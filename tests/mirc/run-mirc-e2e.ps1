@@ -382,6 +382,19 @@ function Invoke-Exchange {
     Report PASS 'the exchange completed without any action by bob'
     return @(($a -split ' ')[-1], ($b -split ' ')[-1])
 }
+function Set-Hybrid($Inst, [string]$Mode) {
+    [void](Invoke-Mc $Inst ('//writeini -n $qt(%blow_ini) FiSH aead_keyx_hybrid ' + $Mode))
+    if (-not (Wait-Until { (Invoke-Mc $Inst '$dll(%FiSH_dll,FiSH_AeadKx_Hybrid,x)' -Eval) -like "available $Mode *" } 5)) { throw "$($Inst.Name) did not take aead_keyx_hybrid=$Mode" }
+}
+function Get-Method($Inst, [string]$Peer) { Invoke-Mc $Inst ('$dll(%FiSH_dll,FiSH_AeadKx_Method,$cid ' + $Peer + ')') -Eval }
+# The tokens of the exchange notices in a list of wire lines. An encrypted notice is returned whole.
+function Get-KxTokens([string[]]$Wire) { @($Wire | Where-Object { $_ -match ' NOTICE ' } | ForEach-Object { if ($_ -match ' NOTICE \S+ :(\S+) [A-Za-z0-9_-]+$') { $Matches[1] } else { $_ } }) }
+# True if the active window shows a line matching the mIRC wildcard text.
+function Test-Shown($Inst, [string]$Wildcard) { Wait-Until { [int](Invoke-Mc $Inst ('$fline($active,' + $Wildcard + ',0)') -Eval) -ge 1 } 5 }
+function Test-NoKey([string]$What) {
+    if ((Get-Code $script:A $script:B.Nick) -eq 'none' -and (Get-Code $script:B 'Alice') -eq 'none') { Report PASS "${What}: no key was installed on either side" }
+    else { Report FAIL "${What}: a key was installed" }
+}
 function Test-AeadQuery {
     $w0 = @(Get-WireOut).Count
     $m = New-Marker 'kxalice'; [void](Send-Expect 'query alice -> bob' $script:A "/msg $($script:B.Nick) hello $m" $script:B "TEXT Alice query .*$m" -Also '\[AEAD\]')
@@ -416,8 +429,9 @@ function New-Instance([string]$Name, [string]$BuildDir, [string]$Nick) {
         if ($ini -match "(?m)^$k=") { $ini = $ini -replace "(?m)^$k=.*$", "$k=1" }
         else { $ini = $ini -replace '(?m)^\[FiSH\]', "[FiSH]`r`n$k=1" }
     }
-    # Short key exchange timeout. Older versions ignore it.
-    $ini = $ini -replace '(?m)^\[FiSH\]', "[FiSH]`r`naead_keyx_timeout=30"
+    # Short key exchange timeout. Older versions ignore it. S10 to S16 cover the exchange of 1.2;
+    # S30 to S32 turn the hybrid one on.
+    $ini = $ini -replace '(?m)^\[FiSH\]', "[FiSH]`r`naead_keyx_timeout=30`r`naead_keyx_hybrid=off"
     [IO.File]::WriteAllText((Join-Path $dir 'blow.ini'), $ini, [Text.Encoding]::Latin1)
 
     # mirc.ini: portable mode, OpenSSL support on (FiSH needs it), our nick, no startup scripts.
@@ -526,6 +540,8 @@ try {
     $aliceCopyAead = Test-Export $Build 'FiSH_CopyAeadKey10'
     $aliceHasKx = Test-Export $Build 'FiSH_AeadKx_Start'
     $kxBoth = $aliceHasKx -and (Test-Export $PeerBuild 'FiSH_AeadKx_Start')
+    $aliceHybrid = Test-Export $Build 'FiSH_AeadKx_Next'
+    $hybridBoth = $aliceHybrid -and (Test-Export $PeerBuild 'FiSH_AeadKx_Next')
 
     # ---- 1
     Scenario 'S1 channel ECB' {
@@ -963,6 +979,130 @@ try {
         }
         [void](Invoke-Mc $A '/unset %simple_menu')
         [void](Clear-QueryKeys)
+    }
+
+    # ---------------------------------------------------------- hybrid key exchange (1.3)
+    # ---- 30
+    Scenario 'S30 hybrid key exchange' {
+        if (-not $hybridBoth) { Report SKIP 'a build lacks the hybrid key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        Set-Hybrid $A 'auto'; Set-Hybrid $B 'auto'
+        # With legacy keys and encrypt_notice=1, an exchange notice that is not exempt would be encrypted.
+        if (-not ((Set-LegacyKey $A $B.Nick 'cbc:legacyquerykey') -and (Set-LegacyKey $B 'Alice' 'cbc:legacyquerykey'))) { Report FAIL 'could not set the legacy keys'; return }
+        $w0 = @(Get-WireOut).Count
+        $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        if (-not (Wait-Event $B $fromB 'AEADKX ask Alice legacy')) { Report FAIL 'bob was not asked'; return }
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        [void](Invoke-Mc $B '/FiSH.aeadaccept Alice')
+        $hitA = Wait-Event $A $fromA "AEADKX installed $($B.Nick) \d{12}" 60
+        $hitB = Wait-Event $B $fromB 'AEADKX installed Alice \d{12}' 5
+        $seconds = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+        if (-not $hitA -or -not $hitB) { Report FAIL "the exchange did not complete (alice '$hitA', bob '$hitB')"; return }
+        if ($seconds -ge 18 -and $seconds -le 40) { Report PASS "the exchange completed in $seconds seconds" } else { Report FAIL "the exchange took $seconds seconds" }
+        if (($hitA -split ' ')[-1] -eq ($hitB -split ' ')[-1]) { Report PASS 'both sides show the same 12-digit code' } else { Report FAIL "codes differ: '$hitA', '$hitB'" }
+        foreach ($i in $A, $B) {
+            if (Test-Shown $i '*Key exchange used?*X25519 ? ML-KEM-768*post-quantum*') { Report PASS "$($i.Name) is told that ML-KEM was used" } else { Report FAIL "$($i.Name) is not told that ML-KEM was used" }
+        }
+        $wire = Wire-Since $w0
+        $want = @('DHAEAD1_INIT', 'DHAEAD2_REPLY') + @('DHAEAD2_EK') * 6 + @('DHAEAD2_CT') * 6 + 'DHAEAD2_REVEAL', 'DHAEAD2_CONFIRM'
+        $got = Get-KxTokens $wire
+        if (($got -join ' ') -ceq ($want -join ' ')) { Report PASS 'sixteen public notices, none encrypted by Blowfish' } else { Report FAIL "unexpected notices: $($got -join ' ')" }
+        foreach ($t in 'DHAEAD2_EK', 'DHAEAD2_CT') {
+            $times = @($wire | Where-Object { $_ -match " :$t " } | ForEach-Object { [TimeSpan]::Parse(($_ -split ' ')[0]) })
+            $span = ($times[-1] - $times[0]).TotalSeconds
+            if ($span -lt 0) { $span += 86400 }
+            if ($span -ge 9) { Report PASS "$t parts are paced (six in $span seconds)" } else { Report FAIL "$t parts left within $span seconds" }
+        }
+        $tooLong = @($wire | Where-Object { ($_ -replace '^\S+ >> \S+: ', '').Length + 2 + 128 -gt 512 })
+        if (-not $tooLong) { Report PASS 'every line fits in 512 bytes with a relay prefix' } else { Report FAIL "$($tooLong.Count) lines are too long" }
+        Test-AeadQuery
+
+        # Cancelling stops the parts.
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        if (-not (Wait-Until { @(Wire-Since $w0 | Where-Object { $_ -match ' :DHAEAD2_EK ' }).Count -ge 2 } 15)) { Report FAIL 'no parts were sent'; return }
+        [void](Invoke-Mc $A "/FiSH.aeadcancel $($B.Nick)")
+        $before = @(Wire-Since $w0 | Where-Object { $_ -match ' :DHAEAD2_EK ' }).Count
+        Start-Sleep -Seconds 5
+        $after = @(Wire-Since $w0 | Where-Object { $_ -match ' :DHAEAD2_EK ' }).Count
+        if ($after -eq $before) { Report PASS "no part leaves after a cancel ($after sent before)" } else { Report FAIL "$($after - $before) parts left after the cancel" }
+        Test-NoKey 'cancelled exchange'
+
+        [void](Invoke-Mc $A '/fishdebug')
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        if (Wait-Until { [int](Invoke-Mc $A '$fline(Status Window,*OpenSSL loaded by mIRC 3.*ML-KEM-768 available*aead_keyx_hybrid auto*,0)' -Eval) -ge 1 } 10) { Report PASS 'fishdebug shows the OpenSSL version and ML-KEM' }
+        else { Report FAIL 'fishdebug does not show ML-KEM' }
+    }
+
+    # ---- 31
+    Scenario 'S31 hybrid client and an older one' {
+        if (-not $aliceHybrid) { Report SKIP 'alice build lacks the hybrid key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        Set-Hybrid $A 'auto'
+        if (-not $kxBoth) {
+            $w0 = @(Get-WireOut).Count
+            $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+            [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+            if (Wait-Event $B $fromB 'NOTICE Alice DHAEAD1_INIT ') { Report PASS 'the old client shows an ordinary notice' } else { Report FAIL 'the old client did not show the notice' }
+            if (Wait-Event $A $fromA "AEADKX timeout $($B.Nick) wait_reply" 45) { Report PASS 'alice reports the timeout' } else { Report FAIL 'no timeout was reported' }
+            if (@(Wire-Since $w0 | Where-Object { $_ -match 'DHAEAD2_' }).Count -eq 0) { Report PASS 'no hybrid notice is sent to the old client' } else { Report FAIL 'a hybrid notice was sent' }
+            if ((Get-Code $A $B.Nick) -eq 'none') { Report PASS 'no key was installed' } else { Report FAIL 'a key was installed' }
+            return
+        }
+        # The same build stands in for an older client with aead_keyx_hybrid=off.
+        if ($hybridBoth) { Set-Hybrid $B 'off' }
+        foreach ($dir in 'alice starts', 'bob starts') {
+            if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+            $w0 = @(Get-WireOut).Count
+            $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+            if ($dir -eq 'alice starts') { [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)") } else { [void](Invoke-Mc $B '/FiSH.aeadkeyx Alice') }
+            $hitA = Wait-Event $A $fromA "AEADKX installed $($B.Nick) \d{12}"
+            $hitB = Wait-Event $B $fromB 'AEADKX installed Alice \d{12}'
+            if ($hitA -and $hitB -and ($hitA -split ' ')[-1] -eq ($hitB -split ' ')[-1]) { Report PASS "${dir}: the same key on both sides" } else { Report FAIL "${dir}: alice '$hitA', bob '$hitB'"; continue }
+            $got = (Get-KxTokens (Wire-Since $w0)) -join ' '
+            if ($got -ceq 'DHAEAD1_INIT DHAEAD1_REPLY DHAEAD1_REVEAL DHAEAD1_CONFIRM') { Report PASS "${dir}: the exchange of 1.2 is used" } else { Report FAIL "${dir}: unexpected notices $got" }
+            if ((Get-Method $A $B.Nick) -eq 'x25519 peer' -and (Test-Shown $A "*X25519 only*$($B.Nick)*did not offer the post-quantum exchange*")) { Report PASS "${dir}: alice is told that it is not post-quantum" }
+            else { Report FAIL "${dir}: alice is not told" }
+        }
+        Test-AeadQuery
+
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        Set-Hybrid $A 'require'
+        $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+        [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+        $h = Wait-Event $A $fromA "AEADKX hybrid_required $($B.Nick) peer"
+        $p = Wait-Event $B $fromB 'AEADKX peer_abort Alice declined'
+        if ($h -and $p) { Report PASS 'aead_keyx_hybrid=require stops the exchange on both sides' } else { Report FAIL "require: alice '$h', bob '$p'" }
+        Test-NoKey 'require'
+        Set-Hybrid $A 'auto'
+    }
+
+    # ---- 32
+    Scenario 'S32 hybrid key exchange under attack' {
+        if (-not $hybridBoth) { Report SKIP 'a build lacks the hybrid key exchange'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        Set-Hybrid $A 'auto'; Set-Hybrid $B 'auto'
+        $w0 = @(Get-WireOut).Count
+        $attacks = @(
+            @('part dropped', 'drop DHAEAD2_EK 3', "AEADKX timeout $($B.Nick) wait_ct", 'AEADKX timeout Alice wait_ek'),
+            @('part changed', 'tamper DHAEAD2_CT 2', "AEADKX peer_abort $($B.Nick) confirmation_failed", 'AEADKX failed Alice confirmation_failed'),
+            @('REPLY downgraded', 'downgrade DHAEAD2_REPLY', "AEADKX peer_abort $($B.Nick) confirmation_failed", 'AEADKX downgraded Alice changed')
+        )
+        foreach ($t in $attacks) {
+            Set-Filter $t[1]
+            $fromA = @(Get-Events $A).Count; $fromB = @(Get-Events $B).Count
+            [void](Invoke-Mc $A "/FiSH.aeadkeyx $($B.Nick)")
+            $hitA = Wait-Event $A $fromA $t[2] 110
+            $hitB = Wait-Event $B $fromB $t[3] 10
+            if ($hitA -and $hitB) { Report PASS "$($t[0]): both sides report it" } else { Report FAIL "$($t[0]): alice '$hitA', bob '$hitB'" }
+            Test-NoKey $t[0]
+            Set-Filter
+        }
+        if (Test-Shown $B '*the post-quantum offer was removed on the way*') { Report PASS 'bob is told that the offer was removed' } else { Report FAIL 'bob is not told that the offer was removed' }
+        if (@(Wire-Since $w0 | Where-Object { $_ -match 'DH1080_' }).Count -eq 0) { Report PASS 'there is no fallback to DH1080' } else { Report FAIL 'DH1080 was started' }
+        Set-Hybrid $A 'off'; Set-Hybrid $B 'off'
     }
     $script:Sc = 'summary'
     $failed = $false

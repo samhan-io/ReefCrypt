@@ -7,12 +7,16 @@ Every raw line received or sent is appended to the log file (default wire.log), 
 tests can check what actually travelled over the network.
 
 An optional filter file (<logfile>.filter), read for every message to a nick, plays a hostile
-server. Each line is "<drop|tamper|delay> <text prefix>": drop loses the message, tamper
-changes one character near its end, delay delivers it 3 seconds late.
+server. Each line is "<drop|tamper|delay|downgrade> <text prefix> [n]": drop loses the message,
+tamper changes one character near its end, delay delivers it 3 seconds late, downgrade turns a
+DHAEAD2_ message into its DHAEAD1_ form. With n, only the n-th matching message is concerned,
+counted since the file was written.
 
 Usage: python ircd.py [logfile] [--port N]
 """
 import argparse
+import base64
+import os
 import socket
 import threading
 import time
@@ -34,13 +38,33 @@ def log(direction, who, line):
         f.write(f"{time.strftime('%H:%M:%S')} {direction} {who}: {line}\n")
 
 
+filter_counts = {}
+
+
 def filter_action(text):
     try:
+        stamp = os.stat(LOG + ".filter").st_mtime_ns
         with open(LOG + ".filter", encoding="ascii") as f:
             rules = [line.split() for line in f]
     except OSError:
         return None
-    return next((r[0] for r in rules if len(r) == 2 and text.startswith(r[1])), None)
+    for r in rules:
+        if len(r) not in (2, 3) or not text.startswith(r[1]):
+            continue
+        if len(r) == 3:
+            key = (stamp, *r)
+            filter_counts[key] = filter_counts.get(key, 0) + 1
+            if filter_counts[key] != int(r[2]):
+                continue
+        return r[0]
+    return None
+
+
+def downgrade(msg):
+    """DHAEAD2_X <body> -> DHAEAD1_X <body with version 1>."""
+    head, payload = msg.replace(":DHAEAD2_", ":DHAEAD1_", 1).rsplit(" ", 1)
+    body = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+    return head + " " + base64.urlsafe_b64encode(b"\x01" + body[1:]).decode().rstrip("=")
 
 
 class Client(threading.Thread):
@@ -197,6 +221,8 @@ class Client(threading.Thread):
                     peer, action = clients[target.lower()], filter_action(args[1])
                     if action == "drop":
                         log("--", "filter", "dropped " + msg)
+                    elif action == "downgrade":
+                        peer.send(downgrade(msg))
                     elif action == "delay":
                         threading.Timer(3, peer.send, [msg]).start()
                     elif action == "tamper":
