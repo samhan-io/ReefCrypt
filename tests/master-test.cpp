@@ -972,6 +972,15 @@ static void TestLines()
 				CheckEqual(Receive(l_from + l_head + l_text), l_from + l_head + l_lock + l_text + "\n", "ciphertext is shown as it is");
 		}
 		CheckEqual(Receive(l_from + "PRIVMSG #ecb :\x01""ACTION " + l_ecb + "\x01"), l_from + "PRIVMSG #ecb :\x01""ACTION " + l_lock + l_ecb + "\x01\n", "action");
+		for(const auto& [l_target, l_text] : {std::pair<std::string, std::string>("#ecb", l_ecb), {"#aead", l_frame}, {"me", l_frame}, {"@me", l_frame}, {"me,#aead", l_frame}})
+		{
+			const std::string l_shown = l_from + "PRIVMSG " + l_target + " :" + l_lock + l_text + "\n";
+			CheckEqual(Receive("  " + l_from + "PRIVMSG " + l_target + " :" + l_text), l_shown, "spaces in front, " + l_target);
+			CheckEqual(Receive(l_from + "PRIV\rMSG " + l_target + " :" + l_text), l_shown, "a CR inside, " + l_target);
+			CheckEqual(Receive(l_from + "privmsg  " + l_target + "  " + l_text), l_from + "privmsg " + l_target + " :" + l_lock + l_text + "\n", "extra spaces, " + l_target);
+			CheckEqual(Receive(l_from + "PRIVMSG " + l_target + " :\x01""action " + l_text + "\x01"), l_from + "PRIVMSG " + l_target + " :\x01""ACTION " + l_lock + l_text + "\x01\n", "lowercase action, " + l_target);
+		}
+		CheckEqual(Receive("PRIVMSG #aead :" + l_frame), "PRIVMSG #aead :" + l_lock + l_frame + "\n", "no source");
 		CheckEqual(Receive("@time=1 " + l_from + "TOPIC #ecb :" + l_ecb), "@time=1 " + l_from + "TOPIC #ecb :" + l_lock + l_ecb + "\n", "topic");
 		for(const std::string l_head : {":srv 332 me #aead :", "@time=1 :x!u@h TOPIC #aead :", "332 me #aead :", ":srv 0332 me #aead :", ":Both!u@h topic #aead :"})
 			CheckEqual(Receive(l_head + l_topicFrame), l_head + l_lock + l_topicFrame + "\n", "AEAD topic");
