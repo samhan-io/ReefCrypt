@@ -1437,6 +1437,9 @@ try {
 
         if ($bobSealsTopics) {
             $m = New-Marker 'topback'; [void](Send-Expect 'a topic from bob' $B "/topic #top hello $m" $A "TOPIC $($B.Nick) #top \[AEAD $date\] hello $m$")
+        } elseif (-not (Test-Export $PeerBuild 'topic not sent: ')) {
+            # 1.1.0 and 1.1.1 send the topic in plain text. The reader must see that.
+            $m = New-Marker 'topback' -Plain; [void](Send-Expect 'a plain topic from the old client is marked' $B "/topic #top hello $m" $A "TOPIC $($B.Nick) #top \[UNAUTHENTICATED\] hello $m$")
         } else {
             $m = New-Marker 'topback'; $w0 = @(Get-WireOut).Count
             [void](Invoke-Mc $B "/topic #top hello $m"); Start-Sleep -Milliseconds 500

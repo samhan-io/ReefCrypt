@@ -53,7 +53,7 @@ authenticated. There is nothing to turn on. A topic always shows when it was set
 - When you edit a topic, you can leave the mark in front. ReefCrypt replaces it.
 - Clearing the topic or asking for the current one works as usual. To clear it, remove the mark too.
 - ReefCrypt 1.1 and 1.2 show the topic as unreadable text that starts with `+FISH-AEAD1T`, and
-  cannot set an AEAD topic.
+  cannot set an AEAD topic. Versions 1.1.0 and 1.1.1 send it in plain text.
 - In the channel list (`/list`), AEAD topics stay unreadable.
 - If the channel also has a Blowfish key and `encrypt_topic=1`, the topic is encrypted with that key
   as before, with a warning. Older versions can read it. ReefCrypt 1.3 marks it as
