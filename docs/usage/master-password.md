@@ -1,0 +1,113 @@
+# Master password
+
+ReefCrypt 1.3 can encrypt the keys in `blow.ini` with a password that only you know. It is
+optional and off by default.
+
+!!! danger "A forgotten password cannot be recovered"
+    There is no hint, no back door and no reset. Without the password, the keys in `blow.ini`
+    are lost and you have to set up new ones with every contact. Write the password down and
+    keep it in a safe place, not on the same computer.
+
+## What it protects
+
+Without a master password, everybody who gets a copy of `blow.ini` can read your keys: another
+user of the computer, a backup service, or somebody who finds the disk.
+
+With a master password, the copy is useless without the password. It does **not** protect
+against:
+
+- a program that runs on your computer while mIRC is open, or that records what you type
+- somebody who uses your mIRC while the keys are unlocked. `/FiSH.showkey` shows them.
+- a weak password. Somebody with a copy of the file can try passwords for as long as they like.
+- your chat logs, which mIRC stores as readable text
+
+The names of your contacts and all settings stay readable in the file.
+
+## Set the password
+
+1. Type `/FiSH.masterpassword set`, or choose *ReefCrypt > Master password > Set a master
+   password*.
+2. Type the password twice in the window that opens. It needs 8 to 256 characters. **Suggest
+   words** shows seven random words, which are easier to write down and hard to guess.
+3. Tick *I understand that a lost password cannot be recovered* and press **Set password**.
+
+ReefCrypt protects all stored keys at once. Afterwards, delete your older copies and backups of
+`blow.ini`: the keys in them are still readable. Deleted files may be found on a disk later.
+
+!!! warning "Type it only in the ReefCrypt window"
+    Never type the password behind a command such as `/FiSH.unlock`. It would stay in the
+    history of the mIRC window. ReefCrypt refuses it and tells you to choose another password.
+
+## Unlock and lock
+
+After each start of mIRC, ReefCrypt asks for the password. mIRC keeps working while the window is
+open. You can close it and unlock later with `/FiSH.unlock`. `/FiSH.lock` locks the keys again
+without closing mIRC.
+
+While the keys are locked:
+
+| Situation | What happens |
+| --- | --- |
+| You write to a contact or channel that has a key: a message, action, notice or topic | **Nothing is sent**, also with the `+p ` prefix. A line in the window says so. |
+| You write to somebody without a key | Sent as usual, in plain text. |
+| An encrypted message arrives | It stays encrypted and is marked `[LOCKED]`. It cannot be decrypted later. |
+| Setting, showing or removing a key, or a key exchange | Refused. Key exchanges from others get no answer. |
+| A contact changes nick | The key goes with the contact as usual. |
+
+## Change or remove it
+
+`/FiSH.masterpassword change` asks for the old and the new password. The old password still opens
+**older copies** of `blow.ini`, and somebody who has such a copy and the old password can also open
+newer ones. If somebody else may know your password, do this instead:
+
+1. Remove the master password.
+2. Set a new one.
+3. Replace the keys with your contacts.
+
+`/FiSH.masterpassword remove` stores the keys as before. ReefCrypt refuses this while a protected
+key cannot be read, because that key would be lost. `/FiSH.listkeys` shows it: set it again or
+remove it first.
+
+## If you forgot the password
+
+The keys are gone. To start again:
+
+1. Close mIRC and make a copy of `blow.ini`, in case you remember the password.
+2. In `blow.ini`, delete the line that starts with `master=` in the `[FiSH]` section, and every
+   line that starts with `key=+MP1` or `aead_key=+MP1`. Your settings stay.
+3. Start mIRC and set up new keys.
+
+A backup made while you knew the password opens with that password.
+
+## Backups and other programs
+
+- A copy of `blow.ini` contains everything that is needed, except the password. Make one after
+  you set or changed the password.
+- ReefCrypt writes a new file called `blow.ini.new`, checks it, and only then puts it in the place
+  of `blow.ini`. If this fails, `blow.ini` stays as it was. If mIRC is interrupted, a leftover
+  `blow.ini.new` is deleted at the next start.
+- A key that you add to `blow.ini` by hand is protected at the next unlock.
+- If the `master=` line is damaged or deleted, ReefCrypt blocks all messages to contacts with a
+  key and asks you to restore the line from a backup. Do not delete the keys: with the line, they
+  work again.
+
+## Older versions
+
+!!! warning "Remove the master password before you go back to an older version"
+    Versions before 1.3 and FiSH 10 cannot read protected keys.
+
+An older version leaves the protected keys in `blow.ini` as they are, and your messages do not go
+out in plain text, but nobody can read them:
+
+- It takes a protected Blowfish key for the text of a key, and encrypts with that wrong key.
+- 1.1 and 1.2 block messages to contacts with an AEAD key. 1.0 and FiSH 10 do not know AEAD keys.
+- After a **nick change**, 1.1 and 1.2 do not copy a protected AEAD key to the new nick. Messages
+  to the new nick can then go out in plain text.
+- Setting a new key or doing a key exchange replaces the protected key of that contact.
+
+## Requirements
+
+The password is processed with Argon2id, which needs OpenSSL 3.2 or later. ReefCrypt uses the
+OpenSSL library that mIRC loaded. `/fishdebug` shows whether Argon2id is available. Without it, a
+master password cannot be set, and a protected file stays locked. If this happens after you
+replaced the OpenSSL files, put the ones of the ReefCrypt release back.

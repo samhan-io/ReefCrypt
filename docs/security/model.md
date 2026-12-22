@@ -68,7 +68,8 @@ This is an incomplete list of steps that raise the level of security:
   you **must** also verify the key (next point). Otherwise you lower the security level.
 - After each new DH1080 key exchange, use a phone call or an in-person meeting to compare the
   **entire** key string with your partner.
-- Put mIRC and `blow.ini` on an encrypted file system with a strong password.
+- Set a [master password](../usage/master-password.md), and put mIRC and `blow.ini` on an encrypted
+  file system with a strong password.
 - Do not keep log files.
 - Use LiveCDs or other non-permanent storage to make compromise harder.
 - Ensure physical system security.
@@ -86,6 +87,36 @@ This is an incomplete list of steps that raise the level of security:
 AEAD still has limits: it authenticates possession of the shared key, not an individual, and
 all holders of the key can create messages as any nick.
 
-!!! note "Keys at rest"
-    Stored keys are wrapped with the built-in blow.ini key. Unless that key has been customised,
-    this is only obfuscation.
+## Keys at rest
+
+Stored keys are wrapped with the built-in blow.ini key. Unless that key has been customised, this
+is only obfuscation: whoever can read `blow.ini` has your keys.
+
+With a [master password](../usage/master-password.md) (1.3 or later), each key is encrypted with
+ChaCha20-Poly1305 under a random data key. The data key is stored in `blow.ini`, encrypted with a
+key that Argon2id derives from the password (64 MiB, 3 passes). The format is described in the
+[design](../design/reefcrypt-1.3.md#4-master-password).
+
+What it gives you:
+
+- A copy of `blow.ini` is useless without the password. How long guessing takes depends on the
+  password, so use the suggested words or something as long.
+- While the keys are locked, nothing is sent to a contact that has a key.
+- The password is typed in a window of the DLL. It never passes through mIRC scripts, variables,
+  logs or the command line. ReefCrypt overwrites the password and all derived keys in memory after
+  use. Only the data key stays in memory while the keys are unlocked.
+- A changed entry is noticed and blocks messages to that contact. The same goes for `key` and
+  `aead_key` values that were swapped.
+
+What it does not give you:
+
+- Protection against malware, or against somebody who uses your computer while the keys are
+  unlocked. A process of the same Windows user can read the memory of mIRC.
+- Protection of the file against changes. Somebody who can write to `blow.ini` can remove a
+  protected key, put back an older one, or swap the protected keys of **two contacts**, and
+  ReefCrypt does not notice. After a swap, a message to one contact is encrypted with the key of
+  the other. They can also change settings, which are not protected.
+- Secrecy of your contacts. Section names stay readable.
+- Recovery. A forgotten password means new keys.
+- Deletion of old data. Older copies of the file, and the disk space it used, still hold the keys
+  in their old form.

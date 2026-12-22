@@ -88,6 +88,8 @@ interoperate.
 | S30 | Hybrid key exchange: same code on both sides, both users told that ML-KEM was used, sixteen public paced notices even with a legacy key, its duration, a cancel that stops the parts, `/fishdebug`. |
 | S31 | Hybrid client and an older `-PeerBuild`, in both directions: the 1.2 exchange, and the user is told. Before 1.2: a timeout. `aead_keyx_hybrid=require` stops the exchange. |
 | S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |
+| S35 | Master password: set it in the real dialog while messages arrive, restart mIRC, connect with the dialog open. Locked: nothing is sent to targets with a key, `[LOCKED]` messages, no key exchange, a nick change. Wrong password, unlock, then ECB, CBC and AEAD both ways. |
+| S36 | Master password: change it, `/FiSH.lock`, the old password is refused, text behind `/FiSH.unlock` is refused, turn it off. No file or window of mIRC has a password. |
 
 S10 to S16 run with `aead_keyx_hybrid=off`, so they keep covering the exchange of 1.2. S30 to S32
 turn the hybrid exchange on, and are skipped when a build does not have it. With the same build on
@@ -96,6 +98,10 @@ both sides, Bob stands in for the older client in S31.
 The exchange scenarios attack through `wire.log.filter`, which `ircd.py` reads for every message.
 A line is `<drop|tamper|delay|downgrade> <text prefix> [n]`, where `n` limits it to the n-th
 matching message.
+
+S35 and S36 type into the password dialog of the DLL with window messages, one per letter, through
+its control numbers in `fish_10/src/master_ids.h`. There is no other way in. They are skipped when
+Alice's build has no master password. S33 and S34 are reserved for topics.
 
 Every scenario uses unique markers. After each scenario the wire log is searched and
 any marker found in a client-to-server line is a `FAIL`, except the deliberate `+p`
@@ -108,7 +114,7 @@ the decrypted text of each incoming message to `events.log`.
   `mirc.ini` (the harness writes it).
 - The About dialog blocks mIRC's startup until closed, and a script replaced outside
   mIRC is skipped from `[rfiles]` at startup. The harness therefore clicks Yes, Cancel
-  and OK on dialogs of its own instances and loads the scripts with `/load -rs`; if
+  and OK on dialogs of its own instances (never on the master password dialog) and loads the scripts with `/load -rs`; if
   the init that normally runs on START did not happen, it performs the same init
   itself.
 - Only the first matching `on INPUT` per script fires, and `/msg` does not trigger

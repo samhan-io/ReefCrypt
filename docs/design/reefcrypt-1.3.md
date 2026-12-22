@@ -1,6 +1,6 @@
 # ReefCrypt 1.3 security design
 
-Status: `/me` and `NOTICE` of section 1 are implemented and specified in [AEAD v1](../fish-aead-v1.md). The rest is a proposal. It covers five features: AEAD for `/me`, `NOTICE` and `TOPIC`, a hybrid post-quantum key exchange, sharing a channel key, a master password for `blow.ini`, and old messages replayed by bouncers.
+Status: `/me` and `NOTICE` of section 1 are implemented and specified in [AEAD v1](../fish-aead-v1.md). The master password of section 4 is implemented, see [Master password](../usage/master-password.md) and *Changes in the implementation* below. The rest is a proposal. It covers five features: AEAD for `/me`, `NOTICE` and `TOPIC`, a hybrid post-quantum key exchange, sharing a channel key, a master password for `blow.ini`, and old messages replayed by bouncers.
 
 MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Quoted strings are ASCII without a terminating NUL. `||` is concatenation. Binary values are hex. `b64u` is the unpadded Base64url with zero unused bits that AEAD v1 uses. File and line references are to commit 576e771.
 
@@ -548,6 +548,19 @@ FiSH_Master_Dialog   "<unlock|set|change|remove>"   ok <number of newly protecte
 FiSH_Master_Lock     (nothing)                      ok
 FiSH_KeyState10      "<network> <contact>"          none | legacy | aead | both | unknown
 ```
+
+### Changes in the implementation
+
+The file format is unchanged. These points differ from the text above:
+
+- The copy replaces `blow.ini` with `MoveFileExW` (`MOVEFILE_REPLACE_EXISTING`, `MOVEFILE_WRITE_THROUGH`) after its access rights were copied. `ReplaceFileW` can fail in a way that leaves no file called `blow.ini` (errors 1176 and 1177).
+- **Remove** refuses to work while a `+MP1` entry cannot be opened. The data key goes away with the `master` item, and the entry would be lost for good.
+- A `blow.ini.new` that was not left by ReefCrypt is not deleted. The operation stops instead.
+- `FiSH_Master_Dialog` returns `ok <newly protected keys> <keys that could not be protected>`, and `FiSH_Master_Status` with `argon2id` returns `available` or `unavailable`.
+- A damaged or missing `master` item blocks every target with a key, not only those with a `+MP1` entry.
+- While locked, key exchange notices to a contact with a key are blocked like any notice. Locking ends all running exchanges.
+
+Known limit: the associated data names the item (`key` or `aead_key`) but not the contact, so that a nick change can copy a value while locked. Two contacts' entries that were swapped in the file are therefore not noticed.
 
 ### Test vectors
 
