@@ -60,6 +60,38 @@ inline bool Open(const Key& key, std::string_view frame, std::string& plaintext)
 	return Open(Kind::Message, key, frame, plaintext);
 }
 
+// Opens a frame that is too old for Open, so that it can be shown with its authenticated date.
+// It never reads or changes the replay state: anybody can show such a frame again. Fails for
+// frames inside the freshness window, from the future or from a session of this process.
+bool OpenOld(Kind kind, const Key& key, std::string_view frame, std::string& plaintext, std::int64_t& timestamp);
+
+// Channel topics have their own frame: a 16-byte salt and a 6-byte timestamp, the text and the
+// tag. Every topic has a new traffic key, so there is no session, counter or replay window.
+inline constexpr std::string_view TopicMarker = "+FISH-AEAD1T ";
+// Longest topic text whose complete frame fits in frameLength bytes. Zero when none fits.
+constexpr std::size_t TopicCapacity(std::size_t frameLength)
+{
+	const std::size_t bytes = frameLength > TopicMarker.size() ? (frameLength - TopicMarker.size()) * 3 / 4 : 0;
+	return bytes > 38 ? bytes - 38 : 0;
+}
+bool SealTopic(const Key& key, std::string_view plaintext, std::string& frame);
+
+enum class TopicDate
+{
+	Current,
+	Old, // Older than a topic already opened under this key, or a live change that is not fresh.
+	Wrong // Too far in the future.
+};
+struct Topic
+{
+	std::string text;
+	std::int64_t timestamp = 0;
+	TopicDate date = TopicDate::Current;
+};
+// A topic can be read long after it was set, so its age is reported and never makes this fail.
+// live: somebody is changing the topic now, instead of the server telling the current one.
+bool OpenTopic(const Key& key, std::string_view frame, bool live, Topic& topic);
+
 // An action (/me) travels as an ordinary message that starts with this prefix. Bold on and
 // off print nothing, so clients that do not know the prefix show "* waves".
 inline constexpr std::string_view ActionPrefix = "\x02\x02* ";

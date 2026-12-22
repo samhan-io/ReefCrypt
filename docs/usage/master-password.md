@@ -50,7 +50,7 @@ While the keys are locked:
 | --- | --- |
 | You write to a contact or channel that has a key: a message, action, notice or topic | **Nothing is sent**, also with the `+p ` prefix. A line in the window says so. |
 | You write to somebody without a key | Sent as usual, in plain text. |
-| An encrypted message arrives | It stays encrypted and is marked `[LOCKED]`. It cannot be decrypted later. |
+| An encrypted message or topic arrives | It stays encrypted and is marked `[LOCKED]`. A message cannot be decrypted later. For a topic, unlock the keys and type `/topic #channel` to see it. |
 | Setting, showing or removing a key, or a key exchange | Refused. Key exchanges from others get no answer. |
 | A contact changes nick | The key goes with the contact as usual. |
 
@@ -78,6 +78,15 @@ The keys are gone. To start again:
 3. Start mIRC and set up new keys.
 
 A backup made while you knew the password opens with that password.
+
+## If somebody changes the file
+
+ReefCrypt notices a protected key that was changed, and blocks messages to that contact. It does
+**not** notice when somebody who can write to `blow.ini` swaps the protected keys of two contacts,
+or puts back an older protected key. After a swap, a message to one contact is encrypted with the
+key of the other, who could read it. Keep other people from writing to the file. If you suspect a
+swap, compare the codes of `/FiSH.aeadverify` with your contacts again. Do not rely on the verified
+mark: it is stored in the same file.
 
 ## Backups and other programs
 

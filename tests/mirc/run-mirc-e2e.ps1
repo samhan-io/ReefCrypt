@@ -153,6 +153,30 @@ public static class E2EWin {
         }
     }
 
+    [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, StringBuilder l);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, string l);
+
+    // Appends text to the topic in the channel dialog (/channel) of the process and presses OK.
+    // Returns the topic that the dialog showed, or null without such a dialog.
+    public static string EditTopic(uint pid, string append) {
+        IntPtr dialog = IntPtr.Zero, edit = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && IsWindowVisible(h) && Text(h).StartsWith("mIRC Channel Central")) dialog = h;
+            return true;
+        }, IntPtr.Zero);
+        if (dialog == IntPtr.Zero) return null;
+        EnumChildWindows(dialog, (h, l) => { if (Cls(h) == "Edit" && GetDlgCtrlID(h) == 1001) edit = h; return true; }, IntPtr.Zero);
+        if (edit == IntPtr.Zero) return null;
+        var shown = new StringBuilder(1024);
+        SendMessage(edit, 0x000D, (IntPtr)1024, shown); // WM_GETTEXT
+        SendMessage(edit, 0x00B1, (IntPtr)shown.Length, (IntPtr)shown.Length); // EM_SETSEL
+        SendMessage(edit, 0x00C2, IntPtr.Zero, append); // EM_REPLACESEL
+        PostMessage(dialog, 0x0111, (IntPtr)1, IntPtr.Zero); // WM_COMMAND, IDOK
+        return shown.ToString();
+    }
+
     // Right-clicks the active mIRC window of the process and returns the entries of the popup menu
     // as "Menu > Entry" lines, or null when that window could not be brought under the mouse.
     // mIRC only opens popups for real mouse input, so the pointer is moved for a moment.
@@ -398,6 +422,19 @@ function Share-AeadKey([string]$TargetA, [string]$TargetB) {
 function Get-Code($Inst, [string]$Target) { Invoke-Mc $Inst ('$dll(%FiSH_dll,FiSH_AeadVerify,' + "$Net $Target" + ')') -Eval }
 # Rules for ircd.py, for example 'drop DHAEAD1_REPLY'. No argument: deliver everything.
 function Set-Filter([string]$Rule = '') { [IO.File]::WriteAllText("$WireLog.filter", $Rule, [Text.Encoding]::ASCII) }
+# Makes ircd.py send raw lines to alice, as a hostile server or a bouncer would.
+function Send-Raw([string[]]$Lines) {
+    [IO.File]::WriteAllText("$WireLog.tmp", (($Lines | ForEach-Object { "Alice $_`n" }) -join ''), [Text.Encoding]::Latin1)
+    [IO.File]::Move("$WireLog.tmp", "$WireLog.play", $true)
+}
+# Alice shows a line sent by the server. $Match is what testhook.mrc logs.
+function Expect-Raw([string]$Label, [string]$Line, [string]$Match) {
+    $from = @(Get-Events $script:A).Count
+    Send-Raw $Line
+    if (Wait-Event $script:A $from "$Match$") { Report PASS $Label; return }
+    Report FAIL "$Label (wanted '$Match', got '$(@(Get-Events $script:A | Select-Object -Skip $from) -join ' / ')')"
+}
+function Set-Option($Inst, [string]$Name, [int]$Value) { [void](Invoke-Mc $Inst "//.dll %FiSH_dll INI_SetBool $Name $Value") }
 function Clear-QueryKeys {
     foreach ($pair in @(@($script:A, $script:B.Nick), @($script:B, 'Alice'))) {
         $inst = $pair[0]; $peer = $pair[1]
@@ -632,6 +669,8 @@ try {
     # AEAD notices, and actions with them.
     $aliceSealsNotices = Test-Export $Build '+FISH-AEAD1N '
     $bobSealsNotices = Test-Export $PeerBuild '+FISH-AEAD1N '
+    $aliceSealsTopics = Test-Export $Build '+FISH-AEAD1T '
+    $bobSealsTopics = Test-Export $PeerBuild '+FISH-AEAD1T '
 
     # ---- 1
     Scenario 'S1 channel ECB' {
@@ -768,13 +807,17 @@ try {
             else { Report FAIL 'peer saw a refused action' }
         } else { Report SKIP 'alice build has no FiSH_HasAeadKey10: /me refusal not checked' }
 
-        # AEAD v1 does not carry TOPIC: without a legacy key it must not go out in plaintext.
+        # Without a legacy key, a topic is sealed since 1.3 and refused before. S33 covers the rest.
         $mt = New-Marker 'aeadtopic'
         $w0 = @(Get-WireOut).Count
         [void](Invoke-Mc $A "/topic #aead secret $mt")
         $canary = New-Marker 'aeadcanary3'
-        [void](Send-Expect 'canary after refused topic arrives' $A "/msg #aead hello $canary" $B "TEXT Alice #aead .*$canary")
-        if (@(Wire-Since $w0 | Where-Object { $_ -match 'TOPIC #aead' }).Count -eq 0) { Report PASS 'TOPIC to an AEAD channel without a legacy key put nothing on the wire' }
+        [void](Send-Expect 'canary after the topic arrives' $A "/msg #aead hello $canary" $B "TEXT Alice #aead .*$canary")
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match 'TOPIC #aead' })
+        if ($aliceSealsTopics) {
+            if ($w.Count -eq 1 -and $w[0] -match ' TOPIC #aead :\+FISH-AEAD1T \S+$') { Report PASS 'TOPIC to an AEAD channel is encrypted' } else { Report FAIL "topic on the wire: $($w -join ' / ')" }
+        }
+        elseif ($w.Count -eq 0) { Report PASS 'TOPIC to an AEAD channel without a legacy key put nothing on the wire' }
         else { Report FAIL 'TOPIC to an AEAD channel without a legacy key reached the wire' }
 
         # Replay and tamper: a third client injects a captured frame and an altered copy.
@@ -1452,6 +1495,154 @@ try {
         Set-Hybrid $A 'off'; Set-Hybrid $B 'off'
     }
 
+    # ---------------------------------------------------------- AEAD topics and playback (1.3)
+    # ---- 33
+    Scenario 'S33 AEAD topics' {
+        if (-not $aliceSealsTopics) { Report SKIP 'alice build does not send AEAD topics'; return }
+        if (-not $aeadBoth) { Report SKIP 'the peer build lacks AEAD'; return }
+        if (-not (Join-Chan '#top')) { Report FAIL 'both clients joined #top'; return }
+        if (-not (Share-AeadKey '#top' '#top')) { Report FAIL 'could not provision the AEAD key'; return }
+        $date = '\d{4}-\d\d-\d\d \d\d:\d\d'
+        $wireTopics = { param($From) @(Wire-Since $From | Where-Object { $_ -match ' TOPIC ' } | ForEach-Object { $_ -replace '^\S+ >> \S+: ', '' }) }
+
+        # An older peer shows ciphertext.
+        $w0 = @(Get-WireOut).Count; $fromA = @(Get-Events $A).Count
+        $m1 = New-Marker 'top'
+        [void](Send-Expect "a topic arrives $(if ($bobSealsTopics) { 'decrypted, with its date' } else { 'as ciphertext' })" $A "/topic #top hello $m1" $B "TOPIC Alice #top $(if ($bobSealsTopics) { "\[AEAD $date\] hello $m1$" } else { '\+FISH-AEAD1T \S+$' })")
+        if (Wait-Event $A $fromA "TOPIC Alice #top \[AEAD $date\] hello $m1$") { Report PASS 'alice reads the topic that comes back' } else { Report FAIL 'alice does not read the own topic' }
+        $w = @(& $wireTopics $w0)
+        if ($w.Count -eq 1 -and $w[0] -match '^TOPIC #top :(\+FISH-AEAD1T \S+)$') { Report PASS 'the topic is a topic frame on the wire' } else { Report FAIL "on the wire: $($w -join ' / ')"; return }
+        $firstFrame = $Matches[1]
+        Start-Sleep -Milliseconds 1500 # The date has seconds.
+
+        if ($bobSealsTopics) {
+            $m = New-Marker 'topback'; [void](Send-Expect 'a topic from bob' $B "/topic #top hello $m" $A "TOPIC $($B.Nick) #top \[AEAD $date\] hello $m$")
+        } elseif (-not (Test-Export $PeerBuild 'topic not sent: ')) {
+            # 1.1.0 and 1.1.1 send the topic in plain text. The reader must see that.
+            $m = New-Marker 'topback' -Plain; [void](Send-Expect 'a plain topic from the old client is marked' $B "/topic #top hello $m" $A "TOPIC $($B.Nick) #top \[UNAUTHENTICATED\] hello $m$")
+        } else {
+            $m = New-Marker 'topback'; $w0 = @(Get-WireOut).Count
+            [void](Invoke-Mc $B "/topic #top hello $m"); Start-Sleep -Milliseconds 500
+            if (@(& $wireTopics $w0).Count -eq 0) { Report PASS 'the old client still refuses to send a topic' } else { Report FAIL 'the old client sent a topic' }
+        }
+
+        # The server tells the topic again when somebody joins.
+        $m = New-Marker 'topjoin'
+        [void](Send-Expect 'a second topic' $A "/topic #top hello $m" $A "TOPIC Alice #top \[AEAD $date\] hello $m$")
+        foreach ($i in @($A, $B)[0..([int]$bobSealsTopics)]) {
+            $from = @(Get-Events $i).Count
+            [void](Invoke-Mc $i '/part #top'); Start-Sleep -Milliseconds 300; [void](Invoke-Mc $i '/join #top')
+            if (Wait-Event $i $from "N332 #top \[AEAD $date\] hello $m$") { Report PASS "$($i.Name) reads the topic after a rejoin" } else { Report FAIL "$($i.Name) does not read the topic after a rejoin" }
+        }
+        if ((Invoke-Mc $A '$chan(#top).topic' -Eval) -match "^\[AEAD $date\] hello $m$") { Report PASS 'mIRC keeps the decrypted topic' } else { Report FAIL 'mIRC has another topic' }
+
+        # Exactly as much as fits. ircd.py has TOPICLEN=307, which leaves 182 bytes.
+        $m = New-Marker 'toplong'; $w0 = @(Get-WireOut).Count
+        $text = $m + ('x' * (182 - $m.Length))
+        [void](Send-Expect 'a topic of 182 bytes arrives complete' $A "/topic #top $text" $A "TOPIC Alice #top \[AEAD $date\] $text$")
+        [void](Invoke-Mc $A '/window -a #top')
+        [void](Invoke-Mc $A "/topic #top ${text}x")
+        if (Test-Shown $A '*topic not sent: 183 bytes? but only 182 fit on this server.*') { Report PASS 'a longer topic is refused' } else { Report FAIL 'a longer topic is not reported' }
+        if (@(& $wireTopics $w0).Count -eq 1) { Report PASS 'the longer topic is not sent' } else { Report FAIL 'the longer topic was sent' }
+
+        # Edited in the channel dialog, where the old topic is shown with its mark.
+        $m = New-Marker 'topbase'; [void](Send-Expect 'a topic to edit' $A "/topic #top hello $m" $A "TOPIC Alice #top \[AEAD $date\] hello $m$")
+        # mIRC only sends what an operator edits there.
+        [void](Invoke-Mc $A '/mode #top +o Alice')
+        [void](Wait-Until { (Invoke-Mc $A '$nick(#top,Alice,o)' -Eval) -match '^[1-9]' } 5)
+        $e = New-Marker 'topedit'; $from = @(Get-Events $A).Count; $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A '/channel #top')
+        Start-Sleep -Milliseconds 800
+        $shown = [E2EWin]::EditTopic([uint32]$A.Pid, " $e")
+        if ($null -eq $shown) { Report FAIL 'the channel dialog did not open' }
+        else {
+            if ($shown -match "^\[AEAD $date\] hello $m$") { Report PASS 'the channel dialog shows the topic with its mark' } else { Report FAIL "the channel dialog shows '$shown'" }
+            if (Wait-Event $A $from "TOPIC Alice #top \[AEAD $date\] hello $m $e$") { Report PASS 'an edited topic has one mark' } else { Report FAIL "after the edit: $(@(Get-Events $A | Select-Object -Skip $from) -join ' / ')" }
+            $w = @(& $wireTopics $w0)
+            if ($w.Count -eq 1 -and $w[0] -match '^TOPIC #top :\+FISH-AEAD1T \S+$') { Report PASS 'the channel dialog sends a topic frame' } else { Report FAIL "on the wire: $($w -join ' / ')" }
+        }
+
+        # A hostile server or operator. Only the date can tell that an old topic is served again.
+        Expect-Raw 'an old topic served on join is marked' ":irc.test 332 Alice #top :$firstFrame" "N332 #top \[AEAD OLD TOPIC $date\] hello $m1"
+        Expect-Raw 'an old topic set again is marked' ":Eve!e@127.0.0.1 TOPIC #top :$firstFrame" "TOPIC Eve #top \[AEAD OLD TOPIC $date\] hello $m1"
+        Expect-Raw 'a cut topic is marked' ":irc.test 332 Alice #top :$($firstFrame.Substring(0, $firstFrame.Length - 4))" 'N332 #top \[UNAUTHENTICATED\] \+FISH-AEAD1T \S+'
+        Expect-Raw '/list leaves the ciphertext' ":irc.test 322 Alice #top 5 :$firstFrame" "N322 #top 5 $([regex]::Escape($firstFrame))"
+        $fake = '[AEAD 2026-12-22 14:03] fake'; $marked = '\[UNAUTHENTICATED\] \[AEAD 2026-12-22 14:03\] fake'
+        Expect-Raw 'a fake topic is marked' ":Eve!e@127.0.0.1 TOPIC #top :$fake" "TOPIC Eve #top $marked"
+        # mIRC accepts all of these.
+        foreach ($line in ":irc.test 332 Alice #top :$fake", "332 Alice #top :$fake", ":irc.test  332  Alice  #top  :$fake", ":irc.test 0332 Alice #TOP :$fake", "@time=2026-01-01T00:00:00.000Z 332 Alice #top :$fake", " :irc.test 332x Alice #top :$fake") {
+            Expect-Raw "a fake topic is marked: $($line -replace ' :\[.*', '')" $line "N332 #top $marked"
+        }
+        Expect-Raw 'a fake topic without a source is marked' "TOPIC #top :$fake" "TOPIC \S+ #top $marked"
+
+        $w0 = @(Get-WireOut).Count; $from = @(Get-Events $A).Count
+        [void](Invoke-Mc $A '/raw TOPIC #top :')
+        if ((Wait-Event $A $from 'TOPIC Alice #top ?$') -and @(& $wireTopics $w0)[0] -eq 'TOPIC #top :') { Report PASS 'a topic can be cleared' } else { Report FAIL "cleared topic: $(@(Get-Events $A | Select-Object -Skip $from) -join ' / ')" }
+
+        # Forms that cannot be protected are not sent.
+        $w0 = @(Get-WireOut).Count
+        $m = New-Marker 'topbad'
+        foreach ($line in "TOPIC #top two $m", "TOPIC #top,#act :$m", "SATOPIC #top :$m") { [void](Invoke-Mc $A "/raw $line") }
+        Start-Sleep -Milliseconds 500
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match 'TOPIC' })
+        if (-not $w) { Report PASS 'topics that cannot be encrypted are not sent' } else { Report FAIL "on the wire: $($w -join ' / ')" }
+
+        # A Blowfish key with encrypt_topic=1 stays in use, with and without an AEAD key.
+        if (-not ((Set-LegacyKey $A '#top' 'cbc:topickey') -and (Set-LegacyKey $B '#top' 'cbc:topickey'))) { Report FAIL 'could not set the legacy keys'; return }
+        foreach ($i in $A, $B) { [void](Invoke-Mc $i "//.dll %FiSH_dll INI_SetSectionBool $Net #top encrypt_topic 1") }
+        foreach ($aead in $true, $false) {
+            $what = if ($aead) { 'with an AEAD key' } else { 'without an AEAD key' }
+            if (-not $aead) { foreach ($i in $A, $B) { [void](Invoke-Mc $i ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net #top" + ')') -Eval) } }
+            $w0 = @(Get-WireOut).Count
+            $m = New-Marker 'topleg'
+            $mark = if ($aead) { '\[UNAUTHENTICATED\] ' } else { '' }
+            [void](Send-Expect "encrypt_topic $what, alice -> bob" $A "/topic #top hello $m" $B "TOPIC Alice #top $(if ($bobSealsTopics) { $mark })hello $m")
+            $m = New-Marker 'topleg'; [void](Send-Expect "encrypt_topic $what, bob -> alice" $B "/topic #top hello $m" $A "TOPIC $($B.Nick) #top ${mark}hello $m")
+            $w = @(& $wireTopics $w0)
+            if ($w.Count -eq 2 -and -not ($w | Where-Object { $_ -notmatch '^TOPIC #top :\+OK \*' })) { Report PASS "both are +OK * on the wire $what" } else { Report FAIL "on the wire: $($w -join ' / ')" }
+        }
+    }
+
+    # ---- 34
+    Scenario 'S34 old AEAD messages from a bouncer' {
+        if (-not (Test-Export $Build "a`0e`0a`0d`0_`0s`0h`0o`0w`0_`0o`0l`0d`0")) { Report SKIP 'alice build has no aead_show_old'; return }
+        if (-not $aeadBoth) { Report SKIP 'the peer build lacks AEAD'; return }
+        if (-not (Join-Chan '#old')) { Report FAIL 'both clients joined #old'; return }
+        # The vectors of docs/fish-aead-v1.md were sealed at 2026-01-01 00:00 UTC.
+        $key = -join (0..31 | ForEach-Object { '{0:x2}' -f $_ })
+        foreach ($i in $A, $B) { if ((Invoke-Mc $i ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net #old $key" + ')') -Eval) -ne 'ok') { Report FAIL 'could not provision the AEAD key'; return } }
+        $head = 'AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAq'
+        $played = @(
+            @('message', 'PRIVMSG', "+FISH-AEAD1 ${head}Ih-TRZVRgruC7HwdMz-PDkdeyW20BgCzL5zX8g", 'TEXT Bob #old', 'FiSH AEAD v1'),
+            @('action', 'PRIVMSG', "+FISH-AEAD1 ${head}ZnTqLcJxsZ-1Q39ROqr_aYypboMoAz74IA", 'ACTION Bob #old', 'waves'),
+            @('notice', 'NOTICE', "+FISH-AEAD1N ${head}tJVX4CW1lTYzNjOTHsQFXwPnb8fl_hhNz2VqOw", 'NOTICE Bob', 'FiSH AEAD v1'))
+        $before = '@time=2026-01-01T00:00:00.000Z :Bob!bob@127.0.0.1'
+        $old = '\[AEAD OLD ' + [DateTimeOffset]::FromUnixTimeSeconds(1767225600).LocalDateTime.ToString('yyyy-MM-dd HH:mm') + '\] '
+        foreach ($p in $played) { Expect-Raw "by default, an old $($p[0]) stays encrypted" "$before $($p[1]) #old :$($p[2])" "$($p[3] -replace 'ACTION', 'TEXT') \[UNAUTHENTICATED\] $([regex]::Escape($p[2]))" }
+        try {
+            Set-Option $A 'aead_show_old' 1
+            foreach ($again in '', ', played back again') {
+                foreach ($p in $played) { Expect-Raw "aead_show_old=1: an old $($p[0]) has its date$again" "$before $($p[1]) #old :$($p[2])" "$($p[3]) $old$($p[4])" }
+            }
+            $bad = $played[0][2] -replace 'zX8g$', 'zX9g'
+            Expect-Raw 'a changed old message stays encrypted' "$before PRIVMSG #old :$bad" "TEXT Bob #old \[UNAUTHENTICATED\] $([regex]::Escape($bad))"
+            Expect-Raw 'an old message is not shown as a notice' "$before NOTICE #old :$($played[0][2])" "NOTICE Bob \[UNAUTHENTICATED\] $([regex]::Escape($played[0][2]))"
+
+            # Inside the freshness window nothing changes.
+            $w0 = @(Get-WireOut).Count
+            $m = New-Marker 'fresh'; [void](Send-Expect 'a fresh message has the normal mark' $B "/msg #old hello $m" $A "TEXT $($B.Nick) #old \[AEAD\] hello $m$")
+            $frame = [regex]::Match((@(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG #old ' })[0]), '\+FISH-AEAD1 \S+$').Value
+            Expect-Raw 'a replayed fresh message is still rejected' "$before PRIVMSG #old :$frame" "TEXT Bob #old \[UNAUTHENTICATED\] $([regex]::Escape($frame))"
+
+            Set-Option $A 'aead_drop_plaintext' 1
+            Expect-Raw 'aead_drop_plaintext=1 keeps authentic old messages' "$before PRIVMSG #old :$($played[0][2])" "TEXT Bob #old ${old}FiSH AEAD v1"
+            $from = @(Get-Events $A).Count
+            Send-Raw "$before PRIVMSG #old :$frame"
+            $m = New-Marker 'canary'; [void](Send-Expect 'canary after a dropped replay' $B "/msg #old hello $m" $A "TEXT $($B.Nick) #old \[AEAD\] hello $m$")
+            if (@(Get-Events $A | Select-Object -Skip $from | Where-Object { $_ -match ' Bob #old ' -and $_ -notmatch $m }).Count -eq 0) { Report PASS 'aead_drop_plaintext=1 drops a replay' } else { Report FAIL 'a replay was shown' }
+        }
+        finally { Set-Option $A 'aead_show_old' 0; Set-Option $A 'aead_drop_plaintext' 0 }
+
     # ---- 35
     $aliceHasMaster = Test-Export $Build 'FiSH_Master_Dialog'
     $password = 'zz one ' + (New-Marker 'pw' -Plain); $password2 = 'zz two ' + (New-Marker 'pw' -Plain)
@@ -1476,8 +1667,15 @@ try {
         $ini = Read-BlowIni $A
         if ($ini -match '(?m)^master=1,65536,3,4,' -and $ini -notmatch '(?m)^(key|aead_key)=(?!\+MP1 )') { Report PASS 'every key in blow.ini is protected' } else { Report FAIL 'blow.ini has keys that are not protected' }
         Test-MasterChannels 'unlocked'
+        # Bob stays in the channel, so the server keeps the topic during the restart.
+        $topicDate = '\d{4}-\d\d-\d\d \d\d:\d\d'
+        if ($aeadBoth -and $aliceSealsTopics) {
+            $topic = New-Marker 'mptopic'
+            [void](Send-Expect 'an AEAD topic is set' $A "/topic #mpaead hello $topic" $A "TOPIC Alice #mpaead \[AEAD $topicDate\] hello $topic$")
+        }
 
         Restart-Mirc $A
+        $fromTopic = @(Get-Events $A).Count
         $d = Wait-PasswordDialog $A
         Report PASS 'the dialog opens by itself after a restart'
         Connect-Inst $A
@@ -1486,6 +1684,9 @@ try {
         if ((Wait-NoPasswordDialog $A) -and (Get-MasterStatus $A) -eq 'locked' -and (Test-Shown $A '*the keys stay locked*')) { Report PASS 'cancel leaves the keys locked' } else { Report FAIL 'cancel did not leave the keys locked' }
         foreach ($chan in $MasterChans + '#mpopen') { if (-not (Join-Chan $chan)) { Report FAIL "both clients joined $chan after the restart"; return } }
 
+        if ($aeadBoth -and $aliceSealsTopics) {
+            if (Wait-Event $A $fromTopic 'N332 #mpaead \[LOCKED\] \+FISH-AEAD1T \S+$') { Report PASS 'locked: the AEAD topic stays encrypted' } else { Report FAIL 'locked: the AEAD topic is not marked' }
+        }
         $w0 = @(Get-WireOut).Count
         foreach ($target in $MasterChans + $B.Nick) {
             foreach ($cmd in '/msg {0} {1}', '/msg {0} +p {1}', '/describe {0} {1}', '/notice {0} {1}', '/raw PRIVMSG {0} :{1}', '/topic {0} {1}') {
@@ -1529,6 +1730,9 @@ try {
         $status = Submit-Password $A $d $password ''
         if ($status -eq '' -and (Get-MasterStatus $A) -eq 'unlocked') { Report PASS 'the password unlocks the keys' } else { Report FAIL "unlock: dialog '$status', state '$(Get-MasterStatus $A)'"; return }
         Test-MasterChannels 'unlocked after the restart'
+        if ($aeadBoth -and $aliceSealsTopics) {
+            [void](Send-Expect 'the topic can be read again' $A '/topic #mpaead' $A "N332 #mpaead \[AEAD $topicDate\] hello $topic$")
+        }
         $m = New-Marker 'nickq'; [void](Send-Expect 'the key followed a nick change while locked' $A "/msg $newNick hello $m" $B "TEXT Alice query .*$m")
         [void](Invoke-Mc $B "/nick $oldNick"); $B.Nick = $oldNick
         [void](Wait-Until { (Invoke-Mc $B '$me' -Eval) -eq $oldNick } 5)

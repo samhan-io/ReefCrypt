@@ -10,7 +10,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | Key list | `tests\test-key-list.ps1` | What `/FiSH.listkeys` reports for each kind of `blow.ini` section, that no key is returned and `blow.ini` is not changed, and the `FiSH_ListKeys10` export of the built `fish_10.dll` (`-FishDir`, default `Release`). |
 | Legacy lines | `tests\test-legacy-lines.ps1` | ECB and CBC lines through both DLLs' code: target lists, status targets, unusual line forms, long messages, the ECB warning, the `blow.ini` encoding, and the DH1080 test vectors. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
-| AEAD lines | `tests\test-aead-lines.ps1` | AEAD messages, actions and notices as IRC lines: what is sealed, blocked, marked or passed on unchanged. |
+| AEAD lines | `tests\test-aead-lines.ps1` | AEAD messages, actions, notices and topics as IRC lines, and `aead_show_old`: what is sealed, blocked, marked or passed on unchanged. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors of both exchanges, state machines, tampering, removed offers, limits and the verified mark. |
 | Master password | `tests\test-master.ps1` | Test vectors, every operation on ANSI, UTF-8 and UTF-16 files, a failure, a damaged copy and a killed process at every step of a rewrite, read-only and busy files, IRC lines and exports while the keys are locked, and the password dialog of the built `fish_10.dll` (`-FishDir`, default `Release`). With `-OldRelease <folder>`: an older release does not touch the protected keys, and both write the same bytes without a master password. Takes about four minutes. |
 | OpenSSL imports | `tests\test-imports.ps1` | That the built DLLs (`-FishDir`, default `Release`) import no OpenSSL function missing from OpenSSL 3.0. |
@@ -157,6 +157,8 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S30 | Hybrid key exchange: same code on both sides, both users told that ML-KEM was used, sixteen public paced notices even with a legacy key, its duration, a cancel that stops the parts, `/fishdebug`. |
 | S31 | Hybrid client and an older `-PeerBuild`, in both directions: the 1.2 exchange, and the user is told. Before 1.2: a timeout. `aead_keyx_hybrid=require` stops the exchange. |
 | S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |
+| S33 | AEAD topics both ways, after a rejoin and from the channel dialog. A topic at the limit of the server and a longer one. Old, cut and faked topics are marked, in every form of the line that mIRC accepts. A Blowfish key with `encrypt_topic=1` stays in use. An older peer sees ciphertext. |
+| S34 | Old AEAD messages, actions and notices played back by a bouncer, with `aead_show_old` 0 and 1. Replays of fresh messages are still rejected. |
 | S35 | Master password: set it in the real dialog while messages arrive, restart mIRC, connect with the dialog open. Locked: nothing is sent to targets with a key, `[LOCKED]` messages, no key exchange, a nick change. Wrong password, unlock, then ECB, CBC and AEAD both ways. |
 | S36 | Master password: change it, `/FiSH.lock`, the old password is refused, text behind `/FiSH.unlock` is refused, turn it off. No file or window of mIRC has a password. |
 

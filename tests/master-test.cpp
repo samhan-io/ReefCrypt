@@ -916,6 +916,9 @@ static void TestLines()
 	const auto l_legacyWire = Send("PRIVMSG #ecb :hello there"), l_cbcWire = Send("PRIVMSG #cbc :hello there"), l_aeadWire = Send("PRIVMSG #aead :hello there"), l_noticeWire = Send("NOTICE #aead :hello there");
 	const std::string l_ecb = l_legacyWire.substr(14, l_legacyWire.find_last_not_of("\r\n") - 13), l_cbc = l_cbcWire.substr(14, l_cbcWire.find_last_not_of("\r\n") - 13);
 	const std::string l_frame = l_aeadWire.substr(15, l_aeadWire.find_last_not_of("\r\n") - 14), l_noticeFrame = l_noticeWire.substr(14, l_noticeWire.find_last_not_of("\r\n") - 13);
+	const auto l_topicWire = Send("TOPIC #aead :hello there");
+	const std::string l_topicFrame = l_topicWire.substr(13, l_topicWire.find_last_not_of("\r\n") - 12);
+	Check(l_topicFrame.starts_with("+FISH-AEAD1T "), "an AEAD topic before");
 	Check(l_ecb.starts_with("+OK ") && l_cbc.starts_with("+OK *") && l_frame.starts_with("+FISH-AEAD1 ") && l_noticeFrame.starts_with("+FISH-AEAD1N "), "encrypted before");
 
 	Check(l_ini->SetMaster(TypedPassword(s_password)).result == MasterResult::Ok, "set");
@@ -936,7 +939,7 @@ static void TestLines()
 			for(const std::string& l_line : {"PRIVMSG " + l_target + " :secret words", "PRIVMSG " + l_target + " :+p secret words", "PRIVMSG " + l_target + " :\x01""ACTION secret words\x01",
 				"PRIVMSG " + l_target + " :\x01""VERSION secret words\x01", "NOTICE " + l_target + " :secret words", "NOTICE " + l_target + " :+p secret words",
 				"NOTICE " + l_target + " :DH1080_INIT secret words", "CPRIVMSG " + l_target + " #open :secret words", "CNOTICE " + l_target + " #open :secret words",
-				"TOPIC " + l_target + " :secret words", "WALLCHOPS " + l_target + " :secret words", "WALLVOICES " + l_target + " :secret words",
+				"TOPIC " + l_target + " :secret words", "TOPIC :" + l_target + " :secret words", "topic  " + l_target + "  secret words", "SATOPIC " + l_target + " :secret words", "WALLCHOPS " + l_target + " :secret words", "WALLVOICES " + l_target + " :secret words",
 				"@label=1 PRIVMSG " + l_target + " :secret words", " :me  privmsg   " + l_target + "   secret words"})
 			{
 				s_echoes.clear();
@@ -970,13 +973,21 @@ static void TestLines()
 		}
 		CheckEqual(Receive(l_from + "PRIVMSG #ecb :\x01""ACTION " + l_ecb + "\x01"), l_from + "PRIVMSG #ecb :\x01""ACTION " + l_lock + l_ecb + "\x01\n", "action");
 		CheckEqual(Receive("@time=1 " + l_from + "TOPIC #ecb :" + l_ecb), "@time=1 " + l_from + "TOPIC #ecb :" + l_lock + l_ecb + "\n", "topic");
+		for(const std::string l_head : {":srv 332 me #aead :", "@time=1 :x!u@h TOPIC #aead :", "332 me #aead :", ":srv 0332 me #aead :", ":Both!u@h topic #aead :"})
+			CheckEqual(Receive(l_head + l_topicFrame), l_head + l_lock + l_topicFrame + "\n", "AEAD topic");
+		CheckEqual(Receive(":srv 332 me #aead :" + l_ecb), ":srv 332 me #aead :" + l_lock + l_ecb + "\n", "legacy topic of an AEAD channel");
 		CheckEqual(Receive(":srv 332 me #ecb :" + l_ecb), ":srv 332 me #ecb :" + l_lock + l_ecb + "\n", "topic after joining");
 		CheckEqual(Receive(":srv 322 me #ecb 5 :[+nt] " + l_ecb), ":srv 322 me #ecb 5 :[+nt] " + l_lock + l_ecb + "\n", "topic in a list");
 	}
 	l_ini->SetInt(L"aead_drop_plaintext", 0);
 	CheckEqual(Receive(l_from + "PRIVMSG #aead :[AEAD] fake"), l_from + "PRIVMSG #aead :[UNAUTHENTICATED] [AEAD] fake\n", "plaintext in an AEAD conversation is still marked");
 	CheckEqual(Receive(l_from + "PRIVMSG #aead :+OK this is fake"), l_from + "PRIVMSG #aead :[LOCKED] +OK this is fake\n", "text behind a marker");
-	for(const std::string& l_line : {":x!u@h PRIVMSG #open :" + l_ecb, l_from + "PRIVMSG #ecb :hello", std::string(":x!u@h PRIVMSG me :hello"), std::string(":srv 332 me #open :topic")})
+	for(const std::string l_head : {":srv 332 me #aead :", "332 me #aead :", ":x!u@h TOPIC #aead :"})
+	{
+		for(const std::string& l_text : {std::string("plain topic"), std::string("[AEAD 2026-12-22 14:03] fake"), l_topicFrame + " plain words"})
+			CheckEqual(Receive(l_head + l_text), l_head + "[UNAUTHENTICATED] " + l_text + "\n", "a topic that is not ciphertext is marked as usual");
+	}
+	for(const std::string& l_line : {":srv 332 me #open :" + l_topicFrame, ":srv 332 me #ecb :" + l_topicFrame, ":x!u@h PRIVMSG #open :" + l_ecb, l_from + "PRIVMSG #ecb :hello", std::string(":x!u@h PRIVMSG me :hello"), std::string(":srv 332 me #open :topic")})
 		CheckEqual(Receive(l_line), l_line + "\r\n", "[" + l_line + "] is unchanged");
 
 	s_context = "exports";
@@ -1006,6 +1017,8 @@ static void TestLines()
 	Check(l_ini->UnlockMaster(TypedPassword(s_password)).result == MasterResult::Ok, "unlock");
 	CheckEqual(Export(FiSH_Master_Status, ""), "unlocked", "status");
 	CheckEqual(Receive(l_from + "PRIVMSG #ecb :" + l_ecb), l_from + "PRIVMSG #ecb :hello there\n", "ECB is read");
+	l_ini->SetInt(L"process_outgoing", 1); // Off since the settings above.
+	Check(Contains(Receive(":srv 332 me #aead :" + l_topicFrame), "] hello there\n") && Contains(Send("TOPIC #aead :hello"), ":+FISH-AEAD1T "), "AEAD topics work again");
 	CheckEqual(Export(FiSH_GetKey10, "Net #cbc"), "cbc:cbc secret", "keys can be shown as before");
 
 	s_context = "damaged";

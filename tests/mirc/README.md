@@ -88,6 +88,8 @@ interoperate.
 | S30 | Hybrid key exchange: same code on both sides, both users told that ML-KEM was used, sixteen public paced notices even with a legacy key, its duration, a cancel that stops the parts, `/fishdebug`. |
 | S31 | Hybrid client and an older `-PeerBuild`, in both directions: the 1.2 exchange, and the user is told. Before 1.2: a timeout. `aead_keyx_hybrid=require` stops the exchange. |
 | S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |
+| S33 | AEAD topics both ways, after a rejoin and from the channel dialog. A topic at the limit of the server and a longer one. Old, cut and faked topics are marked, in every form of the line that mIRC accepts. A Blowfish key with `encrypt_topic=1` stays in use. An older peer sees ciphertext. |
+| S34 | Old AEAD messages, actions and notices played back by a bouncer, with `aead_show_old` 0 and 1. Replays of fresh messages are still rejected. |
 | S35 | Master password: set it in the real dialog while messages arrive, restart mIRC, connect with the dialog open. Locked: nothing is sent to targets with a key, `[LOCKED]` messages, no key exchange, a nick change. Wrong password, unlock, then ECB, CBC and AEAD both ways. |
 | S36 | Master password: change it, `/FiSH.lock`, the old password is refused, text behind `/FiSH.unlock` is refused, turn it off. No file or window of mIRC has a password. |
 
@@ -99,9 +101,12 @@ The exchange scenarios attack through `wire.log.filter`, which `ircd.py` reads f
 A line is `<drop|tamper|delay|downgrade> <text prefix> [n]`, where `n` limits it to the n-th
 matching message.
 
+S33 and S34 play a hostile server and a bouncer through `wire.log.play`: `ircd.py` sends each line
+`<nick> <raw line>` of that file as it is, and then deletes the file.
+
 S35 and S36 type into the password dialog of the DLL with window messages, one per letter, through
 its control numbers in `fish_10/src/master_ids.h`. There is no other way in. They are skipped when
-Alice's build has no master password. S33 and S34 are reserved for topics.
+Alice's build has no master password.
 
 Every scenario uses unique markers. After each scenario the wire log is searched and
 any marker found in a client-to-server line is a `FAIL`, except the deliberate `+p`
