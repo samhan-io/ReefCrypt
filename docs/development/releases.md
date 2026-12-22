@@ -2,6 +2,12 @@
 
 Releases are built by the GitHub Actions workflow `release.yml`.
 
+## Before a release
+
+Check that these describe the new version: `README.md` (it is part of the ZIP file),
+`website/index.html` with its roadmap, `docs/index.md` with its version note, and
+[Roadmap](roadmap.md).
+
 ## Publish a release
 
 Push a tag of the form `v1.2.3`:

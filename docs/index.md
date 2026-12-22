@@ -32,7 +32,8 @@ Already using FiSH 10 or an older ReefCrypt? See [Upgrading](getting-started/upg
 - [blow.ini reference](configuration/blow-ini.md) and [mIRC settings](configuration/mirc-settings.md)
 - [Keys and modes](usage/keys-and-modes.md): ECB, CBC, AEAD and key lengths
 - [DH1080 key exchange](usage/key-exchange.md)
-- Specifications: [AEAD v1](fish-aead-v1.md) and [AEAD key exchange](fish-aead-keyx-v1.md)
+- Specifications: [AEAD v1](fish-aead-v1.md), [AEAD key exchange](fish-aead-keyx-v1.md), its
+  [post-quantum version](fish-aead-keyx-v2.md) and [DH1080](dh1080.md)
 
 ## Everyday use
 
