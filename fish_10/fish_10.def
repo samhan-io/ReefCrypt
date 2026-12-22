@@ -37,3 +37,4 @@ EXPORTS
 	FiSH_AeadKx_Timeout
 	FiSH_AeadVerify
 	FiSH_AeadVerifyMark
+	FiSH_ListKeys10

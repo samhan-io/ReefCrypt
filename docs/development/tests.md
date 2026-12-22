@@ -1,12 +1,13 @@
 # Tests
 
-ReefCrypt has five kinds of tests. All of them build with the Visual Studio x86 tools, so run
+ReefCrypt has six kinds of tests. All of them build with the Visual Studio x86 tools, so run
 them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 
 | Test | Script | What it checks |
 | --- | --- | --- |
 | ECB vectors | `tests\test-ecb.ps1` | Known-answer test of the Blowfish ECB code against the vectors of the original FiSH 10 code (`tests\ecb-vectors.inc`). |
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
+| Key list | `tests\test-key-list.ps1` | What `/FiSH.listkeys` reports for each kind of `blow.ini` section, that no key is returned and `blow.ini` is not changed, and the `FiSH_ListKeys10` export of the built `fish_10.dll` (`-FishDir`, default `Release`). |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors, state machine, tampering, limits and the verified mark. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
@@ -18,8 +19,9 @@ Run a script with `pwsh -File`, for example:
 pwsh -File .\tests\test-aead.ps1
 ```
 
-The GitHub workflow `win32.yml` runs the legacy scope test, builds the DLLs, runs the AEAD test
-and then the cross-version compatibility test, on every push and on pull requests to `master`.
+The GitHub workflow `win32.yml` runs the legacy scope test, builds the DLLs, runs the key list,
+AEAD and key exchange tests and then the cross-version compatibility test, on every push and on
+pull requests to `master`.
 
 ## Cross-version compatibility
 
@@ -138,3 +140,8 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S16 | With a `-PeerBuild` before 1.2: the old client ignores the exchange, and DH1080 still works. |
 | S17 | Long AEAD messages arrive complete, in order, in several messages, also when mIRC cuts the line itself. |
 | S18 | `/FiSH.checkupdate` against a local web server: newer, same, older and pre-release versions, and unusable answers. |
+| S19 | `/FiSH.listkeys` with a few hundred keys, without key material or changes to `blow.ini`, and the full and simple menus of a query window. |
+
+To read the menus, S19 right-clicks Alice's query window, so the mouse pointer moves for a
+moment. The menu checks are skipped when the window cannot be clicked, for example on a locked
+desktop.

@@ -98,6 +98,86 @@ public static class E2EWin {
         }
         return "";
     }
+
+    delegate bool ClassFilter(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT p);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, int x, int y, uint data, IntPtr extra);
+    [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr menu);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetMenuString(IntPtr menu, uint item, StringBuilder s, int n, uint flags);
+    [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr menu, int item);
+
+    static void Walk(IntPtr menu, string prefix, List<string> lines) {
+        for (int i = 0; i < GetMenuItemCount(menu); i++) {
+            var s = new StringBuilder(512); GetMenuString(menu, (uint)i, s, 512, 0x400);
+            var label = s.ToString();
+            if (label.Length > 0) lines.Add(prefix + label);
+            var sub = GetSubMenu(menu, i);
+            if (sub != IntPtr.Zero) Walk(sub, prefix + label + " > ", lines);
+        }
+    }
+
+    // Right-clicks the active mIRC window of the process and returns the entries of the popup menu
+    // as "Menu > Entry" lines, or null when that window could not be brought under the mouse.
+    // mIRC only opens popups for real mouse input, so the pointer is moved for a moment.
+    public static string[] PopupMenu(uint pid) {
+        IntPtr main = IntPtr.Zero;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p == pid && Cls(h) == "mIRC") main = h;
+            return true;
+        }, IntPtr.Zero);
+        var client = FindWindowEx(main, IntPtr.Zero, "MDIClient", null);
+        var child = SendMessage(client, 0x0229, IntPtr.Zero, IntPtr.Zero); // WM_MDIGETACTIVE
+        IntPtr view = IntPtr.Zero; long area = 0;
+        EnumChildWindows(child, (h, l) => {
+            RECT r; GetWindowRect(h, out r);
+            long a = (long)(r.Right - r.Left) * (r.Bottom - r.Top);
+            if (Cls(h) == "Static" && a > area) { view = h; area = a; }
+            return true;
+        }, IntPtr.Zero);
+        if (view == IntPtr.Zero) return null;
+
+        SetWindowPos(main, (IntPtr)(-1), 0, 0, 0, 0, 0x0043); // topmost, keeping size and position
+        SetForegroundWindow(main);
+        System.Threading.Thread.Sleep(300);
+        POINT old; GetCursorPos(out old);
+        IntPtr popup = IntPtr.Zero;
+        try {
+            RECT rc; GetWindowRect(view, out rc);
+            var at = new POINT { X = rc.Left + 40, Y = rc.Bottom - 40 };
+            uint owner; GetWindowThreadProcessId(WindowFromPoint(at), out owner);
+            if (owner != pid) return null;
+            SetCursorPos(at.X, at.Y);
+            mouse_event(0x0008, 0, 0, 0, IntPtr.Zero);
+            mouse_event(0x0010, 0, 0, 0, IntPtr.Zero);
+            for (int i = 0; i < 30 && popup == IntPtr.Zero; i++) {
+                System.Threading.Thread.Sleep(100);
+                IntPtr h = IntPtr.Zero;
+                while ((h = FindWindowEx(IntPtr.Zero, h, "#32768", null)) != IntPtr.Zero) {
+                    uint p; GetWindowThreadProcessId(h, out p);
+                    if (p == pid && IsWindowVisible(h)) { popup = h; break; }
+                }
+            }
+            if (popup == IntPtr.Zero) return null;
+            var lines = new List<string>();
+            Walk(SendMessage(popup, 0x01E1, IntPtr.Zero, IntPtr.Zero), "", lines); // MN_GETHMENU
+            PostMessage(popup, 0x0100, (IntPtr)0x1B, IntPtr.Zero); // Escape
+            return lines.ToArray();
+        }
+        finally {
+            SetCursorPos(old.X, old.Y);
+            SetWindowPos(main, (IntPtr)(-2), 0, 0, 0, 0, 0x0043);
+        }
+    }
 }
 '@
 }
@@ -821,6 +901,68 @@ try {
             [void](Wait-Until { $script:last = Invoke-Mc $A '$strip($line($active,$line($active,0)))' -Eval; $script:last -and $script:last -notmatch 'is looking for' } 10)
             if ($script:last.EndsWith($c[3])) { Report PASS $c[0] } else { Report FAIL "$($c[0]): '$($script:last)'" }
         }
+    }
+    # ---- 19
+    Scenario 'S19 key list and menu mode' {
+        if (-not (Test-Export $Build 'FiSH_ListKeys10')) { Report SKIP 'alice build has no FiSH_ListKeys10 (key list and simple menu)'; return }
+        $peer = $B.Nick
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not clear the query keys'; return }
+        foreach ($c in @(@('#lkecb', 'listsecretecb'), @('#lkcbc', 'cbc:listsecretcbc'))) {
+            if (-not (Set-LegacyKey $A $c[0] $c[1])) { Report FAIL "stored the key for $($c[0])"; return }
+        }
+        [void](Invoke-Mc $A '/FiSH.usechankey #lkalias #lkcbc')
+        $hex = '5a' * 32
+        foreach ($t in 'lk[1]', $peer) {
+            [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net $t $hex" + ')') -Eval)
+        }
+        $code = (-split (Get-Code $A 'lk[1]'))[0]
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_AeadVerifyMark,' + "$Net lk[1] $code" + ')') -Eval)
+        $ini = Join-Path $A.Dir 'blow.ini'
+        $bulk = -join (1..200 | ForEach-Object { "`r`n[$($Net):bulk$_]`r`nkey=listsecretbulk`r`n" })
+        [IO.File]::AppendAllText($ini, $bulk, [Text.Encoding]::ASCII)
+        $before = (Get-FileHash -LiteralPath $ini).Hash
+
+        [void](Invoke-Mc $A '/FiSH.listkeys')
+        $dump = Join-Path $Work 'keylist.txt'
+        if (-not (Wait-Until { [int](Invoke-Mc $A '$line(@FiSH-Keys,0)' -Eval) -gt 200 } 60)) { Report FAIL 'the key list did not open with every entry'; return }
+        [void](Invoke-Mc $A "/savebuf @FiSH-Keys $dump")
+        $lines = @(Read-Lines $dump)
+        foreach ($want in "$Net | #lkecb | ECB", "$Net | #lkcbc | CBC", "$Net | #lkalias | CBC", "$Net | lk[1] | AEAD (verified)",
+            "$Net | $peer | AEAD (not verified)", "$Net | bulk200 | ECB") {
+            if ($lines -ccontains $want) { Report PASS "listed: $want" } else { Report FAIL "not listed: $want" }
+        }
+        $shown = [int](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_ListKeys10,count)' -Eval)
+        if ($lines.Count -eq $shown + 1) { Report PASS "one line for each of $shown contacts" } else { Report FAIL "$($lines.Count - 1) lines for $shown contacts" }
+        $text = $lines -join "`n"
+        if ($text -notmatch 'listsecret|\+OK|5a5a5a5a') { Report PASS 'no key material in the list' } else { Report FAIL 'the list shows key material' }
+        if ((Get-FileHash -LiteralPath $ini).Hash -eq $before) { Report PASS 'listing did not modify blow.ini' } else { Report FAIL 'listing modified blow.ini' }
+        [void](Invoke-Mc $A '/window -c @FiSH-Keys')
+
+        # The menu of a query window, as mIRC builds it.
+        [void](Invoke-Mc $A "/query $peer")
+        [void](Invoke-Mc $A "/window -a $peer")
+        $contact = 'Start AEAD key exchange', 'Verify AEAD key', 'Show the key', 'Remove the key'
+        foreach ($mode in 'default', 'On', 'Off') {
+            if ($mode -ne 'default') { [void](Invoke-Mc $A "/set %simple_menu $mode") }
+            $all = [E2EWin]::PopupMenu([uint32]$A.Pid)
+            if ($null -eq $all) { Report SKIP "menu ($mode): the mIRC window could not be right-clicked (needs an unlocked desktop)"; continue }
+            $menu = @($all | Where-Object { $_ -like 'ReefCrypt*' } | ForEach-Object { $_ -replace '^ReefCrypt( > )?', '' } | Where-Object { $_ })
+            if ($mode -eq 'On') {
+                $want = @('Start AEAD key exchange', 'Verify AEAD key', 'Mark AEAD key as verified', 'Show the key', 'Remove the key',
+                    'Remove AEAD key', 'List keys', 'Preferences', 'Preferences > Simple menu [On]', 'Check for a new version')
+                $rest = @($menu | Where-Object { $_ -notlike 'About ReefCrypt*' })
+                if (($rest -join '; ') -ceq ($want -join '; ') -and $menu[-1] -like 'About ReefCrypt*') { Report PASS 'the simple menu has the common entries only' }
+                else { Report FAIL "simple menu: $($menu -join '; ')" }
+            } else {
+                $want = $contact + 'Set key (UTF-8)', 'List keys', 'Preferences > Simple menu [Off]', 'Preferences > Decrypt incoming [On]',
+                    'AEAD > Remove AEAD key', 'Show diagnostics', 'Check for a new version'
+                $missing = @($want | Where-Object { $w = $_; -not ($menu | Where-Object { $_ -ceq $w -or $_ -ceq "AEAD > $w" }) })
+                if (-not $missing) { Report PASS "the full menu is shown ($mode)" }
+                else { Report FAIL "full menu ($mode) lacks $($missing -join ', '): $($menu -join '; ')" }
+            }
+        }
+        [void](Invoke-Mc $A '/unset %simple_menu')
+        [void](Clear-QueryKeys)
     }
     $script:Sc = 'summary'
     $failed = $false
