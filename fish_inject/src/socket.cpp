@@ -47,9 +47,13 @@ static bool IsTLSHandshakePacket(const char* a_data, size_t a_len)
 // Each recipient needs its own engine dispatch: keys and even the engine may differ.
 static std::vector<std::string> SplitRecipients(const std::string& line)
 {
-	size_t command = 0;
-	if (!line.empty() && line[0] == '@')
-		command = line.find_first_not_of(' ', line.find(' '));
+	// Same rules as FindCommand in fish_10: spaces, "@tags" and ":source" may precede the command.
+	size_t command = line.find_first_not_of(' ');
+	for (const char mark : {'@', ':'})
+	{
+		if (command != std::string::npos && line[command] == mark)
+			command = line.find_first_not_of(' ', line.find(' ', command));
+	}
 	if (command == std::string::npos)
 		return {};
 	size_t targets = command;
@@ -63,7 +67,7 @@ static std::vector<std::string> SplitRecipients(const std::string& line)
 	const size_t first = line.find_first_not_of(' ', targets);
 	const size_t end = line.find(' ', first);
 	const size_t message = line.find_first_not_of(' ', end);
-	if (message == std::string::npos || line[message] != ':' || line.find(',', first) >= end)
+	if (message == std::string::npos || line.find(',', first) >= end)
 		return {};
 
 	std::vector<std::string> lines;
@@ -78,6 +82,50 @@ static std::vector<std::string> SplitRecipients(const std::string& line)
 		start = stop + 1;
 	}
 	return lines;
+}
+
+
+// Returns what to send instead of a_line, or a_line itself if no engine changes anything.
+std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
+{
+	auto recipients = SplitRecipients(a_line);
+	if (recipients.empty())
+		recipients.push_back(a_line);
+
+	std::string result;
+	bool modified = false;
+	for (auto& recipient : recipients)
+	{
+		const size_t cr = recipient.find('\r');
+		if (m_engines->OnOutgoingLine(m_socket, recipient))
+		{
+			INJECT_DEBUG_MSG("encrypted:");
+			INJECT_DEBUG_MSG(recipient);
+			++m_linesEncrypted;
+			modified = true;
+		}
+		else if (cr != std::string::npos && cr + 1 < recipient.size() && recipient[cr + 1] != '\n')
+		{
+			// Many servers also end a line at a lone CR, so a second command can follow it.
+			std::string lines;
+			for (size_t start = 0; start < recipient.size();)
+			{
+				size_t end = recipient.find('\r', start);
+				end = end == std::string::npos || recipient[end + 1] == '\n' ? recipient.size() : end + 1;
+				lines += ProcessOutgoingLine(recipient.substr(start, end - start));
+				start = end;
+			}
+			if (lines != recipient)
+			{
+				recipient = lines;
+				modified = true;
+			}
+		}
+		result += recipient;
+	}
+
+	// Keep the original target list when all engines pass it through.
+	return modified ? result : a_line;
 }
 
 
@@ -244,32 +292,8 @@ bool CSocketInfo::OnSending(bool a_ssl, const char* a_data, size_t a_len)
 
 			INJECT_DEBUG_MSG(l_line);
 
-			auto recipients = SplitRecipients(l_line);
-			if (recipients.empty())
-				recipients.push_back(l_line);
-			size_t modified = 0;
-			for (auto& recipient : recipients)
-			{
-				if (m_engines->OnOutgoingLine(m_socket, recipient))
-				{
-					INJECT_DEBUG_MSG("encrypted:");
-					INJECT_DEBUG_MSG(recipient);
-					++modified;
-				}
-			}
-			if (modified)
-			{
-				for (const auto& recipient : recipients)
-					l_chunk += recipient;
-				m_linesSent += recipients.size();
-				m_linesEncrypted += modified;
-			}
-			else
-			{
-				// Keep the original target list when all engines pass it through.
-				l_chunk += l_line;
-				++m_linesSent;
-			}
+			l_chunk += ProcessOutgoingLine(l_line);
+			++m_linesSent;
 		}
 
 		m_sendBuffer = l_chunk;

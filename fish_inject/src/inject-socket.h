@@ -60,6 +60,7 @@ protected:
 
 	// used internally:
 	void OnProxyHandshakeComplete();
+	std::string ProcessOutgoingLine(const std::string& a_line);
 
 	static bool IsInitialIRCCommand(const char* a_data, size_t a_len);
 

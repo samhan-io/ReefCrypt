@@ -73,6 +73,20 @@ static std::string_view WithoutIrcTerminator(std::string_view a_line)
 }
 
 
+// Servers accept spaces and a ":source" before the command, after an optional "@tags" word.
+// Returns npos if there is no command. Keep in step with SplitRecipients in fish_inject.
+static size_t FindCommand(std::string_view a_line)
+{
+	size_t l_pos = a_line.find_first_not_of(' ');
+	for(const char l_mark : {'@', ':'})
+	{
+		if(l_pos != std::string_view::npos && a_line[l_pos] == l_mark)
+			l_pos = a_line.find_first_not_of(' ', a_line.find(' ', l_pos));
+	}
+	return l_pos;
+}
+
+
 static char* CopyIrcLine(std::string_view a_line)
 {
 	char* l_result = new char[a_line.size() + 1];
@@ -674,9 +688,7 @@ static constexpr size_t RelayPrefixAllowance = 128;
 static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
 {
 	const auto l_line = WithoutIrcTerminator(a_line);
-	size_t l_cmdStart = 0;
-	if(l_line.starts_with('@'))
-		l_cmdStart = l_line.find_first_not_of(' ', l_line.find(' '));
+	const size_t l_cmdStart = FindCommand(l_line);
 	if(l_cmdStart == std::string_view::npos)
 		return nullptr;
 	const size_t l_cmdEnd = l_line.find(' ', l_cmdStart);
@@ -860,18 +872,11 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 	// handle message tags:
 	// ( http://ircv3.atheme.org/specification/message-tags-3.2 )
-	bool l_hasTag = (*a_line == '@');
-	const char *l_afterTag = a_line;
-
-	if (l_hasTag)
-	{
-		const char *p = strstr(a_line, " ");
-
-		if (!p)
-			return nullptr;
-
-		l_afterTag = p + 1;
-	}
+	const std::string l_fullLine(a_line, a_len);
+	const size_t l_cmdPos = FindCommand(l_fullLine);
+	if(l_cmdPos == std::string::npos)
+		return nullptr;
+	const char* l_afterTag = l_fullLine.c_str() + l_cmdPos;
 
 	enum {
 		CMD_PRIVMSG = 1,
@@ -901,48 +906,24 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		return nullptr;
 
 	// back up message tag, then process without it:
-	std::string l_tag;
-	std::string l_line;
+	const std::string l_tag = l_fullLine.substr(0, l_cmdPos);
+	const std::string l_line = l_fullLine.substr(l_cmdPos);
 
-	if (l_hasTag)
-	{
-		l_tag = std::string(a_line, static_cast<size_t>(l_afterTag - a_line));
-		l_line = std::string(l_afterTag, a_len - l_tag.size());
-	}
-	else
-	{
-		l_line = std::string(a_line, a_len);
-	}
-
-	std::string::size_type l_targetPos = l_line.find(' ');
-
-	if (l_targetPos == std::string::npos)
-	{
-		return nullptr; // "should never happen"
-	}
-	else
-	{
-		l_targetPos += 1;
-	}
-
-	std::string::size_type l_msgPos = l_line.find(" :", l_targetPos);
-
+	// Parameters may be separated by several spaces.
+	const size_t l_targetPos = l_line.find_first_not_of(' ', l_line.find(' '));
+	const size_t l_targetEnd = l_line.find(' ', l_targetPos);
+	size_t l_msgPos = l_line.find_first_not_of(' ', l_targetEnd);
+	// The C commands name a channel between the nick and the text.
+	if((l_cmd_type == CMD_CPRIVMSG || l_cmd_type == CMD_CNOTICE) && l_msgPos != std::string::npos && l_line[l_msgPos] != ':')
+		l_msgPos = l_line.find_first_not_of(' ', l_line.find(' ', l_msgPos));
 	if(l_msgPos == std::string::npos)
-		return nullptr; // "should never happen"
+		return nullptr; // No text.
 
-	std::string l_target = l_line.substr(l_targetPos, l_msgPos - l_targetPos);
-
-	if (l_cmd_type == CMD_CPRIVMSG || l_cmd_type == CMD_CNOTICE)
-	{
-		l_targetPos = l_target.find(' ');
-
-		if (l_targetPos != std::string::npos)
-		{
-			l_target = l_target.substr(0, l_targetPos);
-		}
-	}
-
-	std::string l_message = l_line.substr(l_msgPos + 2);
+	const std::string l_target = l_line.substr(l_targetPos, l_targetEnd - l_targetPos);
+	// Without a colon the text is one word, and the server ignores or misreads the rest.
+	const bool l_hasColon = l_line[l_msgPos] == ':';
+	const std::string l_head = l_line.substr(0, l_msgPos) + ":";
+	std::string l_message = l_line.substr(l_msgPos + l_hasColon);
 
 	const std::string l_networkName = SocketNetwork(a_socket);
 
@@ -985,6 +966,9 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	if(l_blowKey.empty())
 		return l_keyUnreadable ? SuppressFailedEncryption(l_target, "stored key could not be read") : nullptr;
 
+	if(!l_hasColon && l_message.find(' ') != std::string::npos)
+		return SuppressFailedEncryption(l_target, "text of several words needs a colon in front");
+
 	// put together new message:
 	std::string l_newMsg;
 
@@ -992,11 +976,11 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	const std::string l_plainPrefix = PlainPrefix(*l_ini);
 	if(!l_plainPrefix.empty() && l_message.find(l_plainPrefix) == 0)
 	{
-		l_newMsg = l_tag + l_line.substr(0, l_msgPos + 2) + l_message.substr(l_plainPrefix.size()) + "\n";
+		l_newMsg = l_tag + l_head + l_message.substr(l_plainPrefix.size()) + "\n";
 	}
 	else
 	{
-		const std::string l_before = l_line.substr(0, l_msgPos + 2) + (l_cmd_type == CMD_ACTION ? "\x01""ACTION +OK " : "+OK ");
+		const std::string l_before = l_head + (l_cmd_type == CMD_ACTION ? "\x01""ACTION +OK " : "+OK ");
 		const std::string l_after = l_cmd_type == CMD_ACTION ? "\x01\n" : "\n";
 
 		// The server cuts lines at 512 bytes, which loses the end of a long message. Send it as
