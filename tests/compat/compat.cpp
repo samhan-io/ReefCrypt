@@ -587,6 +587,13 @@ bool SealsNotices()
 	return EngineLine(true, Socket(Network), "NOTICE #aead :probe\r\n").find("+FISH-AEAD1N ") != std::string::npos;
 }
 
+// Whether this fish_10.dll has AEAD topics (1.3). Needs the AEAD key of #aead.
+bool SealsTopics()
+{
+	Returned("FiSH_WriteAeadKey10", std::string(Network) + " #aead " + s_aeadKeys[0]);
+	return EngineLine(true, Socket(Network), "TOPIC #aead :probe\r\n").find("+FISH-AEAD1T ") != std::string::npos;
+}
+
 void GenerateMessages(Writer& a_writer)
 {
 	PrepareMessageIni();
@@ -682,6 +689,22 @@ void GenerateMessages(Writer& a_writer)
 				else if(out.find('\n') == out.size() - 1) // Longer texts are sent as several frames.
 					a_writer.Record({type, id, "#aead", s_aeadKeys[0], Hex(text.bytes), Hex(out), std::to_string(FrameTimestamp(out))});
 			}
+		}
+	}
+
+	// AEAD topics (releases that have them). A topic that does not fit in one line is refused.
+	if(SealsTopics())
+	{
+		for(const auto& text : texts)
+		{
+			if(!text.engine)
+				continue;
+			const std::string out = EngineLine(true, Socket(Network), OutgoingLine("topic", "#aead", text.bytes));
+			const std::string id = "aead/atopic/#aead/" + text.id;
+			if(out.find("+FISH-AEAD1T ") == std::string::npos)
+				a_writer.Self(text.bytes.size() > 200 && out.find(text.bytes) == std::string::npos, id, "no frame produced: " + Printable(out));
+			else
+				a_writer.Record({"atopic", id, "#aead", s_aeadKeys[0], Hex(text.bytes), Hex(out), std::to_string(FrameTimestamp(out))});
 		}
 	}
 
@@ -980,6 +1003,31 @@ void CheckActionOrNotice(Checker& a_checker, const std::vector<std::string>& a_f
 	s_pinnedTime = 0;
 }
 
+// A topic can be read at any time, so this needs no pinned clock: 1.3 shows it with its local date.
+// Older releases leave it as ciphertext.
+void CheckTopic(Checker& a_checker, const std::vector<std::string>& a_fields)
+{
+	const std::string& id = a_fields[1];
+	if(!a_checker.hasAead)
+	{
+		NotApplicable(id, "this fish_10.dll has no AEAD support");
+		return;
+	}
+	SetIni(a_checker.referenceIni);
+	const bool current = SealsTopics();
+	const std::string text = Unhex(a_fields[4]), frame = Unhex(a_fields[5]);
+	const time_t sealed = static_cast<time_t>(std::stoll(a_fields[6]));
+	tm local = {};
+	char date[32] = "";
+	localtime_s(&local, &sealed);
+	strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &local);
+	const std::string payload = frame.substr(frame.find(" :") + 2), head = ":irc.compat.test 332 me #aead :";
+	Expect(id + (current ? " open" : " on a release before 1.3"), EngineLine(false, Socket(Network), head + payload),
+		current ? head + "[AEAD " + date + "] " + text + "\n" : "<unchanged>");
+	if(!current)
+		Expect(id + " as a change on a release before 1.3", EngineLine(false, Socket(Network), ":Peer!user@compat.test " + frame), "<unchanged>");
+}
+
 void CheckAead(Checker& a_checker, const std::vector<std::string>& a_fields, std::map<std::string, std::pair<std::string, long long>>& a_firstFrames)
 {
 	const std::string& id = a_fields[1];
@@ -1118,7 +1166,7 @@ void Check(const std::string& a_fixture)
 		const auto fields = Split(line, '\t');
 		const std::string& type = fields[0];
 		static const std::map<std::string, size_t> arity = {{"format", 2}, {"version", 2}, {"ecb", 5}, {"cbc", 5}, {"line", 8},
-			{"aead", 8}, {"action", 7}, {"anotice", 7}, {"dh", 7}, {"inikey", 5}, {"iniaead", 7}};
+			{"aead", 8}, {"action", 7}, {"anotice", 7}, {"atopic", 7}, {"dh", 7}, {"inikey", 5}, {"iniaead", 7}};
 		const auto expected = arity.find(type);
 		if(expected == arity.end() || fields.size() != expected->second)
 		{
@@ -1141,6 +1189,8 @@ void Check(const std::string& a_fixture)
 			CheckAead(checker, fields, firstFrames);
 		else if(type == "action" || type == "anotice")
 			CheckActionOrNotice(checker, fields);
+		else if(type == "atopic")
+			CheckTopic(checker, fields);
 		else if(type == "dh")
 			CheckDh(fields);
 		else if(!haveIni)
