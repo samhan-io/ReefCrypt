@@ -129,7 +129,7 @@ in plain text.
 | `CPRIVMSG` or other CTCP | Blocked. |
 | Set a `TOPIC` | Dropped, unless the contact also has a legacy key with `encrypt_topic` on. Then it is sent with legacy encryption and a warning says that AEAD does not protect it. |
 | Send a `NOTICE` | Sent according to your NOTICE settings, with a local warning that NOTICE is not AEAD-protected. |
-| Send a message that is too long | Blocked. Nothing is truncated or split. |
+| Send a message that is too long for one IRC line (about 200 characters) | Sent as several AEAD messages, cut at a space when possible. Nothing is lost. A line that would need more than four messages is blocked. |
 | Send with an invalid key, or when the network cannot be matched | Blocked, with a local error. There is no automatic fallback. |
 
 The plaintext prefix (`+p `) does not make a message plain on an AEAD target. Regular

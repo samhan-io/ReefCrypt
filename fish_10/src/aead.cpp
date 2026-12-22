@@ -428,6 +428,51 @@ bool GenerateKeyHex(std::string& hex)
 	return true;
 }
 
+bool SplitPlaintext(std::string_view text, std::size_t maxBytes, std::size_t maxParts, std::vector<std::string_view>& parts)
+{
+	parts.clear();
+	while (!text.empty())
+	{
+		if (maxBytes == 0 || parts.size() == maxParts)
+		{
+			parts.clear();
+			return false;
+		}
+		std::size_t size = text.size();
+		if (size > maxBytes)
+		{
+			const auto allowed = [text](std::size_t cut) {
+				return text[cut] != 0x01 && (static_cast<unsigned char>(text[cut]) & 0xC0) != 0x80;
+			};
+			// Look for a space in the second half only, so that parts stay reasonably full.
+			size = maxBytes;
+			while (size > maxBytes / 2 && !(text[size - 1] == ' ' && allowed(size)))
+				--size;
+			if (size <= maxBytes / 2)
+			{
+				size = maxBytes;
+				// Text in a legacy 8-bit charset can look like endless continuation bytes.
+				while (size > 0 && maxBytes - size < 4 && !allowed(size))
+					--size;
+				if (size == 0 || !allowed(size))
+				{
+					size = maxBytes;
+					while (size > 0 && text[size] == 0x01)
+						--size;
+				}
+				if (size == 0)
+				{
+					parts.clear();
+					return false;
+				}
+			}
+		}
+		parts.push_back(text.substr(0, size));
+		text.remove_prefix(size);
+	}
+	return !parts.empty();
+}
+
 bool Seal(const Key& key, std::string_view plaintext, std::string& frame)
 {
 	if (!ValidPlaintext(plaintext))

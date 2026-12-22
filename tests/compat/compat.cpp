@@ -859,6 +859,48 @@ void OpenFrame(const std::string& a_what, const std::string& a_network, const st
 	s_pinnedTime = 0;
 }
 
+// A long message is recorded as several lines. The server relays each one on its own, so open
+// them one by one: every part must be authenticated, and together they must give the whole text.
+void OpenParts(const std::string& a_what, const std::string& a_network, const std::string& a_kind, const std::string& a_target,
+	const std::vector<std::string>& a_frameLines, const std::string& a_text, long long a_sealed, std::string* ar_incoming)
+{
+	if(std::llabs(static_cast<long long>(time(nullptr)) - a_sealed) > 300)
+	{
+		if(!s_clockPinnable)
+		{
+			Result(false, a_what, "frame is too old to check and the clock of this fish_10.dll cannot be pinned");
+			return;
+		}
+		s_pinnedTime = a_sealed;
+	}
+	std::string text;
+	bool opened = true;
+	for(const auto& line : a_frameLines)
+	{
+		const std::string placeholder = "<part>";
+		const auto incoming = IncomingLines(a_kind, a_target, Payload(line), std::string(AeadMark) + placeholder);
+		const std::string got = EngineLine(false, Socket(a_network), incoming[0].first);
+		const size_t before = incoming[0].second.find(placeholder);
+		const std::string head = incoming[0].second.substr(0, before);
+		const std::string tail = incoming[0].second.substr(before + placeholder.size());
+		if(got.size() <= head.size() + tail.size() || got.compare(0, head.size(), head) != 0
+			|| got.compare(got.size() - tail.size(), tail.size(), tail) != 0)
+		{
+			opened = false;
+			text = got;
+			break;
+		}
+		text += got.substr(head.size(), got.size() - head.size() - tail.size());
+		if(ar_incoming->empty())
+			*ar_incoming = incoming[0].first;
+	}
+	s_pinnedTime = 0;
+	if(opened)
+		Expect(a_what, text, a_text);
+	else
+		Result(false, a_what, "a part was not authenticated: " + Printable(text));
+}
+
 void CheckAead(Checker& a_checker, const std::vector<std::string>& a_fields, std::map<std::string, std::pair<std::string, long long>>& a_firstFrames)
 {
 	const std::string& id = a_fields[1];
@@ -873,7 +915,18 @@ void CheckAead(Checker& a_checker, const std::vector<std::string>& a_fields, std
 	SetIni(a_checker.referenceIni);
 	Returned("FiSH_WriteAeadKey10", std::string(Network) + " " + target + " " + a_fields[4]);
 	std::string incoming;
-	OpenFrame(id + " open", Network, kind, target, Unhex(a_fields[6]), Unhex(a_fields[5]), sealed, &incoming);
+	const std::string recorded = Unhex(a_fields[6]);
+	std::vector<std::string> lines;
+	for(size_t start = 0, end; start < recorded.size(); start = end)
+	{
+		end = recorded.find('\n', start);
+		end = end == std::string::npos ? recorded.size() : end + 1;
+		lines.push_back(recorded.substr(start, end - start));
+	}
+	if(lines.size() > 1)
+		OpenParts(id + " open", Network, kind, target, lines, Unhex(a_fields[5]), sealed, &incoming);
+	else
+		OpenFrame(id + " open", Network, kind, target, recorded, Unhex(a_fields[5]), sealed, &incoming);
 	// A replayed frame must never be shown as authenticated.
 	auto first = a_firstFrames.find(target);
 	if(first == a_firstFrames.end())

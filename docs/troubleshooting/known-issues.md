@@ -35,7 +35,8 @@ is not sent at all. See [Common problems](common-problems.md).
 From the project README ("The future"):
 
 - Clean up, fix and improve the `.mrc` file.
-- Avoid sending truncated messages by splitting long messages into several lines automatically
+- Avoid sending truncated Blowfish messages by splitting long messages into several lines
+  automatically, as AEAD does
   (with an option to turn it off).
 - Support Mircryption's `DH1080_INIT_cbc` and `DH1080_FINISH_cbc` methods.
 - A DH1080 specification document.

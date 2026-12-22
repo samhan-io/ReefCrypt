@@ -136,3 +136,4 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S14 | A tampered REVEAL installs nothing. |
 | S15 | Crossing starts give one shared key. A nick change cancels a running exchange. |
 | S16 | With a `-PeerBuild` before 1.2: the old client ignores the exchange, and DH1080 still works. |
+| S17 | Long AEAD messages arrive complete, in order, in several messages, also when mIRC cuts the line itself. |

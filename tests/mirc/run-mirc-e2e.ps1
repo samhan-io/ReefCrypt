@@ -746,6 +746,37 @@ try {
         $m = New-Marker 'oldalice'; [void](Send-Expect 'query alice -> old client' $A "/msg $($B.Nick) hello $m" $B "TEXT Alice query .*$m")
         $m = New-Marker 'oldbob'; [void](Send-Expect 'query old client -> alice' $B "/msg Alice hello $m" $A "TEXT $($B.Nick) query .*$m")
     }
+
+    # ---- 17
+    Scenario 'S17 long AEAD messages' {
+        if (-not $aeadBoth) { Report SKIP 'a build lacks AEAD'; return }
+        if (-not (Test-Export $Build 'message is too long, nothing was sent.')) { Report SKIP 'alice build does not split long messages'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        $key = Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_GenAeadKey10,' + "$Net $($B.Nick)" + ')') -Eval
+        if ((Invoke-Mc $B ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net Alice $key" + ')') -Eval) -ne 'ok') { Report FAIL 'could not provision the AEAD query key'; return }
+        # 125 words cover both limits: the AEAD line budget (about 220 bytes) and mIRC's own cut (about 380).
+        foreach ($words in 45, 70, 90, 125) {
+            $m = New-Marker 'long'; $e = New-Marker 'end'
+            $text = "$m $((1..$words | ForEach-Object { 'w{0:D3}' -f $_ }) -join ' ') $e"
+            $from = @(Get-Events $B).Count; $w0 = @(Get-WireOut).Count
+            [void](Invoke-Mc $A "/msg $($B.Nick) $text")
+            [void](Wait-Event $B $from "TEXT Alice query .*$e")
+            $got = @(Get-Events $B | Select-Object -Skip $from | Where-Object { $_ -match ' TEXT Alice query ' })
+            $joined = (($got | ForEach-Object { $_ -replace '^\S+ TEXT Alice query \[AEAD\] ', '' }) -join '') -replace ' ', ''
+            $lines = @(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' })
+            # The logged line has "HH:mm:ss >> Alice: " in front; a relay adds up to 128 bytes.
+            $tooLong = @($lines | Where-Object { ($_ -replace '^\S+ >> \S+: ', '').Length + 2 + 128 -gt 512 })
+            if ($joined -eq ($text -replace ' ', '') -and $got.Count -ge 2 -and -not $tooLong) { Report PASS "$($text.Length) characters arrive complete and in order, in $($got.Count) messages" }
+            else { Report FAIL "$($text.Length) characters: $($got.Count) messages, $($tooLong.Count) lines too long, received '$joined'" }
+        }
+        $e = New-Marker 'euro'; $from = @(Get-Events $B).Count
+        [void](Invoke-Mc $A ('//msg ' + $B.Nick + ' $str($chr(8364),100) ' + $e))
+        [void](Wait-Event $B $from "TEXT Alice query .*$e")
+        $euro = [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes([string][char]0x20AC))
+        $got = (Get-Events $B | Select-Object -Skip $from) -join ''
+        $n = [regex]::Matches($got, [regex]::Escape($euro)).Count
+        if ($n -eq 100) { Report PASS 'no UTF-8 character is cut' } else { Report FAIL "$n of 100 euro signs arrived" }
+    }
     $script:Sc = 'summary'
     $failed = $false
 }

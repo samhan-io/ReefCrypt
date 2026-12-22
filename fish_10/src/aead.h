@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace fish_aead
 {
@@ -25,6 +26,17 @@ bool ParseKey(std::string_view hex, Key& key);
 // Generate a new random conversation key as 64 lowercase hexadecimal characters.
 bool GenerateKeyHex(std::string& hex);
 bool Seal(const Key& key, std::string_view plaintext, std::string& frame);
+
+// Longest plaintext whose complete frame fits in frameLength bytes. Zero when none fits.
+constexpr std::size_t PlaintextCapacity(std::size_t frameLength)
+{
+	const std::size_t bytes = frameLength > Marker.size() ? (frameLength - Marker.size()) * 3 / 4 : 0;
+	return bytes > 46 ? bytes - 46 : 0;
+}
+// Split text into consecutive parts of at most maxBytes that join back to exactly text.
+// Prefers to cut after a space. Never cuts inside a UTF-8 character or before a CTCP delimiter.
+// Fails, with parts empty, when more than maxParts would be needed or no allowed cut exists.
+bool SplitPlaintext(std::string_view text, std::size_t maxBytes, std::size_t maxParts, std::vector<std::string_view>& parts);
 
 // Open authenticates the entire frame, rejects frames outside the freshness window,
 // and rejects replays of fresh frames for this process lifetime.
