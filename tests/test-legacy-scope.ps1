@@ -7,7 +7,7 @@ $temp = New-Item -ItemType Directory -Path (Join-Path ([IO.Path]::GetTempPath())
 Push-Location $temp.FullName
 try {
     & cl.exe /nologo /EHsc /std:c++20 /DUNICODE /D_UNICODE "/I$repo\src" "/I$repo\include" "/I$repo\fish_10\src" `
-        "$PSScriptRoot\legacy-scope-test.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\util.cpp" `
+        "$PSScriptRoot\legacy-scope-test.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\blowini_master.cpp" "$repo\fish_10\src\master.cpp" "$repo\fish_10\src\util.cpp" `
         "$repo\fish_10\src\blowfish.cpp" /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib
     if ($LASTEXITCODE) { throw 'The legacy key scope test did not compile.' }
     Copy-Item -LiteralPath "$repo\lib\libcrypto-3.dll" -Destination $temp.FullName

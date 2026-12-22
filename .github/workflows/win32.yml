@@ -69,6 +69,10 @@ jobs:
         shell: pwsh
         run: ./tests/test-aead-keyx.ps1
 
+      - name: Test the master password
+        shell: pwsh
+        run: ./tests/test-master.ps1
+
       - name: Check the OpenSSL functions that the DLLs import
         shell: pwsh
         run: ./tests/test-imports.ps1

@@ -20,7 +20,7 @@ Push-Location $temp.FullName
 try {
     & cl.exe /nologo /EHsc /std:c++20 /DUNICODE /D_UNICODE /Fe:key-list-test.exe `
         "/I$repo\src" "/I$repo\include" "/I$repo\fish_10\src" `
-        "$PSScriptRoot\key-list-test.cpp" "$repo\fish_10\src\aead_keyx.cpp" "$repo\fish_10\src\blowini.cpp" `
+        "$PSScriptRoot\key-list-test.cpp" "$repo\fish_10\src\aead_keyx.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\blowini_master.cpp" "$repo\fish_10\src\master.cpp" `
         "$repo\fish_10\src\util.cpp" "$repo\fish_10\src\blowfish.cpp" /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib
     if ($LASTEXITCODE) { throw 'The key list test did not compile.' }
     Copy-Item -LiteralPath "$repo\lib\libcrypto-3.dll" -Destination $temp.FullName
