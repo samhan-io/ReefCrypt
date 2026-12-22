@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ReefCrypt: encryption for mIRC</title>
+<meta name="description" content="ReefCrypt encrypts private chats and channels in mIRC. It works with FiSH and Mircryption, and adds authenticated messages with ChaCha20-Poly1305.">
+<meta property="og:title" content="ReefCrypt: encryption for mIRC">
+<meta property="og:description" content="Encrypted private chats and channels in mIRC, compatible with FiSH and Mircryption.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://samhan-io.github.io/ReefCrypt/">
+<meta name="theme-color" content="#06181c">
+<link rel="canonical" href="https://samhan-io.github.io/ReefCrypt/">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap bar">
+    <a class="brand" href="./"><img src="favicon.svg" alt="" width="32" height="32">ReefCrypt</a>
+    <button class="menu" id="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+    <nav id="nav" aria-label="Main">
+      <a href="#how">How it works</a>
+      <a href="#features">Features</a>
+      <a href="#start">Quick start</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="manual/">Documentation</a>
+      <a href="https://github.com/samhan-io/ReefCrypt">GitHub</a>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+<div class="wrap hero">
+  <div>
+    <h1>Encrypted chat for mIRC</h1>
+    <p class="lead">ReefCrypt encrypts your private chats and channels before they leave mIRC. It talks to the FiSH clients your friends already use, and adds messages that nobody can change or replay unnoticed.</p>
+    <p class="actions">
+      <a class="btn main" href="https://github.com/samhan-io/ReefCrypt/releases/latest">Download for Windows</a>
+      <a class="btn" href="manual/">Read the manual</a>
+    </p>
+    <p class="facts">Free. Needs mIRC 7.73 or later. Based on FiSH 10 by flakes.</p>
+  </div>
+
+  <div class="demo" id="demo">
+    <div class="tabs" role="tablist" aria-label="Encryption mode">
+      <button type="button" role="tab" id="t-aead" aria-controls="demo-body" aria-selected="true" data-mode="aead">AEAD</button>
+      <button type="button" role="tab" id="t-cbc" aria-controls="demo-body" aria-selected="false" tabindex="-1" data-mode="cbc">CBC</button>
+      <button type="button" role="tab" id="t-ecb" aria-controls="demo-body" aria-selected="false" tabindex="-1" data-mode="ecb">ECB</button>
+    </div>
+    <div id="demo-body" role="tabpanel" aria-labelledby="t-aead">
+      <h2>What you read in #reef</h2>
+      <pre id="clear"><b>&lt;alice&gt;</b> <i>[AEAD]</i> see you at nine
+<b>&lt;bob&gt;</b> <i>[AEAD]</i> see you at nine
+<b>&lt;alice&gt;</b> <i>[AEAD]</i> bring the maps</pre>
+      <h2>What the IRC server sees</h2>
+      <pre id="wire"><b>&lt;alice&gt;</b> +FISH-AEAD1 dWYhUNDOBtCNu3Xlu9nzBwAAayqrJQAAAAAAAAAAOp0jsSnOmju9WHJAw9-F41CheAlt6CtrQPvwQUyQIg
+<b>&lt;bob&gt;</b> +FISH-AEAD1 ADKjISgzqP3pd5UGZ0UlBwAAayqrKQAAAAAAAAAA6xJkSO9eE_lVFbIqndWkojnMMUA_O_ew1dR0ME4A_A
+<b>&lt;alice&gt;</b> +FISH-AEAD1 dWYhUNDOBtCNu3Xlu9nzBwAAayqrLgAAAAAAAAABAIm97BcNNbqqFwTjf4qVaX52nx4a9AUByrvRvY9i</pre>
+      <p id="note">Changed, replayed or forged messages are not accepted. The [AEAD] mark shows that a message passed the check.</p>
+    </div>
+  </div>
+</div>
+
+<div class="strip">
+  <dl class="wrap">
+    <div><dt>3 formats</dt><dd>AEAD, CBC and ECB side by side</dd></div>
+    <div><dt>Per network</dt><dd>A different key for the same channel name on each network</dd></div>
+    <div><dt>12 digits</dt><dd>One code to compare after an AEAD key exchange</dd></div>
+    <div><dt>In memory</dt><dd>Your mirc.exe file is never modified</dd></div>
+  </dl>
+</div>
+
+<section id="how" class="wrap">
+  <h2>You type as usual. ReefCrypt does the rest.</h2>
+  <p class="sub">It sits between mIRC and the network, so there is no extra window and no command to type for each message.</p>
+  <ol class="steps">
+    <li><h3>Share a key</h3><p>In a private chat, one command makes both sides agree on a key. In a channel, everyone enters the same key once.</p></li>
+    <li><h3>Send a message</h3><p>ReefCrypt looks up the key for that nick or channel and encrypts the line just before it leaves your computer.</p></li>
+    <li><h3>Read the reply</h3><p>Incoming messages are decrypted before mIRC shows them. Without the key, people see only scrambled text.</p></li>
+  </ol>
+  <p class="aside"><strong>If something is wrong, nothing is sent.</strong> When a stored key cannot be read, ReefCrypt blocks the line and tells you. It does not fall back to plain text.</p>
+</section>
+
+<section id="features" class="wrap">
+  <h2>Works with old clients, protects better with new ones</h2>
+  <p class="sub">Your existing <code>blow.ini</code>, keys and commands from FiSH 10 keep working.</p>
+  <div class="cards">
+    <article class="wide"><h3>Authenticated messages</h3><p>The AEAD format uses ChaCha20-Poly1305. A message that was altered, replayed or made with another key is marked or dropped, never shown as genuine. The format is public and documented.</p><p><a href="manual/fish-aead-v1/">Read the AEAD specification</a></p></article>
+    <article><h3>Key exchange with a check</h3><p>Two ReefCrypt users get a private AEAD key with one command, then compare a 12-digit code by voice to rule out an eavesdropper.</p></article>
+    <article><h3>FiSH and Mircryption</h3><p>ECB, CBC and the DH1080 key exchange work with other FiSH clients, blowcrypt and Mircryption.</p></article>
+    <article><h3>Channel topics</h3><p>Topics can be encrypted with ECB or CBC, one channel at a time.</p></article>
+    <article><h3>Everything in the menu</h3><p>Keys, key exchange, preferences and diagnostics are a right-click away in mIRC.</p></article>
+    <article class="wide"><h3>Tested against its own past</h3><p>Automated tests check that each build still reads messages and key files from every earlier ReefCrypt release. Two real mIRC clients also talk to each other in a separate test.</p><p><a href="manual/development/tests/">See how it is tested</a></p></article>
+  </div>
+</section>
+
+<section id="start" class="wrap split">
+  <div>
+    <h2>From download to first encrypted chat</h2>
+    <p class="sub">The installer copies the files next to mIRC and keeps your current <code>blow.ini</code>.</p>
+    <dl class="needs">
+      <div><dt>Windows</dt><dd>Windows 7 SP1 or later</dd></div>
+      <div><dt>mIRC</dt><dd>Version 7.73 or later, started at least once</dd></div>
+      <div><dt>OpenSSL</dt><dd>Included in the download</dd></div>
+    </dl>
+    <p><a href="manual/getting-started/first-conversation/">Follow the full walkthrough</a></p>
+  </div>
+  <div class="code" id="code">
+    <div class="tabs" role="tablist" aria-label="Quick start">
+      <button type="button" role="tab" id="q1" aria-controls="p1" aria-selected="true">Install</button>
+      <button type="button" role="tab" id="q2" aria-controls="p2" aria-selected="false" tabindex="-1">Private chat</button>
+      <button type="button" role="tab" id="q3" aria-controls="p3" aria-selected="false" tabindex="-1">Channel</button>
+    </div>
+    <div role="tabpanel" id="p1" aria-labelledby="q1">
+      <ol>
+        <li>Download <code>ReefCrypt-setup</code> from the <a href="https://github.com/samhan-io/ReefCrypt/releases/latest">latest release</a>.</li>
+        <li>Close mIRC, run the installer and pick your mIRC folder.</li>
+        <li>Start mIRC, connect, and type:</li>
+      </ol>
+      <pre data-copy>/fishdebug</pre>
+      <p>Look for <code>Startup initialized yes</code> in the status window. The files are not signed, so Windows may show a warning. You can <a href="manual/getting-started/upgrading/#verify-your-download">verify the download</a>.</p>
+    </div>
+    <div role="tabpanel" id="p2" aria-labelledby="q2">
+      <p>Your friend uses ReefCrypt 1.2 or later:</p>
+      <pre data-copy>/FiSH.aeadkeyx nick</pre>
+      <p>Compare the 12 digits by voice. If they match:</p>
+      <pre data-copy>/FiSH.aeadverify nick confirm</pre>
+      <p>Your friend uses another FiSH client:</p>
+      <pre data-copy>/keyx nick</pre>
+    </div>
+    <div role="tabpanel" id="p3" aria-labelledby="q3">
+      <p>One person creates the key. It is shown once, so copy it:</p>
+      <pre data-copy>/FiSH.genaeadkey #channel</pre>
+      <p>Pass it on somewhere safer than IRC. Everyone else types this and pastes the key:</p>
+      <pre data-copy>/FiSH.setaeadkey #channel</pre>
+      <p>If some people use older clients, share a CBC key instead:</p>
+      <pre data-copy>/FiSH.setkey #channel cbc:a-long-random-secret</pre>
+    </div>
+  </div>
+</section>
+
+<section class="wrap limits" id="limits">
+  <h2>What it does not do</h2>
+  <div>
+    <p>ReefCrypt keeps casual snoopers out. It does not make you anonymous, and it is not a tool to trust with your life.</p>
+    <ul>
+      <li>The server still sees who talks to whom, where and when.</li>
+      <li>Someone who gets a key can read the older messages made with it.</li>
+      <li>In a channel, everyone with the key can write under any nick.</li>
+      <li>ECB and CBC do not detect changed or replayed messages.</li>
+    </ul>
+    <p><a href="manual/security/model/">Read the security model</a></p>
+  </div>
+</section>
+
+<section id="roadmap" class="wrap">
+  <h2>Roadmap</h2>
+  <p class="sub">Plans can change. An item waits for a later version if it is not ready or not safe.</p>
+  <ol class="road">
+    <li class="done"><h3>1.2</h3><p class="when">Available</p><ul><li>AEAD key exchange with a verification code</li><li>Long AEAD messages are split, not cut off</li></ul></li>
+    <li class="now"><h3>1.3</h3><p class="when">In development</p><ul><li>AEAD for <code>/me</code>, notices and topics</li><li>Key exchange that resists quantum computers</li><li>Channel key sharing in private chat</li><li>Optional master password</li></ul></li>
+    <li><h3>1.4</h3><p class="when">Planned</p><ul><li>A script for WeeChat or HexChat</li><li>Tests with random network data</li></ul></li>
+  </ol>
+  <p><a href="manual/development/roadmap/">See the full roadmap</a></p>
+</section>
+
+<section id="community" class="wrap">
+  <h2>Questions, bugs, ideas</h2>
+  <ul class="links">
+    <li><strong>#reefcrypt on EFnet</strong><span>The official channel for help and release news</span></li>
+    <li><a href="https://github.com/samhan-io/ReefCrypt/issues">Report a bug</a><span>Or suggest a feature</span></li>
+    <li><a href="https://github.com/samhan-io/ReefCrypt/releases">All releases</a><span>Downloads, checksums and release notes</span></li>
+    <li><a href="manual/security/reporting/">Report a vulnerability</a><span>In private, through GitHub</span></li>
+  </ul>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>ReefCrypt is based on <a href="https://github.com/flakes/mirc_fish_10">FiSH 10</a> by flakes. <a href="manual/community/credits/">Credits</a></p>
+    <p>This site is not affiliated with mIRC.</p>
+  </div>
+</footer>
+<script src="site.js"></script>
+</body>
+</html>

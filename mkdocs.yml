@@ -1,5 +1,5 @@
 site_name: ReefCrypt Manual
-site_url: https://samhan-io.github.io/ReefCrypt/
+site_url: https://samhan-io.github.io/ReefCrypt/manual/
 site_description: User manual for ReefCrypt, a Blowfish and AEAD encryption plug-in for mIRC.
 repo_url: https://github.com/samhan-io/ReefCrypt
 repo_name: samhan-io/ReefCrypt
@@ -9,6 +9,9 @@ copyright: ReefCrypt, based on FiSH 10 by flakes
 
 theme:
   name: material
+  logo: assets/logo.svg
+  favicon: assets/logo.svg
+  font: false
   palette:
     - media: "(prefers-color-scheme)"
       toggle:
@@ -16,15 +19,15 @@ theme:
         name: Switch to light mode
     - media: "(prefers-color-scheme: light)"
       scheme: default
-      primary: teal
-      accent: teal
+      primary: custom
+      accent: custom
       toggle:
         icon: material/brightness-7
         name: Switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
-      primary: teal
-      accent: teal
+      primary: custom
+      accent: custom
       toggle:
         icon: material/brightness-4
         name: Switch to system preference
@@ -40,6 +43,12 @@ theme:
     - content.code.copy
     - content.action.edit
     - toc.follow
+
+extra:
+  homepage: https://samhan-io.github.io/ReefCrypt/
+
+extra_css:
+  - stylesheets/extra.css
 
 markdown_extensions:
   - admonition
