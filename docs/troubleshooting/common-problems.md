@@ -50,7 +50,9 @@ first 56 bytes. See [Keys and modes](../usage/keys-and-modes.md).
 
 You have an AEAD key for that conversation, and the message was plain text, legacy ciphertext
 or an AEAD frame that failed a check. See [AEAD channels and queries](../usage/aead.md).
-Check that everyone has the same key and that clocks are within about 10 minutes.
+Check that everyone has the same key and that clocks are within about 10 minutes. For messages
+played back by a bouncer, see
+[Old messages from a bouncer](../usage/aead.md#old-messages-from-a-bouncer).
 
 ## Error like "patching ... failed"
 

@@ -1,15 +1,15 @@
 # FiSH AEAD v1
 
-This specification defines an opt-in ChaCha20-Poly1305 format for IRC messages, actions (`/me`) and notices in private conversations and `#` or `&` channels. It requires FiSH to be loaded and intercepting a native IRC TCP or TLS connection. It builds on the ECB/CBC compatibility work in [PR #83](https://github.com/flakes/mirc_fish_10/pull/83). This repository contains the implementation in `fish_10/src/aead.cpp` and its tests in `tests/`.
+This specification defines an opt-in ChaCha20-Poly1305 format for IRC messages, actions (`/me`) and notices in private conversations and `#` or `&` channels, and for channel topics. It requires FiSH to be loaded and intercepting a native IRC TCP or TLS connection. It builds on the ECB/CBC compatibility work in [PR #83](https://github.com/flakes/mirc_fish_10/pull/83). This repository contains the implementation in `fish_10/src/aead.cpp` and its tests in `tests/`.
 
 ## Configuration and compatibility
 
 - Keep existing ECB/CBC settings, wire formats, and defaults. A nonempty `aead_key` in the explicit network/contact section of `blow.ini` selects AEAD for that conversation. It is exactly 64 hexadecimal characters encoding an independently generated 32-byte random key. An all-zero key is rejected. `/FiSH.genaeadkey <target>` generates a key with the OpenSSL CSPRNG, stores it for the target on the current network, and displays it once locally for distribution. Use the same key across participants in one conversation and a different key for every other conversation. Provision it over a separate authenticated channel and rotate it when membership or trust changes.
 - Targets containing a square bracket or tilde use a separate INI section whose target is hex-encoded. Reprovision these targets with the AEAD key command after upgrading from the initial v1 implementation. Old entries containing a tilde may represent multiple targets and block sending until a new exact key is configured. Remove the old ambiguous entry manually only after reviewing every affected target.
 - AEAD keys are direct and network-scoped. Legacy aliases and DH1080 do not import or derive them. The mIRC script's NickTracker copies a contact's AEAD key to the contact's new nickname unless that nickname already has one. Removing the AEAD key restores the conversation's configured legacy behavior. FiSH stores new AEAD keys as `+OK ` followed by the key wrapped with the blow.ini key, like legacy keys, and still reads raw 64-character hexadecimal entries. With the built-in blow.ini key this is obfuscation only. Protect the INI and backups as they contain the AEAD key in recoverable form.
-- For configured targets, regular outgoing `PRIVMSG` uses AEAD, including text beginning with the legacy plaintext prefix. Invalid keys, unavailable crypto, disabled outgoing encryption, a missing or mismatched network identity or target spelling for a known AEAD target, and failures to format or encrypt block the send and report a local error. There is no automatic fallback. CTCP requests other than `ACTION`, and `CPRIVMSG`, to these targets are blocked. [Actions](#actions) are always sealed, and [notices](#notices) are sealed by default. ReefCrypt before 1.3 refuses actions and sends notices with their legacy settings. `TOPIC` retains its existing settings and is not AEAD-protected.
+- For configured targets, regular outgoing `PRIVMSG` uses AEAD, including text beginning with the legacy plaintext prefix. Invalid keys, unavailable crypto, disabled outgoing encryption, a missing or mismatched network identity or target spelling for a known AEAD target, and failures to format or encrypt block the send and report a local error. There is no automatic fallback. CTCP requests other than `ACTION`, and `CPRIVMSG`, to these targets are blocked. [Actions](#actions) are always sealed, and [notices](#notices) are sealed by default. ReefCrypt before 1.3 refuses actions and sends notices with their legacy settings. A new `TOPIC` is sealed or refused, see [Topics](#topics). Unless a legacy key encrypts it, ReefCrypt 1.1.2 to 1.2 refuses it, and 1.1.0 and 1.1.1 send it in plaintext.
 - FiSH uses the mIRC-compatible normalized `NETWORK` value for lookup. A known AEAD target without a resolvable key on the current network is blocked even when its spelling matches another configured network or is an IRC case-equivalent. This prevents a server from using a changed `NETWORK` token to make a configured target leak plaintext. Use a distinct target or remove the AEAD configuration explicitly when intentionally sending in legacy mode to an identically named target elsewhere.
-- A v1 receiver only opens v1 ciphertext in an AEAD-configured conversation. Unsupported versions, malformed frames, failed authentication, and replays remain opaque. ECB/CBC ciphertext for a regular `PRIVMSG` in an AEAD conversation remains opaque. FiSH prefixes every authenticated and decrypted line with a configurable mark (`aead_mark`, default `[AEAD]`) followed by a space. The mark cannot be disabled. In a conversation whose AEAD key resolves on the current network, every other incoming `PRIVMSG` or action, whether ordinary plaintext, legacy ciphertext, or a rejected frame, is prefixed with `aead_unauthenticated_mark` (default `[UNAUTHENTICATED]`), or dropped when `aead_drop_plaintext` is set. Every other incoming `NOTICE` gets the same mark, apart from the exceptions listed under [Notices](#notices), and is never dropped. This includes lines with extra spaces, a missing colon, or a sender without `user@host`, which IRC clients also display. Other CTCP requests and `TOPIC` are not marked. Such text carries no authentication. A valid tag proves possession of the shared conversation key. Each holder can create a message attributed by IRC to any nickname, so AEAD establishes no individual identity.
+- A v1 receiver only opens v1 ciphertext in an AEAD-configured conversation. Unsupported versions, malformed frames, failed authentication, and replays remain opaque. ECB/CBC ciphertext for a regular `PRIVMSG` in an AEAD conversation remains opaque. FiSH prefixes every authenticated and decrypted line with a configurable mark (`aead_mark`, default `[AEAD]`) followed by a space. The mark cannot be disabled. In a conversation whose AEAD key resolves on the current network, every other incoming `PRIVMSG` or action, whether ordinary plaintext, legacy ciphertext, or a rejected frame, is prefixed with `aead_unauthenticated_mark` (default `[UNAUTHENTICATED]`), or dropped when `aead_drop_plaintext` is set. Every other incoming `NOTICE` gets the same mark, apart from the exceptions listed under [Notices](#notices), and is never dropped. The same holds for a [topic](#topics). This includes lines with extra spaces, a missing colon, or a sender without `user@host`, which IRC clients also display. Other CTCP requests are not marked. Such text carries no authentication. A valid tag proves possession of the shared conversation key. Each holder can create a message attributed by IRC to any nickname, so AEAD establishes no individual identity.
 
 ## Wire encoding and cryptography
 
@@ -67,6 +67,40 @@ On receipt, a notice in an AEAD conversation that is not an authenticated frame 
 
 ReefCrypt 1.1 and 1.2 show `+FISH-AEAD1N ...` as ciphertext. The sender is told so the first time for each contact and connection.
 
+## Topics
+
+A topic is read by people who join days later, so it has no freshness window, and it needs no session or counter:
+
+```text
+"+FISH-AEAD1T " || base64url(topic_header || ciphertext || tag)
+topic_header = salt || timestamp   (22 bytes)
+salt         = 16 random bytes, new for every topic
+timestamp    = 6 bytes, as in the header of a message
+```
+
+- Traffic key: HKDF-SHA-256 as for messages, with the salt of the topic and info equal to `"FiSH-AEAD1 topic"`. Nonce: 12 zero bytes, because each traffic key seals one topic. AAD: `"+FISH-AEAD1T "` followed by the raw 22-byte header.
+- Plaintext: as for messages, and it must not contain 0x01.
+- A sender without a representable clock or a working CSPRNG does not seal. Two topics under one key share a salt with a probability of at most `q(q-1)/2^129` for `q` topics.
+
+**Setting.** A topic is never split. Its frame must fit in the `TOPICLEN` that the server announced, if any, and in the 512-byte line with the 128-byte reserve. For a frame of `n` bytes, the text has at most `floor((n - 13) * 3 / 4) - 38` bytes. A longer topic is refused with a local error. If the channel also has a legacy key and `encrypt_topic` is 1, the topic is encrypted with the legacy key, with a local warning. A topic that the legacy settings would send in plaintext, for example because of the plaintext prefix, is sealed instead. `TOPIC` without text (asking) and with an empty text (clearing) passes unchanged. `SATOPIC`, a list of channels and text of several words without a colon are refused.
+
+People edit the topic that they see, so the sender removes one leading mark with exactly the format below, or one leading `aead_unauthenticated_mark`, and refuses a topic that has nothing after it.
+
+**Reading.** A receiver opens a frame in `TOPIC` and in the numeric 332, only if it is the whole text, and only as a topic. The sender's own topic comes back from the server and opens too. In 322 (`/list`) it stays ciphertext: a channel list is not a conversation, and a mark there could not be trusted. An opened topic always shows its authenticated date in local time, inside the final `]` of `aead_mark` or after a mark without one:
+
+| Situation | Shown as |
+| --- | --- |
+| Opens | `[AEAD 2026-12-22 14:03] text` |
+| Older than the newest topic already opened under this key in this process, or a live `TOPIC` more than 600 seconds old | `[AEAD OLD TOPIC 2026-12-01 09:12] text` |
+| More than 600 seconds in the future. It does not count as the newest topic. | `[AEAD WRONG DATE 2027-03-04 05:06] text` |
+| Anything else in a channel with an AEAD key on this network | `[UNAUTHENTICATED] text`. Legacy ciphertext is first decrypted as usual. |
+
+A date that the system cannot represent is shown as `0000-00-00 00:00`. Clients display a topic line with extra spaces, a missing colon or source, and a numeric such as `0332`, so a receiver has to recognize these too.
+
+**What this does not protect.** The server, or anybody who may set the topic, can put back any topic that was ever set under the current key. They can claim that somebody else set it, hide the current topic, or clear it. The frame does not name the channel, so a topic also opens in another channel with the same key. Only the date shows that a topic is old. The `OLD TOPIC` mark needs a newer topic that this process has already seen, so after a restart only the date remains. A new conversation key makes all old topics unreadable.
+
+ReefCrypt 1.1 and 1.2 show `+FISH-AEAD1T ...` as the topic.
+
 ## Session and replay rules
 
 Sending state is kept separately for each conversation key. The first message a process sends under a conversation key creates a new 128-bit CSPRNG session ID for that key, with a counter starting at zero. Different conversations and networks therefore never share a session ID, so the session ID does not link a user across conversations. The timestamp is the sender's clock when the counter is reserved. A sender without a representable clock (before 1970 or at or beyond 2^48 seconds) does not seal. Allocation is serialized and values are consumed before sealing, even if the send later fails. Reconnects in a running process retain the session and counter. A restart creates new state. At exhaustion, sending under that key stops until fresh process state is created. RNG failures block encryption. Cloning or restoring an already running process can duplicate its live state. Rotate the conversation key before using a restored live snapshot.
@@ -77,7 +111,20 @@ A receiver rejects any frame whose session ID equals one of its own sending sess
 
 After authentication, the receiver tracks each session under a conversation key in a 64-counter sliding window. It accepts unseen counters within the window and rejects duplicates and older counters. Replay state is kept separately for each conversation key, with at most 256 sessions per key. At capacity, a new session evicts the least recently used session of the same key instead of being refused, so one conversation cannot exhaust the replay state of another, and a participant cannot block new senders. A session whose newest accepted timestamp has left the freshness window is forgotten, because all of its frames are then stale. The receiver remembers the newest timestamp of every session it evicted for a key, and rejects a frame from a session it does not track unless its timestamp is strictly newer. Frames of an evicted session therefore cannot be accepted again. While a key is at capacity, a new session whose first frame is not newer than the evicted sessions is rejected; this only happens after a holder of the key has created hundreds of fresh sessions. Unauthenticated packets do not allocate or advance replay state. Receiver replay state is in memory and resets on process restart.
 
-A receiver rejects any frame whose timestamp differs from its own clock by more than 600 seconds in either direction. It checks this before decryption and again relies on the tag for the timestamp's authenticity. Frames recorded in an earlier session become unacceptable once they leave this window, so a restarted receiver can be made to accept a replay only of frames sealed within the last 10 minutes. Participants need clocks within about 10 minutes of each other, minus IRC delivery delay. A sender or receiver whose clock is off by more than that has its messages rejected as stale, which fails closed. Bouncer playback of older messages also stays opaque. Keep system time synchronized, for example with Windows Time.
+A receiver rejects any frame whose timestamp differs from its own clock by more than 600 seconds in either direction. It checks this before decryption and again relies on the tag for the timestamp's authenticity. Frames recorded in an earlier session become unacceptable once they leave this window, so a restarted receiver can be made to accept a replay only of frames sealed within the last 10 minutes. Participants need clocks within about 10 minutes of each other, minus IRC delivery delay. A sender or receiver whose clock is off by more than that has its messages rejected as stale, which fails closed. Bouncer playback of older messages also stays opaque, unless [`aead_show_old`](#old-messages) is set. Keep system time synchronized, for example with Windows Time.
+
+### Old messages
+
+A bouncer plays back messages that have left the freshness window. With `aead_show_old=1` (default 0), a receiver shows a `PRIVMSG` or `NOTICE` frame whose timestamp is more than 600 seconds older than its clock, if the frame authenticates and does not come from one of its own sessions:
+
+```text
+<Bob> [AEAD OLD 2026-12-21 23:14] text
+```
+
+- It never gets the normal mark. The date is the authenticated timestamp in local time. An old action is shown as an action with the same mark.
+- Opening it neither reads nor changes the replay windows, so it is shown every time it arrives. Frames inside the freshness window follow the rules above without exception. Frames from the future stay opaque.
+- The trade-off is that the server can show any recorded message again, as often as it likes. A reader may overlook the date, which is why the option is off by default.
+- The time tag of a bouncer or server (`server-time`) is not authenticated and is never used. A frame with other text in front, such as a timestamp from a bouncer, stays opaque.
 
 ## Reference vector
 
@@ -105,6 +152,13 @@ action plaintext    02022a207761766573
 action wire         +FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqZnTqLcJxsZ-1Q39ROqr_aYypboMoAz74IA
 notice traffic key  a47917316bfa9ca3d323d2fed26c20b470f279ad29295c3dc5d89502eac2ee69
 notice wire         +FISH-AEAD1N AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqtJVX4CW1lTYzNjOTHsQFXwPnb8fl_hhNz2VqOw
+```
+
+The topic `FiSH AEAD v1` with the session ID as salt and the same key and timestamp:
+
+```text
+topic traffic key   0ea3edca700935a6f90b3d1e0474343a6b8c8d0c53677d2dd940c6da63d8a479
+topic wire          +FISH-AEAD1T AAECAwQFBgcICQoLDA0ODwAAaVW5AMYz2rVPnsQgYx7Z5NgZXzpuQKVo1NFPa9phw0w
 ```
 
 ## Implementation acceptance

@@ -6,5 +6,8 @@ on *:CONNECT:{ tlog CONNECT $me $network }
 on *:TEXT:*:*:{ tlog TEXT $nick $iif($chan,$chan,query) $1- }
 on *:ACTION:*:*:{ tlog ACTION $nick $iif($chan,$chan,query) $1- }
 on *:NOTICE:*:*:{ tlog NOTICE $nick $1- }
+on *:TOPIC:#:{ tlog TOPIC $nick $chan $1- }
+raw 332:*:{ tlog N332 $2- }
+raw 322:*:{ tlog N322 $2- }
 on *:NICK:{ tlog NICK $nick $newnick }
 on *:SIGNAL:reefcrypt.aeadkx:{ tlog AEADKX $1- }

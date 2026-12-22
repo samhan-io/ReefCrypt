@@ -2,7 +2,7 @@
 
 Single network "TestNet" on 127.0.0.1 (default port 6667). Supports enough of RFC 1459 for mIRC:
 registration, PING/PONG, JOIN/PART/QUIT, PRIVMSG/NOTICE to nicks and channels,
-NICK changes, TOPIC, and stubs for MODE/WHO/USERHOST/ISON.
+NICK changes, TOPIC (cut at TOPICLEN), and stubs for MODE/WHO/USERHOST/ISON.
 Every raw line received or sent is appended to the log file (default wire.log), so
 tests can check what actually travelled over the network.
 
@@ -11,6 +11,10 @@ server. Each line is "<drop|tamper|delay|downgrade> <text prefix> [n]": drop los
 tamper changes one character near its end, delay delivers it 3 seconds late, downgrade turns a
 DHAEAD2_ message into its DHAEAD1_ form. With n, only the n-th matching message is concerned,
 counted since the file was written.
+
+A play file (<logfile>.play) makes the server send lines of its own, like a bouncer that plays
+back old messages. Each line is "<nick> <raw line>". The file is deleted once it is read, so write
+it under another name and rename it.
 
 Usage: python ircd.py [logfile] [--port N]
 """
@@ -27,6 +31,7 @@ _ap.add_argument("--port", type=int, default=6667)
 _args = _ap.parse_args()
 
 HOST, PORT, NET, SRV = "127.0.0.1", _args.port, "TestNet", "irc.test"
+TOPICLEN = 307
 LOG = _args.log
 lock = threading.RLock()
 clients = {}      # nick.lower() -> Client
@@ -168,6 +173,7 @@ class Client(threading.Thread):
         self.num("004", SRV, "test", "io", "ntk")
         self.num("005", f"NETWORK={NET}", "CHANTYPES=#&", "PREFIX=(ov)@+", "STATUSMSG=@+", "CASEMAPPING=ascii",
                  ":are supported by this server")
+        self.num("005", f"TOPICLEN={TOPICLEN}", ":are supported by this server")
         self.num("422", ":MOTD File is missing")
 
     def c_PING(self, args):
@@ -246,8 +252,8 @@ class Client(threading.Thread):
         with lock:
             ch = channels.get(args[0].lower())
             if ch:
-                ch["topic"] = args[1]
-                msg = f":{self.prefix()} TOPIC {ch['name']} :{args[1]}"
+                ch["topic"] = args[1].encode("utf-8", "surrogateescape")[:TOPICLEN].decode("utf-8", "surrogateescape")
+                msg = f":{self.prefix()} TOPIC {ch['name']} :{ch['topic']}"
                 for m in ch["members"]:
                     clients[m].send(msg)
 
@@ -295,11 +301,30 @@ class Client(threading.Thread):
             pass
 
 
+def play():
+    """Sends the lines of the play file, once."""
+    while True:
+        time.sleep(0.1)
+        try:
+            with open(LOG + ".play", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+                lines = f.read().split("\n")
+            os.remove(LOG + ".play")
+        except OSError:
+            continue
+        for line in lines:
+            nick, _, raw = line.rstrip("\r").partition(" ")
+            with lock:
+                peer = clients.get(nick.lower())
+            if peer and raw:
+                peer.send(raw)
+
+
 def main():
     srv = socket.socket()
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind((HOST, PORT))
     srv.listen()
+    threading.Thread(target=play, daemon=True).start()
     log("--", "server", f"listening on {HOST}:{PORT}")
     while True:
         s, _ = srv.accept()

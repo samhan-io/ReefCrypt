@@ -11,6 +11,8 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
 - Messages, `/me` actions and notices in private chats and in channels starting with `#` or
   `&`. Actions and notices need ReefCrypt 1.3 or later. See
   [Actions and notices](#actions-and-notices).
+- Channel topics, also with ReefCrypt 1.3 or later. See
+  [Topics of AEAD channels](topics.md#topics-of-aead-channels).
 - Messages are checked for tampering and replays. A receiver also rejects any message whose
   timestamp is more than 600 seconds away from its own clock.
 
@@ -19,7 +21,7 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
 !!! warning "Know the limits"
     - **Not a person's identity.** Everyone who holds the shared key can read and create
       messages for the conversation, and IRC can attribute them to any nickname.
-    - `TOPIC` is not AEAD-protected. See below.
+    - **Not the age of a topic.** The server can show an old topic again. Look at its date.
     - CTCP requests other than `/me`, and `CPRIVMSG`, are not carried. They are blocked.
     - Replies to CTCP requests, which mIRC sends by itself, are not encrypted.
     - Channel keys are up to you to distribute. For a private chat, use the
@@ -32,7 +34,8 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
   **same** key.
 - ReefCrypt must be loaded and intercepting a native IRC TCP or TLS connection.
 - Everybody's clock must be within about 10 minutes of the others. Messages that are older
-  or newer are rejected. Keep Windows time synchronised.
+  or newer are rejected. Keep Windows time synchronised. For messages from a bouncer, see
+  [Old messages from a bouncer](#old-messages-from-a-bouncer).
 
 ## Exchange a key in a private chat
 
@@ -161,11 +164,13 @@ Incoming lines carry a mark:
 | Mark | Meaning | Option |
 | --- | --- | --- |
 | `[AEAD]` | The message was authenticated and decrypted. Cannot be turned off. | `aead_mark` |
-| `[UNAUTHENTICATED]` | In an AEAD conversation, this message, action or notice was not an authenticated AEAD one: plain text, legacy ECB/CBC ciphertext (left encrypted, except in a notice), or an AEAD frame that failed authentication, freshness or replay checks (left encrypted). | `aead_unauthenticated_mark` |
+| `[AEAD 2026-12-22 14:03]` | An authentic topic, with the time it was set. See [Topics of AEAD channels](topics.md#topics-of-aead-channels). | `aead_mark` |
+| `[AEAD OLD 2026-12-21 23:14]` | An authentic but old message, with the time it was sent. Only with `aead_show_old=1`. | `aead_mark` |
+| `[UNAUTHENTICATED]` | In an AEAD conversation, this message, action, notice or topic was not an authenticated AEAD one: plain text, legacy ECB/CBC ciphertext (left encrypted, except in a notice or topic), or an AEAD frame that failed authentication, freshness or replay checks (left encrypted). | `aead_unauthenticated_mark` |
 
 To drop these unauthenticated messages and actions instead of marking them, set
-`aead_drop_plaintext=1`. Notices are always marked, never dropped. Key exchange notices, other
-CTCP requests and replies, and `TOPIC` are not marked. The default marks are shown;
+`aead_drop_plaintext=1`. Notices and topics are always marked, never dropped. Key exchange
+notices, and other CTCP requests and replies, are not marked. The default marks are shown;
 change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
 
@@ -177,11 +182,12 @@ in plain text.
 | You do this | What happens |
 | --- | --- |
 | `CPRIVMSG`, `CNOTICE`, `WALLCHOPS`, or a CTCP other than `/me` | Blocked, with a local error. |
-| Set a `TOPIC` | Dropped, unless the contact also has a legacy key with `encrypt_topic` on. Then it is sent with legacy encryption and a warning says that AEAD does not protect it. |
+| Set a topic that is too long for the server | Blocked, with a local error that says how much fits. A topic is never split. |
+| Set a topic when the channel also has a Blowfish key with `encrypt_topic` on | Sent with the Blowfish key. A warning says that AEAD does not protect it. |
 | Send a message, action or notice that is too long for one IRC line (about 200 characters) | Sent as several AEAD messages, cut at a space when possible. Nothing is lost. A line that would need more than four messages is blocked. |
 | Send with an invalid key, or when the network cannot be matched | Blocked, with a local error. There is no automatic fallback. |
 
-The plaintext prefix (`+p `) does not make a message or notice plain on an AEAD
+The plaintext prefix (`+p `) does not make a message, notice or topic plain on an AEAD
 target.
 
 ## Replay and tampering
@@ -193,6 +199,31 @@ target.
   10 minutes could be accepted again.
 - A frame that comes from your own session (for example reflected by a server or bouncer)
   is rejected.
+
+## Old messages from a bouncer
+
+A bouncer such as ZNC plays back what you missed. Messages that are more than 10 minutes old are
+rejected, so they stay unreadable by default. To read them, set
+[`aead_show_old=1`](../configuration/blow-ini.md):
+
+```text
+<Bob> [AEAD OLD 2026-12-21 23:14] see you tomorrow
+```
+
+The date is part of the encrypted message, so nobody can change it.
+
+!!! warning "Look at the date"
+    With this option, the server or the bouncer can show you any message that was ever sent with
+    the current key again, as often as it likes. An old "yes" can then look like the answer to a
+    new question. This is why the option is off by default.
+
+- Messages from the last 10 minutes follow the normal rules: each one is accepted once.
+- Messages sealed with a key that you have replaced stay unreadable. So do the messages that you
+  sent since you started mIRC, if the bouncer plays them back.
+- The bouncer must not put a time in front of the text. With ZNC, mIRC normally asks for
+  `server-time`, which avoids that. If you still see times such as `[12:34:56]` in front, turn
+  off `PrependTimestamp` for the buffer in ZNC.
+- The message log of psyBNC is not supported, because psyBNC changes the lines.
 
 ## Nick changes and storage
 

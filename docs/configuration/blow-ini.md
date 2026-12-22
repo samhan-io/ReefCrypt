@@ -45,9 +45,10 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `split_long_messages` | 0 or 1 | 1 | Send an ECB or CBC message, action or notice that is too long for one IRC line as several complete messages. Any FiSH client can read them. With 0, it is sent as one line and the server cuts off the end. Topics are never split. |
 | `mark_encrypted` | text | none | A short string added to decrypted messages so you can tell them from plain ones. You can use `$chr(N)` and `$+`. |
 | `mark_position` | 0, 1 or 2 | 0 | Where `mark_encrypted` goes: 1 appends, 2 prepends, 0 turns the mark off. |
-| `aead_mark` | text | `[AEAD]` | Mark and a space put in front of every message that was authenticated and decrypted with an `aead_key`. Cannot be turned off; an empty value uses the default. `mark_encrypted` and `mark_position` do not apply to AEAD messages. |
-| `aead_unauthenticated_mark` | text | `[UNAUTHENTICATED]` | Mark and a space put in front of incoming messages, actions and notices in an AEAD conversation that are not authenticated. An empty value uses the default. |
-| `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages and actions instead of marking them. Notices are only marked. |
+| `aead_mark` | text | `[AEAD]` | Mark and a space put in front of every message that was authenticated and decrypted with an `aead_key`. For topics and old messages, it also contains a date. Cannot be turned off; an empty value uses the default. `mark_encrypted` and `mark_position` do not apply to AEAD messages. |
+| `aead_unauthenticated_mark` | text | `[UNAUTHENTICATED]` | Mark and a space put in front of incoming messages, actions, notices and topics in an AEAD conversation that are not authenticated. An empty value uses the default. |
+| `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages and actions instead of marking them. Notices and topics are only marked. |
+| `aead_show_old` | 0 or 1 | 0 | Show authenticated messages, actions and notices that are more than 600 seconds old, for example from a bouncer, marked `[AEAD OLD <date>]`. With 0 they stay encrypted. The server can then show recorded messages again, so check the date. See [Old messages from a bouncer](../usage/aead.md#old-messages-from-a-bouncer). |
 | `aead_notice` | 0 or 1 | 1 | Encrypt notices to contacts with an `aead_key`. They need ReefCrypt 1.3 to read them. A contact that also has a Blowfish key still gets Blowfish notices when `encrypt_notice` is 1. With 0, notices follow `encrypt_notice` only, as in version 1.2, and are **not** protected by AEAD. |
 | `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Incoming AEAD key exchanges. `auto` answers when you have no key for the nick and asks otherwise, `ask` always asks, `off` never answers. |
 | `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before an AEAD key exchange expires. A post-quantum exchange always gets at least 90 seconds. |
@@ -100,7 +101,7 @@ Prefer the `[network:contact]` form.
 | `cbc` | 0 or 1 | 0 | Use CBC (more secure) by default for messages to this contact. Also used to check the mode of incoming messages when `strict_cipher_mode` is on. |
 | `aead_key` | 64 hexadecimal characters | disabled | The AEAD key. See below. |
 | `aead_verified` | set by ReefCrypt | none | Marks the current AEAD key as verified. Written by `/FiSH.aeadverify <target> confirm`; do not edit. |
-| `encrypt_topic` | 0 or 1 | 0 | Encrypt topics you set. The contact must be a channel. |
+| `encrypt_topic` | 0 or 1 | 0 | Encrypt topics you set with the Blowfish key. The contact must be a channel. A channel with an `aead_key` always encrypts its topics; with 1 and a Blowfish key, it uses the Blowfish key for them. |
 | `mark_encrypted` | 0 or 1 | 1 if the global `mark_encrypted` is not empty, otherwise 0 | Set to 0 to turn off the crypt mark on incoming messages for this contact. |
 | `dh1080_cbc` | 0 or 1 | 1 | Offer CBC when you start a key exchange with this contact. This option is set by the menu entry *CBC key exchange*. |
 | `Alias` | contact name on the same network | none | Legacy and no longer written. Existing entries are read and followed up to 8 hops. If an alias does not lead to a key, ReefCrypt blocks outgoing messages to the contact. Setting a key explicitly replaces the alias. |

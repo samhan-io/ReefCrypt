@@ -1,6 +1,6 @@
 # ReefCrypt 1.3 security design
 
-Status: `/me` and `NOTICE` of section 1 are implemented and specified in [AEAD v1](../fish-aead-v1.md). The rest is a proposal. It covers five features: AEAD for `/me`, `NOTICE` and `TOPIC`, a hybrid post-quantum key exchange, sharing a channel key, a master password for `blow.ini`, and old messages replayed by bouncers.
+Status: section 1 (`/me`, `NOTICE` and `TOPIC`) and section 5 (`aead_show_old`) are implemented and specified in [AEAD v1](../fish-aead-v1.md). The rest is a proposal. It covers five features: AEAD for `/me`, `NOTICE` and `TOPIC`, a hybrid post-quantum key exchange, sharing a channel key, a master password for `blow.ini`, and old messages replayed by bouncers.
 
 MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Quoted strings are ASCII without a terminating NUL. `||` is concatenation. Binary values are hex. `b64u` is the unpadded Base64url with zero unused bits that AEAD v1 uses. File and line references are to commit 576e771.
 
