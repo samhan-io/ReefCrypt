@@ -1220,7 +1220,7 @@ try {
         [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net #opsaead $('5a' * 32)" + ')') -Eval)
         [void](Invoke-Mc $A "/notice @#opsaead hello $m")
         Start-Sleep -Milliseconds 800
-        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (C?NOTICE|WALLCHOPS) ' -and $_ -notmatch ':\+FISH-AEAD1 ' })
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (C?NOTICE|WALLCHOPS) ' -and $_ -notmatch ':\+FISH-AEAD1N? ' })
         if (-not $w) { Report PASS 'CNOTICE to a list, WALLCHOPS and a notice to @#chan with an AEAD key are not sent in plaintext' } else { Report FAIL "on the wire: $($w -join ' / ')" }
     }
 

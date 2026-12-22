@@ -54,7 +54,7 @@ Everything is as for `PRIVMSG`, except that the HKDF info is `"FiSH-AEAD1 notice
 
 ReefCrypt 1.3 applies these rules, in this order, to a `NOTICE` for an AEAD target:
 
-1. Key exchange lines are public and pass unchanged: a token `DHAEAD1_*` or `DHAEAD2_*` in uppercase letters, one space and only Base64url characters; `+FISH-AEAD1K`, one space and only Base64url characters (reserved for sharing keys); or text that starts with `DH1080_`.
+1. Key exchange lines are public and pass unchanged: a token `DHAEAD1_*` or `DHAEAD2_*` in uppercase letters, one space and only Base64url characters; `+FISH-AEAD1K`, one space and only Base64url characters (reserved for sharing keys); or one word that starts with `DH1080_`, one space and data.
 2. Text that starts with 0x01 is a CTCP reply. It is not encrypted, because the other client has to parse it. A local warning is shown.
 3. If the target also has a legacy key and `encrypt_notice` is 1, the notice is encrypted with the legacy key, with a local warning. A notice that the legacy settings would send in plaintext, for example because of the plaintext prefix, is sealed instead.
 4. Everything else is sealed. If that fails, the notice is dropped with a local error.
