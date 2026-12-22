@@ -275,6 +275,9 @@ function Test-Export([string]$Dir, [string]$Name) {
     return [Text.Encoding]::Latin1.GetString($b).Contains($Name)
 }
 
+# Removes the crypt mark of blow.ini-EXAMPLE and all spaces from a logged message.
+function Get-PlainText([string]$Logged) { $Logged -replace ' ?[\x02\x03]*12\xC2\xB7[\x02\x03]*$', '' -replace ' ', '' }
+
 # ---------------------------------------------------------------- AEAD key exchange helpers
 # "<12 digits> verified|unverified" or "none".
 function Get-Code($Inst, [string]$Target) { Invoke-Mc $Inst ('$dll(%FiSH_dll,FiSH_AeadVerify,' + "$Net $Target" + ')') -Eval }
@@ -821,6 +824,112 @@ try {
             [void](Wait-Until { $script:last = Invoke-Mc $A '$strip($line($active,$line($active,0)))' -Eval; $script:last -and $script:last -notmatch 'is looking for' } 10)
             if ($script:last.EndsWith($c[3])) { Report PASS $c[0] } else { Report FAIL "$($c[0]): '$($script:last)'" }
         }
+    }
+
+    # ---- 20
+    # The option name is a wide string in the DLL.
+    $splitsLegacy = Test-Export $Build (-join ('split_long_messages'.ToCharArray() | ForEach-Object { "$_`0" }))
+    Scenario 'S20 NOTICE to several targets' {
+        if (-not $splitsLegacy) { Report SKIP 'alice build does not split NOTICE targets'; return }
+        foreach ($c in '#ntc1', '#ntc2') { if (-not (Join-Chan $c)) { Report FAIL "both clients joined $c"; return } }
+        foreach ($i in $A, $B) { if (-not (Set-LegacyKey $i '#ntc1' 'ntckey1') -or -not (Set-LegacyKey $i '#ntc2' 'cbc:ntckey2')) { Report FAIL "$($i.Nick) stored the keys"; return } }
+        $m = New-Marker 'ntcmany'; $from = @(Get-Events $B).Count; $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A "/notice #ntc1,#ntc2 hello $m")
+        [void](Wait-Until { @(Get-Events $B | Select-Object -Skip $from | Where-Object { $_ -match "NOTICE Alice .*$m" }).Count -ge 2 })
+        $n = @(Get-Events $B | Select-Object -Skip $from | Where-Object { $_ -match "NOTICE Alice .*$m" }).Count
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE ' })
+        if ($n -eq 2 -and $w.Count -eq 2 -and $w[0] -match ' NOTICE #ntc1 :\+OK [^*]' -and $w[1] -match ' NOTICE #ntc2 :\+OK \*') { Report PASS 'each channel gets the notice with its own key and mode' }
+        else { Report FAIL "$n notices arrived, on the wire: $($w -join ' / ')" }
+    }
+
+    # ---- 21
+    Scenario 'S21 long ECB and CBC messages' {
+        if (-not $splitsLegacy) { Report SKIP 'alice build does not split long ECB and CBC messages'; return }
+        foreach ($mode in 'ECB', 'CBC') {
+            $chan = "#long$($mode.ToLower())"; $key = if ($mode -eq 'CBC') { 'cbc:longkey' } else { 'longkey' }
+            if (-not (Join-Chan $chan)) { Report FAIL "both clients joined $chan"; return }
+            foreach ($i in $A, $B) { if (-not (Set-LegacyKey $i $chan $key)) { Report FAIL "$($i.Nick) stored the $mode key"; return } }
+            foreach ($case in @('msg', 'TEXT', 30), @('msg', 'TEXT', 60), @('msg', 'TEXT', 125), @('describe', 'ACTION', 60)) {
+                $m = New-Marker 'long'; $e = New-Marker 'end'
+                $text = "$m $((1..$case[2] | ForEach-Object { 'w{0:D3}' -f $_ }) -join ' ') $e"
+                $from = @(Get-Events $B).Count; $w0 = @(Get-WireOut).Count
+                [void](Invoke-Mc $A "/$($case[0]) $chan $text")
+                [void](Wait-Event $B $from "$($case[1]) Alice $chan .*$e")
+                $got = @(Get-Events $B | Select-Object -Skip $from | Where-Object { $_ -match " $($case[1]) Alice $chan " })
+                $joined = ($got | ForEach-Object { Get-PlainText ($_ -replace "^\S+ $($case[1]) Alice $chan ", '') }) -join ''
+                $lines = @(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' })
+                $tooLong = @($lines | Where-Object { ($_ -replace '^\S+ >> \S+: ', '').Length + 2 + 128 -gt 512 })
+                $countOk = if ($case[2] -eq 30) { $got.Count -eq 1 } else { $got.Count -ge 2 }
+                if ($joined -eq ($text -replace ' ', '') -and $countOk -and -not $tooLong) { Report PASS "$mode $($case[1]), $($text.Length) characters arrive complete and in order, in $($got.Count) message(s)" }
+                else { Report FAIL "$mode $($case[1]), $($text.Length) characters: $($got.Count) messages, $($tooLong.Count) lines too long, received '$joined'" }
+            }
+            $e = New-Marker 'euro'; $from = @(Get-Events $B).Count
+            [void](Invoke-Mc $A ('//msg ' + $chan + ' $str($chr(8364),100) ' + $e))
+            [void](Wait-Event $B $from "TEXT Alice $chan .*$e")
+            $euro = [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes([string][char]0x20AC))
+            $n = [regex]::Matches(((Get-Events $B | Select-Object -Skip $from) -join ''), [regex]::Escape($euro)).Count
+            if ($n -eq 100) { Report PASS "$mode, no UTF-8 character is cut" } else { Report FAIL "$mode, $n of 100 euro signs arrived" }
+        }
+        [void](Invoke-Mc $A '//.dll %FiSH_dll INI_SetBool split_long_messages 0')
+        $m = New-Marker 'whole'; $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A "/msg #longecb $m $((1..60 | ForEach-Object { 'w{0:D3}' -f $_ }) -join ' ')")
+        [void](Wait-Until { @(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' }).Count -ge 1 })
+        Start-Sleep -Milliseconds 500
+        $n = @(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG #longecb :\+OK ' }).Count
+        if ($n -eq 1) { Report PASS 'split_long_messages=0 sends one line' } else { Report FAIL "split_long_messages=0 sent $n lines" }
+        [void](Invoke-Mc $A '//.dll %FiSH_dll INI_SetBool split_long_messages 1')
+    }
+
+    # ---- 22
+    Scenario 'S22 Mircryption CBC key exchange' {
+        if (-not [IO.File]::ReadAllText((Join-Path $Build 'fish_10.mrc')).Contains('DH1080_INIT_cbc')) { Report SKIP 'alice build does not answer DH1080_INIT_cbc'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        # Bob's script does not know these notices, so the test plays Mircryption with Bob's DLL.
+        $pair = (Invoke-Mc $B '$dll(%FiSH_dll,DH1080_gen,$null)' -Eval) -split ' '
+        $from = @(Get-Events $B).Count
+        [void](Invoke-Mc $B "/.notice Alice DH1080_INIT_cbc $($pair[1])")
+        $answer = Wait-Event $B $from 'NOTICE Alice DH1080_FINISH_cbc [A-Za-z0-9+/]{180,181}$'
+        if (-not $answer) { Report FAIL 'alice did not answer with DH1080_FINISH_cbc and a public key'; return }
+        Report PASS 'alice answers with DH1080_FINISH_cbc'
+        $secret = Invoke-Mc $B ('$dll(%FiSH_dll,DH1080_comp,' + "$($pair[0]) $(($answer -split ' ')[-1])" + ')') -Eval
+        if ((Get-KeyValue $A $B.Nick) -ceq "cbc:$secret") { Report PASS 'both sides have the same CBC key' } else { Report FAIL 'the keys differ' }
+        [void](Set-LegacyKey $B 'Alice' "cbc:$secret")
+        $w0 = @(Get-WireOut).Count
+        $m = New-Marker 'mcalice'; [void](Send-Expect 'query alice -> bob' $A "/msg $($B.Nick) hello $m" $B "TEXT Alice query .*$m")
+        $m = New-Marker 'mcbob'; [void](Send-Expect 'query bob -> alice' $B "/msg Alice hello $m" $A "TEXT $($B.Nick) query .*$m")
+        if (@(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG \S+ :\+OK \*' }).Count -eq 2) { Report PASS 'messages are "+OK *" on the wire' } else { Report FAIL 'messages were not CBC on the wire' }
+    }
+
+    # ---- 23
+    Scenario 'S23 blow.ini encoding' {
+        if (-not (Test-Export $Build 'INI_SetString')) { Report SKIP 'alice build writes blow.ini with /writeini'; return }
+        $ini = Join-Path $A.Dir 'blow.ini'; $latin = [Text.Encoding]::Latin1
+        $ansi = "; $([char]0xB7) ANSI comment`r`n[$Net`:#caf$([char]0xE9)]`r`nkey=ansikey`r`n"
+        [IO.File]::WriteAllText($ini, [IO.File]::ReadAllText($ini, $latin) + $ansi, $latin)
+        [void](Invoke-Mc $A '/FiSH.prefix PLAIN')
+        Start-Sleep -Seconds 3 # mIRC writes its own INI changes with a delay.
+        $after = [IO.File]::ReadAllText($ini, $latin)
+        if ($after.Contains('plain_prefix="PLAIN "') -and $after.EndsWith($ansi)) { Report PASS 'a setting is saved and the ANSI text is unchanged' }
+        else { Report FAIL "blow.ini after /FiSH.prefix ends with '$($after.Substring([Math]::Max(0, $after.Length - 80)))'" }
+        [void](Invoke-Mc $A '/FiSH.prefix')
+        $shown = Invoke-Mc $A '$strip($line($active,$line($active,0)))' -Eval
+        if ($shown -match 'plaintext prefix is "PLAIN ?"') { Report PASS 'mIRC reads the new value' } else { Report FAIL "mIRC shows '$shown'" }
+        [void](Invoke-Mc $A '/FiSH.prefix +p')
+        if ([IO.File]::ReadAllText((Join-Path $Build 'fish_10.mrc')) -match 'writeini[^\r\n]*blow_ini') { Report FAIL 'the script still writes blow.ini with /writeini' }
+        else { Report PASS 'the script never writes blow.ini with /writeini' }
+    }
+
+    # ---- 24
+    Scenario 'S24 ECB from a CBC contact' {
+        if (-not (Test-Export $Build ' sent a message in ECB mode')) { Report SKIP 'alice build has no ECB warning'; return }
+        if (-not (Join-Chan '#mixed')) { Report FAIL 'both clients joined #mixed'; return }
+        if (-not (Set-LegacyKey $A '#mixed' 'cbc:mixedkey') -or -not (Set-LegacyKey $B '#mixed' 'mixedkey')) { Report FAIL 'could not store the keys'; return }
+        $count = '$fline($active,*Bob*sent a message in ECB mode*#mixed*,0)'
+        $count = $count.Replace('Bob', $B.Nick)
+        foreach ($k in 1, 2) { $m = New-Marker 'mixed'; [void](Send-Expect "ECB message $k is still decrypted" $B "/msg #mixed hello $m" $A "TEXT $($B.Nick) #mixed .*$m") }
+        $n = Invoke-Mc $A $count -Eval
+        if ($n -eq '1') { Report PASS 'alice is warned once' } else { Report FAIL "alice sees $n warnings" }
+        $m = New-Marker 'mixedcbc'; [void](Send-Expect 'CBC answer is decrypted' $A "/msg #mixed hello $m" $B "TEXT Alice #mixed .*$m")
     }
     $script:Sc = 'summary'
     $failed = $false
