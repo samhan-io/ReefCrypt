@@ -10,6 +10,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <span>
 
@@ -30,7 +31,13 @@ constexpr std::size_t TimestampSize = 6;
 constexpr std::size_t CounterSize = 8;
 constexpr std::size_t HeaderSize = SessionSize + TimestampSize + CounterSize;
 constexpr std::size_t TagSize = 16;
+constexpr std::size_t NonceSize = 12;
+constexpr std::size_t TopicSaltSize = 16;
+constexpr std::size_t TopicHeaderSize = TopicSaltSize + TimestampSize;
+constexpr std::size_t MaxTopicLength = TopicCapacity(MaxFrameLength);
+constexpr std::string_view TopicInfo = "FiSH-AEAD1 topic";
 constexpr std::size_t MaxWireSize = HeaderSize + MaxPlaintextLength + TagSize;
+static_assert(TopicHeaderSize + MaxTopicLength + TagSize <= MaxWireSize);
 constexpr std::size_t ReplayWindowSize = 64;
 constexpr std::string_view Base64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
@@ -118,6 +125,8 @@ struct State
 	// Replay state per conversation key, so that one conversation cannot
 	// displace the state of another.
 	std::map<Digest, KeyReplay> replay;
+	// Newest timestamp of the topics opened under each conversation key.
+	std::map<Digest, std::int64_t> newestTopics;
 };
 
 #ifdef FISH_AEAD_TEST
@@ -140,6 +149,7 @@ State& CurrentState()
 #ifdef FISH_AEAD_TEST
 constexpr std::int64_t SystemClock = INT64_MIN;
 std::atomic<std::int64_t> testClock = SystemClock;
+std::optional<std::array<unsigned char, TopicSaltSize>> testSalt;
 #endif
 
 // Unix time in seconds, or a negative value if it cannot be represented on the wire.
@@ -153,12 +163,25 @@ std::int64_t Now()
 	return now >= 0 && now < (std::int64_t{1} << (8 * TimestampSize)) ? now : -1;
 }
 
-std::int64_t HeaderTimestamp(Header header)
+using Timestamp = std::span<const unsigned char, TimestampSize>;
+
+std::int64_t ReadTimestamp(Timestamp bytes)
 {
 	std::int64_t timestamp = 0;
-	for (const auto byte : header.subspan<SessionSize, TimestampSize>())
+	for (const auto byte : bytes)
 		timestamp = (timestamp << 8) | byte;
 	return timestamp;
+}
+
+void WriteTimestamp(std::int64_t timestamp, std::span<unsigned char, TimestampSize> bytes)
+{
+	for (std::size_t i = 0; i < TimestampSize; ++i)
+		bytes[TimestampSize - 1 - i] = static_cast<unsigned char>(timestamp >> (8 * i));
+}
+
+std::int64_t HeaderTimestamp(Header header)
+{
+	return ReadTimestamp(header.subspan<SessionSize, TimestampSize>());
 }
 
 bool Fresh(std::int64_t timestamp, std::int64_t now)
@@ -197,8 +220,7 @@ bool ReserveHeader(const Key& key, std::span<unsigned char, HeaderSize> header)
 		return false;
 
 	std::copy(sender.session.begin(), sender.session.end(), header.begin());
-	for (std::size_t i = 0; i < TimestampSize; ++i)
-		header[SessionSize + TimestampSize - 1 - i] = static_cast<unsigned char>(now >> (8 * i));
+	WriteTimestamp(now, header.subspan<SessionSize, TimestampSize>());
 	for (std::size_t i = 0; i < CounterSize; ++i)
 		header[HeaderSize - 1 - i] = static_cast<unsigned char>(sender.nextCounter >> (8 * i));
 	// Reserve before encryption and burn the value on any subsequent failure.
@@ -285,7 +307,7 @@ std::string_view KindInfo(Kind kind)
 	return kind == Kind::Message ? "FiSH-AEAD1 traffic" : kind == Kind::Notice ? "FiSH-AEAD1 notice" : "FiSH-AEAD1 key share";
 }
 
-bool DeriveTrafficKey(Kind kind, const Key& key, Header header, Key& trafficKey)
+bool DeriveTrafficKey(std::string_view info, const Key& key, std::span<const unsigned char> salt, Key& trafficKey)
 {
 	const Kdf kdf(EVP_KDF_fetch(nullptr, "HKDF", nullptr), EVP_KDF_free);
 	if (!kdf)
@@ -295,25 +317,32 @@ bool DeriveTrafficKey(Kind kind, const Key& key, Header header, Key& trafficKey)
 		return false;
 
 	char digest[] = "SHA256";
-	const auto info = KindInfo(kind);
 	int mode = EVP_KDF_HKDF_MODE_EXTRACT_AND_EXPAND;
 	const OSSL_PARAM params[] = {
 		OSSL_PARAM_construct_utf8_string(OSSL_KDF_PARAM_DIGEST, digest, 0),
 		OSSL_PARAM_construct_int(OSSL_KDF_PARAM_MODE, &mode),
 		OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_KEY, const_cast<unsigned char*>(key.data()), key.size()),
-		OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, const_cast<unsigned char*>(header.data()), SessionSize),
+		OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_SALT, const_cast<unsigned char*>(salt.data()), salt.size()),
 		OSSL_PARAM_construct_octet_string(OSSL_KDF_PARAM_INFO, const_cast<char*>(info.data()), info.size()),
 		OSSL_PARAM_construct_end()
 	};
 	return EVP_KDF_derive(context.get(), trafficKey.data(), trafficKey.size(), params) == 1;
 }
 
-bool InitCipher(Kind kind, EVP_CIPHER_CTX* context, const Key& trafficKey, Header header, bool encrypt)
+using Nonce = std::array<unsigned char, NonceSize>;
+
+Nonce CounterNonce(Header header)
 {
-	const auto marker = KindMarker(kind);
-	std::array<unsigned char, 4 + CounterSize> nonce{};
+	Nonce nonce{};
 	const auto counter = header.last<CounterSize>();
 	std::copy(counter.begin(), counter.end(), nonce.begin() + 4);
+	return nonce;
+}
+
+// The marker and the header are the additional authenticated data.
+bool InitCipher(std::string_view marker, EVP_CIPHER_CTX* context, const Key& trafficKey, const Nonce& nonce,
+	std::span<const unsigned char> header, bool encrypt)
+{
 	int unused = 0;
 	return EVP_CipherInit_ex2(context, EVP_chacha20_poly1305(), trafficKey.data(), nonce.data(), encrypt, nullptr) == 1
 		&& EVP_CipherUpdate(context, nullptr, &unused, reinterpret_cast<const unsigned char*>(marker.data()),
@@ -377,10 +406,90 @@ int HexValue(char c)
 	return -1;
 }
 
+bool ValidText(std::string_view text)
+{
+	return !text.empty() && text.find_first_of(std::string_view("\0\r\n", 3)) == std::string_view::npos;
+}
+
 bool ValidPlaintext(std::string_view text)
 {
-	return !text.empty() && text.size() <= MaxPlaintextLength
-		&& text.find_first_of(std::string_view("\0\r\n", 3)) == std::string_view::npos;
+	return ValidText(text) && text.size() <= MaxPlaintextLength;
+}
+
+bool ValidTopic(std::string_view text)
+{
+	return ValidText(text) && text.size() <= MaxTopicLength && text.find('\x01') == std::string_view::npos;
+}
+
+// Encrypts plaintext behind the header at the start of wire, appends the tag and encodes the frame.
+bool SealFrame(std::string_view marker, std::string_view info, const Key& key, std::span<const unsigned char> salt,
+	const Nonce& nonce, std::span<unsigned char, MaxWireSize> wire, std::size_t headerSize, std::string_view plaintext, std::string& frame)
+{
+	SensitiveBytes<32> trafficKey;
+	const CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+	if (headerSize + plaintext.size() + TagSize > wire.size() || !context || !DeriveTrafficKey(info, key, salt, trafficKey.bytes)
+		|| !InitCipher(marker, context.get(), trafficKey.bytes, nonce, wire.first(headerSize), true))
+		return false;
+
+	auto* encrypted = wire.data() + headerSize;
+	const int size = static_cast<int>(plaintext.size());
+	int written = 0;
+	int final = 0;
+	if (EVP_EncryptUpdate(context.get(), encrypted, &written,
+		reinterpret_cast<const unsigned char*>(plaintext.data()), size) != 1
+		|| written != size || EVP_EncryptFinal_ex(context.get(), encrypted + written, &final) != 1
+		|| final != 0 || EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_AEAD_GET_TAG, TagSize, encrypted + size) != 1)
+		return false;
+	frame = Encode(marker, wire.first(headerSize + size + TagSize));
+	return true;
+}
+
+using ClearText = SensitiveBytes<MaxWireSize + EVP_MAX_BLOCK_LENGTH>;
+
+// Verifies and decrypts a decoded frame into clear, and returns the text or an empty view.
+std::string_view OpenFrame(std::string_view marker, std::string_view info, const Key& key, std::span<const unsigned char> salt,
+	const Nonce& nonce, std::span<unsigned char> wire, std::size_t headerSize, ClearText& clear)
+{
+	if (wire.size() <= headerSize + TagSize)
+		return {};
+	SensitiveBytes<32> trafficKey;
+	const CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+	if (!context || !DeriveTrafficKey(info, key, salt, trafficKey.bytes)
+		|| !InitCipher(marker, context.get(), trafficKey.bytes, nonce, wire.first(headerSize), false))
+		return {};
+
+	const int size = static_cast<int>(wire.size() - headerSize - TagSize);
+	auto* encrypted = wire.data() + headerSize;
+	int written = 0;
+	int final = 0;
+	if (EVP_DecryptUpdate(context.get(), clear.bytes.data(), &written, encrypted, size) != 1
+		|| written != size || EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_AEAD_SET_TAG, TagSize, encrypted + size) != 1
+		|| EVP_DecryptFinal_ex(context.get(), clear.bytes.data() + written, &final) != 1 || final != 0)
+		return {};
+	return { reinterpret_cast<const char*>(clear.bytes.data()), static_cast<std::size_t>(size) };
+}
+
+// Decodes the wire bytes of a frame. False if it has another marker or is malformed.
+bool DecodeFrame(std::string_view marker, std::string_view frame, std::span<unsigned char, MaxWireSize> wire, std::size_t& size)
+{
+	return frame.starts_with(marker) && frame.size() <= MaxFrameLength && Decode(frame.substr(marker.size()), wire, size);
+}
+
+// The frames of a Kind, which share one header format.
+std::string_view OpenKind(Kind kind, const Key& key, std::span<unsigned char> wire, ClearText& clear)
+{
+	const auto header = Header(wire.first<HeaderSize>());
+	const auto text = OpenFrame(KindMarker(kind), KindInfo(kind), key, header.first<SessionSize>(), CounterNonce(header), wire, HeaderSize, clear);
+	return ValidPlaintext(text) ? text : std::string_view();
+}
+
+bool IsOwnSession(Header header)
+{
+	Session session;
+	std::copy_n(header.begin(), SessionSize, session.begin());
+	auto& state = CurrentState();
+	const std::lock_guard lock(state.mutex);
+	return state.ownSessions.contains(session);
 }
 }
 
@@ -488,61 +597,104 @@ bool Seal(Kind kind, const Key& key, std::string_view plaintext, std::string& fr
 	const auto header = std::span(wire).first<HeaderSize>();
 	if (!ReserveHeader(key, header))
 		return false;
-
-	SensitiveBytes<32> trafficKey;
-	const CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-	if (!context || !DeriveTrafficKey(kind, key, header, trafficKey.bytes)
-		|| !InitCipher(kind, context.get(), trafficKey.bytes, header, true))
-		return false;
-
-	auto* encrypted = wire.data() + HeaderSize;
-	const int size = static_cast<int>(plaintext.size());
-	int written = 0;
-	int final = 0;
-	if (EVP_EncryptUpdate(context.get(), encrypted, &written,
-		reinterpret_cast<const unsigned char*>(plaintext.data()), size) != 1
-		|| written != size || EVP_EncryptFinal_ex(context.get(), encrypted + written, &final) != 1
-		|| final != 0 || EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_AEAD_GET_TAG, TagSize, encrypted + size) != 1)
-		return false;
-	frame = Encode(KindMarker(kind), std::span(wire).first(HeaderSize + size + TagSize));
-	return true;
+	return SealFrame(KindMarker(kind), KindInfo(kind), key, header.first<SessionSize>(), CounterNonce(header), wire, HeaderSize, plaintext, frame);
 }
 
 bool Open(Kind kind, const Key& key, std::string_view frame, std::string& plaintext)
 {
-	const auto marker = KindMarker(kind);
-	if (!frame.starts_with(marker) || frame.size() > MaxFrameLength)
-		return false;
 	std::array<unsigned char, MaxWireSize> wire{};
 	std::size_t wireSize = 0;
-	if (!Decode(frame.substr(marker.size()), wire, wireSize) || wireSize <= HeaderSize + TagSize)
+	if (!DecodeFrame(KindMarker(kind), frame, wire, wireSize) || wireSize <= HeaderSize + TagSize)
 		return false;
 	const ErrorQueueScope errors;
-	const auto header = std::span(wire).first<HeaderSize>();
-	const int size = static_cast<int>(wireSize - HeaderSize - TagSize);
+	const auto header = Header(std::span(wire).first<HeaderSize>());
 	// Replay state lives in memory only. The freshness window bounds what a
 	// restarted receiver, which has lost that state, can be made to accept again.
 	if (!Fresh(HeaderTimestamp(header), Now()))
 		return false;
 
-	SensitiveBytes<32> trafficKey;
-	const CipherContext context(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
-	if (!context || !DeriveTrafficKey(kind, key, header, trafficKey.bytes)
-		|| !InitCipher(kind, context.get(), trafficKey.bytes, header, false))
-		return false;
-
-	SensitiveBytes<MaxPlaintextLength + EVP_MAX_BLOCK_LENGTH> clear;
-	auto* encrypted = wire.data() + HeaderSize;
-	int written = 0;
-	int final = 0;
-	if (EVP_DecryptUpdate(context.get(), clear.bytes.data(), &written, encrypted, size) != 1
-		|| written != size || EVP_CIPHER_CTX_ctrl(context.get(), EVP_CTRL_AEAD_SET_TAG, TagSize, encrypted + size) != 1
-		|| EVP_DecryptFinal_ex(context.get(), clear.bytes.data() + written, &final) != 1 || final != 0)
-		return false;
-	const std::string_view text(reinterpret_cast<const char*>(clear.bytes.data()), size);
-	if (!ValidPlaintext(text) || !AcceptCounter(key, header))
+	ClearText clear;
+	const auto text = OpenKind(kind, key, std::span(wire).first(wireSize), clear);
+	if (text.empty() || !AcceptCounter(key, header))
 		return false;
 	plaintext.assign(text);
+	return true;
+}
+
+bool OpenOld(Kind kind, const Key& key, std::string_view frame, std::string& plaintext, std::int64_t& timestamp)
+{
+	std::array<unsigned char, MaxWireSize> wire{};
+	std::size_t wireSize = 0;
+	// A shared key is never taken from an old frame.
+	if (kind == Kind::KeyShare || !DecodeFrame(KindMarker(kind), frame, wire, wireSize) || wireSize <= HeaderSize + TagSize)
+		return false;
+	const ErrorQueueScope errors;
+	const auto header = Header(std::span(wire).first<HeaderSize>());
+	const auto sealed = HeaderTimestamp(header);
+	// Without a usable clock, nothing counts as old.
+	if (sealed >= Now() - FreshnessWindowSeconds)
+		return false;
+
+	ClearText clear;
+	const auto text = OpenKind(kind, key, std::span(wire).first(wireSize), clear);
+	if (text.empty() || IsOwnSession(header))
+		return false;
+	plaintext.assign(text);
+	timestamp = sealed;
+	return true;
+}
+
+bool SealTopic(const Key& key, std::string_view plaintext, std::string& frame)
+{
+	const auto now = Now();
+	if (!ValidTopic(plaintext) || now < 0)
+		return false;
+	const ErrorQueueScope errors;
+	std::array<unsigned char, MaxWireSize> wire{};
+	const auto salt = std::span(wire).first<TopicSaltSize>();
+#ifdef FISH_AEAD_TEST
+	if (testSalt)
+		std::copy(testSalt->begin(), testSalt->end(), salt.begin());
+	else
+#endif
+	// A new traffic key for every topic: only a repeated salt could reuse the fixed nonce.
+	if (RAND_bytes(salt.data(), static_cast<int>(salt.size())) != 1)
+		return false;
+	WriteTimestamp(now, std::span(wire).subspan<TopicSaltSize, TimestampSize>());
+	return SealFrame(TopicMarker, TopicInfo, key, salt, Nonce{}, wire, TopicHeaderSize, plaintext, frame);
+}
+
+bool OpenTopic(const Key& key, std::string_view frame, bool live, Topic& topic)
+{
+	std::array<unsigned char, MaxWireSize> wire{};
+	std::size_t wireSize = 0;
+	if (!DecodeFrame(TopicMarker, frame, wire, wireSize) || wireSize <= TopicHeaderSize + TagSize)
+		return false;
+	const ErrorQueueScope errors;
+	ClearText clear;
+	const auto text = OpenFrame(TopicMarker, TopicInfo, key, std::span(wire).first<TopicSaltSize>(), Nonce{},
+		std::span(wire).first(wireSize), TopicHeaderSize, clear);
+	Digest digest;
+	if (!ValidTopic(text) || !KeyDigest(key, digest))
+		return false;
+
+	const auto timestamp = ReadTimestamp(std::span(wire).subspan<TopicSaltSize, TimestampSize>());
+	const auto now = Now();
+	auto date = TopicDate::Current;
+	if (now < 0 || timestamp > now + FreshnessWindowSeconds)
+		date = TopicDate::Wrong;
+	else
+	{
+		auto& state = CurrentState();
+		const std::lock_guard lock(state.mutex);
+		const auto newest = state.newestTopics.try_emplace(digest, timestamp).first;
+		if (timestamp < newest->second || (live && !Fresh(timestamp, now)))
+			date = TopicDate::Old;
+		newest->second = std::max(newest->second, timestamp);
+	}
+	topic.text.assign(text);
+	topic.timestamp = timestamp;
+	topic.date = date;
 	return true;
 }
 
@@ -565,6 +717,12 @@ void SetSender(const Key& key, const Session& session, std::uint64_t counter)
 void SetClock(std::int64_t now)
 {
 	testClock = now;
+}
+
+// Use a fixed salt for topics, or random ones for no value.
+void SetTopicSalt(const std::optional<std::array<unsigned char, TopicSaltSize>>& salt)
+{
+	testSalt = salt;
 }
 
 // Number of replay epochs retained for a conversation key in the current peer.
