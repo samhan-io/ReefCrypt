@@ -1,4 +1,4 @@
-// AEAD messages, actions and notices as IRC lines, through the engine of fish_10.
+// AEAD messages, actions, notices and topics as IRC lines, through the engine of fish_10.
 #include "../fish_10/src/fish-main.cpp"
 #include <cstdio>
 #include <openssl/provider.h>
@@ -6,6 +6,7 @@
 namespace fish_aead::test
 {
 void UsePeer(std::size_t peer);
+void SetClock(std::int64_t now);
 }
 
 static int s_failures = 0;
@@ -335,6 +336,299 @@ static void TestMarks()
 }
 
 
+// 2026-01-01 00:00 in the time zone of this test.
+static constexpr std::int64_t NewYear = 1767225600;
+
+
+static void SetTopicLength(const std::string& a_value)
+{
+	const std::string l_line = ":srv 005 me TOPICLEN=" + a_value + " :are supported by this server\r\n";
+	_OnIncomingIRCLine(Alice, l_line.data(), l_line.size());
+}
+
+
+static void TestTopics()
+{
+	fish_aead::test::SetClock(NewYear);
+	s_echoes.clear();
+	const std::string l_head = "TOPIC #aead :", l_mark = "[AEAD 2026-01-01 00:00] ";
+
+	// Every form of the command that a server accepts.
+	struct { const char* line; const char* sent; } const l_forms[] = {
+		{"TOPIC #aead :two  words ", "TOPIC #aead :"},
+		{"topic  #aead   :two  words ", "topic #aead :"},
+		{"@label=1 TOPIC #aead :two  words ", "@label=1 TOPIC #aead :"},
+		{":Alice!u@h TOPIC #aead :two  words ", ":Alice!u@h TOPIC #aead :"},
+		{"  @a=b  :Alice  Topic #AEAD :two  words ", "  @a=b  :Alice  Topic #AEAD :"},
+	};
+	for(const auto& l_form : l_forms)
+	{
+		const auto l_wire = Send(l_form.line);
+		Check(l_wire.starts_with(std::string(l_form.sent) + "+FISH-AEAD1T ") && !Contains(l_wire, "words"), std::string(l_form.line) + " is sealed");
+		const auto l_frame = Lines(l_wire)[0].substr(std::strlen(l_form.sent));
+		CheckEqual(Receive(s_from + l_head + l_frame), s_from + l_head + l_mark + "two  words \n", "a topic change");
+		CheckEqual(Receive(":srv 332 me #aead :" + l_frame), ":srv 332 me #aead :" + l_mark + "two  words \n", "a topic on join");
+	}
+	const auto l_word = Send("TOPIC #aead secret");
+	Check(l_word.starts_with(l_head + "+FISH-AEAD1T "), "a topic without a colon is sealed");
+	CheckEqual(Receive(s_from + Lines(l_word)[0]), s_from + l_head + l_mark + "secret\n", "a topic without a colon");
+	Check(Lines(Send(l_head + "same"))[0] != Lines(Send(l_head + "same"))[0], "the same topic twice gives different frames");
+	for(const std::string l_line : {"TOPIC #aead", "TOPIC #aead ", "TOPIC #aead :", "TOPIC #aead :  ", "TOPIC", "TOPIC #open :text", "TOPIC #open text", "SATOPIC #open :text", "TOPIC #open,#other :text"})
+		CheckEqual(Send(l_line), l_line + "\r\n", l_line + " is unchanged");
+	Check(s_echoes.empty(), "topics are silent");
+	const std::string l_format = "topic not sent: unsupported IRC message format.";
+	for(const std::string l_line : {"TOPIC #aead two words", "TOPIC #open,#aead :text", "TOPIC :#aead secret", "TOPIC :#aead :secret"})
+		CheckDropped(l_line, l_format);
+	CheckDropped("SATOPIC #aead :text", "topic not sent: SATOPIC cannot be encrypted.");
+	CheckDropped("TOPIC Mallet :text", "topic blocked because the network or target spelling does not match the key.");
+	CheckDropped("TOPIC #broken :text", "topic could not be encrypted.");
+	CheckDropped(l_head + "a\x01""b", "topic could not be encrypted.");
+	CheckDropped(l_head + "\x01""ACTION x\x01", "topic could not be encrypted.");
+	CheckDropped(l_head + "a\rb", "topic could not be encrypted.");
+	GetBlowIni()->SetInt(L"process_outgoing", 0);
+	CheckDropped(l_head + "text", "topic blocked because outgoing encryption is disabled.");
+	GetBlowIni()->SetInt(L"process_outgoing", 1);
+	Check(Send(l_head + "+p secret").starts_with(l_head + "+FISH-AEAD1T "), "the plaintext prefix does not apply");
+	fish_aead::test::SetClock(-1);
+	CheckDropped(l_head + "text", "topic could not be encrypted.");
+	fish_aead::test::SetClock(NewYear);
+
+	// Length. The line limit applies without TOPICLEN, and never more than it.
+	const std::string l_long(600, 'x');
+	const size_t l_lineCapacity = fish_aead::TopicCapacity(512 - 2 - 128 - l_head.size());
+	struct { const char* length; size_t capacity; } const l_limits[] = {
+		{nullptr, l_lineCapacity}, {"160", 72}, {"200", 102}, {"300", 177}, {"307", 182}, {"390", std::min<size_t>(244, l_lineCapacity)}, {"99999999999999999999", l_lineCapacity},
+		{"1000", l_lineCapacity}, {"0", 0}, {"63", 0}, {"200", 102}, {"", l_lineCapacity}};
+	for(const auto& l_limit : l_limits)
+	{
+		if(l_limit.length)
+			SetTopicLength(l_limit.length);
+		const std::string l_name = l_limit.length ? l_limit.length : "none";
+		if(l_limit.capacity)
+		{
+			const auto l_line = Lines(Send(l_head + l_long.substr(0, l_limit.capacity)))[0];
+			Check(l_line.size() + 2 + 128 <= 512 && (!std::atoi(l_name.c_str()) || l_line.size() - l_head.size() <= std::strtoul(l_name.c_str(), nullptr, 10)), "the longest topic fits, TOPICLEN " + l_name);
+			CheckEqual(Receive(s_from + l_line), s_from + l_head + l_mark + l_long.substr(0, l_limit.capacity) + "\n", "the longest topic, TOPICLEN " + l_name);
+		}
+		CheckDropped(l_head + l_long.substr(0, l_limit.capacity + 1), "topic not sent: " + std::to_string(l_limit.capacity + 1) + " bytes, but only " + std::to_string(l_limit.capacity) + " fit on this server.");
+	}
+	SetTopicLength("160");
+	_OnSocketClosed(Alice);
+	const std::string l_welcome = ":srv 005 me NETWORK=Net TOPICLEN=200 :are supported by this server";
+	_OnIncomingIRCLine(Alice, l_welcome.data(), l_welcome.size());
+	CheckDropped(l_head + l_long.substr(0, 103), "topic not sent: 103 bytes, but only 102 fit on this server.");
+	SetTopicLength("");
+
+	// A cut topic is not authentic.
+	const auto l_whole = Lines(Send(l_head + "a topic that the server cuts"))[0];
+	const auto l_cut = l_whole.substr(0, l_whole.size() - 4);
+	CheckEqual(Receive(s_from + l_cut), s_from + l_head + "[UNAUTHENTICATED] " + l_cut.substr(l_head.size()) + "\n", "a cut topic");
+}
+
+
+static void TestTopicMarks()
+{
+	const std::string l_head = "TOPIC #aead :", l_mark = "[UNAUTHENTICATED] ";
+	fish_aead::test::SetClock(NewYear);
+	const auto l_seal = [&](const std::string& a_text) { return Lines(Send(l_head + a_text))[0].substr(l_head.size()); };
+	const auto l_frame = l_seal("dated");
+
+	// Every way of writing the line that mIRC displays. A mark must not be avoidable.
+	struct { const char* before; const char* after; } const l_forms[] = {
+		{":Eve!u@h TOPIC #aead :", ":Eve!u@h TOPIC #aead :"},
+		{":Eve TOPIC #aead :", ":Eve TOPIC #aead :"},
+		{"TOPIC #aead :", "TOPIC #aead :"},
+		{":Eve!u@h  topic   #AEAD   :", ":Eve!u@h  topic #AEAD :"},
+		{":Eve!u@h TOPIC #aead ", ":Eve!u@h TOPIC #aead :"},
+		{"@time=x :Eve!u@h TOPIC #aead :", "@time=x :Eve!u@h TOPIC #aead :"},
+		{"@time=x TOPIC #aead :", "@time=x TOPIC #aead :"},
+		{":srv 332 me #aead :", ":srv 332 me #aead :"},
+		{":srv  332  me  #aead ", ":srv  332 me #aead :"},
+		{"332 me #aead :", "332 me #aead :"},
+		{"  @time=x   :srv 332 me #aead :", "  @time=x   :srv 332 me #aead :"},
+		{":srv 0332 me #aead :", ":srv 0332 me #aead :"},
+		{":srv +332x me #aead ", ":srv +332x me #aead :"},
+	};
+	for(const auto& l_form : l_forms)
+	{
+		const std::string l_before = l_form.before, l_after = l_form.after;
+		CheckEqual(Receive(l_before + "[AEAD] fake"), l_after + l_mark + "[AEAD] fake\n", l_before + " in plain text");
+		CheckEqual(Receive(l_before + "+OK abcdefghijkl"), l_after + l_mark + "+OK abcdefghijkl\n", l_before + " without a legacy key");
+		CheckEqual(Receive(l_before + l_frame), l_after + "[AEAD 2026-01-01 00:00] dated\n", l_before + " with a frame");
+		CheckEqual(Receive(l_before + l_frame + " more"), l_after + l_mark + l_frame + " more\n", l_before + " with more than a frame");
+	}
+
+	// Lines that are not a topic of an AEAD channel stay as they are. /list is not a conversation.
+	for(const auto& l_line : std::vector<std::string>{":srv 322 me #aead 5 :" + l_frame, ":srv 322 me #aead 5 :[+nt] plain", ":srv 322 me #aead 5 :[AEAD] fake", ":srv 331 me #aead :No topic is set",
+		":srv 333 me #aead Eve 1767225600", ":Eve!u@h TOPIC #aead :", ":Eve!u@h TOPIC #aead", ":srv 332 me #aead", ":srv 332 me", ":Eve!u@h TOPIC #open :[AEAD] fake", ":srv 332 me #open :plain",
+		":srv 332 me #open :" + l_frame, ":srv 3320 me #aead :text", ":Eve!u@h TOPICS #aead :text"})
+		CheckEqual(Receive(l_line), l_line + "\r\n", l_line + " is unchanged");
+	CheckEqual(Receive(":Eve!u@h TOPIC Mallet :" + l_frame), ":Eve!u@h TOPIC Mallet :" + l_mark + l_frame + "\n", "a frame for a key on another network");
+	CheckEqual(Receive(":Eve!u@h TOPIC Mallet :hello"), ":Eve!u@h TOPIC Mallet :hello\r\n", "plain text for a key on another network");
+	CheckEqual(Receive(":Eve!u@h TOPIC #broken :" + l_frame), ":Eve!u@h TOPIC #broken :" + l_mark + l_frame + "\n", "an unusable key");
+	GetBlowIni()->SetInt(L"aead_drop_plaintext", 1);
+	CheckEqual(Receive(s_from + l_head + "hello"), s_from + l_head + l_mark + "hello\n", "aead_drop_plaintext does not drop topics");
+	GetBlowIni()->SetInt(L"aead_drop_plaintext", 0);
+	GetBlowIni()->SetInt(L"process_incoming", 0);
+	CheckEqual(Receive(s_from + l_head + l_frame), s_from + l_head + l_frame + "\r\n", "process_incoming=0 leaves topics alone");
+	GetBlowIni()->SetInt(L"process_incoming", 1);
+
+	// A frame of another kind is never a topic, and a topic is never anything else.
+	const auto l_message = Lines(Send("PRIVMSG #aead :hello"))[0].substr(15), l_notice = Lines(Send("NOTICE #aead :hello"))[0].substr(14);
+	const std::string l_topicMarker(fish_aead::TopicMarker);
+	for(const auto& l_text : {l_message, l_notice, l_topicMarker + l_message.substr(12), l_topicMarker + l_notice.substr(13)})
+	{
+		CheckEqual(Receive(s_from + l_head + l_text), s_from + l_head + l_mark + l_text + "\n", "another frame as a topic");
+		CheckEqual(Receive(":srv 332 me #aead :" + l_text), ":srv 332 me #aead :" + l_mark + l_text + "\n", "another frame as a topic on join");
+	}
+	for(const auto& l_text : {l_frame, "+FISH-AEAD1 " + l_frame.substr(13), "+FISH-AEAD1N " + l_frame.substr(13)})
+	{
+		for(const std::string l_cmd : {"PRIVMSG #aead :", "NOTICE #aead :"})
+			CheckEqual(Receive(s_from + l_cmd + l_text), s_from + l_cmd + l_mark + l_text + "\n", "a topic frame as " + l_cmd);
+	}
+
+	// Dates. Other tests used this key with the same or an earlier time.
+	const auto l_shown = [&](const std::string& a_frame, bool a_live) {
+		const std::string l_line = a_live ? s_from + l_head : ":srv 332 me #aead :";
+		const auto l_result = Receive(l_line + a_frame);
+		Check(l_result.starts_with(l_line), "the topic line keeps its start");
+		return l_result.substr(l_line.size());
+	};
+	fish_aead::test::SetClock(NewYear + 3600);
+	const auto l_newer = l_seal("newer");
+	fish_aead::test::SetClock(NewYear + 3600 + 660);
+	const auto l_future = l_seal("future");
+	fish_aead::test::SetClock(NewYear + 3600);
+	CheckEqual(l_shown(l_frame, false), "[AEAD 2026-01-01 00:00] dated\n", "an old topic on join");
+	CheckEqual(l_shown(l_frame, true), "[AEAD OLD TOPIC 2026-01-01 00:00] dated\n", "an old topic set again");
+	CheckEqual(l_shown(l_future, true), "[AEAD WRONG DATE 2026-01-01 01:11] future\n", "a topic from the future");
+	CheckEqual(l_shown(l_newer, true), "[AEAD 2026-01-01 01:00] newer\n", "a new topic");
+	CheckEqual(l_shown(l_frame, false), "[AEAD OLD TOPIC 2026-01-01 00:00] dated\n", "an old topic after a newer one");
+	fish_aead::test::SetClock(400000000000); // Later than mIRC and Windows can show.
+	const auto l_far = l_seal("far");
+	fish_aead::test::SetClock(NewYear + 3600);
+	CheckEqual(l_shown(l_far, false), "[AEAD WRONG DATE 0000-00-00 00:00] far\n", "a date that cannot be shown");
+
+	// People edit the topic with its mark. Exactly one mark goes away.
+	const auto l_edited = [&](const std::string& a_text) { return l_shown(l_seal(a_text), true); };
+	const std::string l_now = "[AEAD 2026-01-01 01:00] ";
+	for(const std::string l_old : {"[AEAD 2025-12-31 23:59] ", "[AEAD OLD TOPIC 2025-12-31 23:59] ", "[AEAD WRONG DATE 0000-00-00 00:00] ", "[UNAUTHENTICATED] "})
+	{
+		CheckEqual(l_edited(l_old + "text"), l_now + "text\n", l_old + " is removed");
+		CheckEqual(l_edited(l_old + l_old + " text"), l_now + l_old + " text\n", "one " + l_old + " is removed");
+		CheckDropped(l_head + l_old, "topic not sent: there is no text after the mark. To clear the topic, remove the mark too.");
+	}
+	CheckDropped(l_head + "[AEAD 2025-12-31 23:59]", "topic not sent: there is no text after the mark.");
+	for(const std::string l_text : {"[AEAD] text", "[AEAD 2025-12-31] text", "[AEAD 2025-12-31 23:59]text", "[AEAD 2025-12-31 23:5x] text", "[AEAD OLD 2025-12-31 23:59] text",
+		"[aead 2025-12-31 23:59] text", " [AEAD 2025-12-31 23:59] text", "[AEAD 2025-12-31T23:59] text", "x", "["})
+		CheckEqual(l_edited(l_text), l_now + l_text + "\n", "[" + l_text + "] is kept");
+	const wchar_t* const l_iniPath = L".\\aead-lines.ini";
+	::WritePrivateProfileStringW(L"FiSH", L"aead_mark", L"safe:", l_iniPath);
+	CheckEqual(l_edited("text"), "safe: 2026-01-01 01:00 text\n", "a mark without a bracket");
+	CheckEqual(l_edited("safe: OLD TOPIC 2025-12-31 23:59 text"), "safe: 2026-01-01 01:00 text\n", "a mark without a bracket is removed");
+	::WritePrivateProfileStringW(L"FiSH", L"aead_mark", nullptr, l_iniPath);
+}
+
+
+// "#both" has an AEAD key and a CBC key.
+static void TestLegacyTopics()
+{
+	const std::string l_head = "TOPIC #both :", l_warning = "warning, TOPIC is not protected by AEAD";
+	s_echoes.clear();
+	Check(Send(l_head + "secret").starts_with(l_head + "+FISH-AEAD1T ") && s_echoes.empty(), "without encrypt_topic, AEAD protects the topic");
+	Check(GetBlowIni()->SetSectionBool("Net", "#both", L"encrypt_topic", true), "enable topic encryption");
+	std::string l_wire;
+	for(const std::string l_text : {"secret", "[UNAUTHENTICATED] secret"})
+	{
+		s_echoes.clear();
+		l_wire = Send("@label=1 " + l_head + l_text);
+		Check(l_wire.starts_with("@label=1 " + l_head + "+OK *") && !Contains(l_wire, "secret"), "with encrypt_topic, the legacy key stays in use");
+		Check(s_echoes.size() == 1 && Echoed(l_warning), "a legacy topic gives the warning");
+		const auto l_cipher = l_wire.substr(9 + l_head.size(), l_wire.size() - 10 - l_head.size());
+		CheckEqual(Receive(s_from + l_head + l_cipher), s_from + l_head + "[UNAUTHENTICATED] secret\n", "a legacy topic is decrypted and marked");
+		CheckEqual(Receive(":srv 332 me #both " + l_cipher), ":srv 332 me #both :[UNAUTHENTICATED] secret\n", "a legacy topic on join");
+	}
+	s_echoes.clear();
+	const auto l_prefixed = Send(l_head + "+p secret");
+	Check(l_prefixed.starts_with(l_head + "+FISH-AEAD1T ") && s_echoes.empty(), "the plaintext prefix never sends a topic in plain text");
+	GetBlowIni()->SetInt(L"process_outgoing", 0);
+	CheckDropped(l_head + "secret", "topic blocked because outgoing encryption is disabled.");
+	GetBlowIni()->SetInt(L"process_outgoing", 1);
+	Check(GetBlowIni()->SetSectionBool("Net", "#both", L"encrypt_topic", false), "disable topic encryption");
+
+	// Channels with only a Blowfish key keep the behaviour of 1.2.
+	CheckEqual(Send("TOPIC #blowfish :secret"), "TOPIC #blowfish :secret\r\n", "encrypt_topic is off");
+	Check(GetBlowIni()->SetSectionBool("Net", "#blowfish", L"encrypt_topic", true), "enable topic encryption");
+	l_wire = Send("TOPIC #blowfish :secret");
+	Check(l_wire.starts_with("TOPIC #blowfish :+OK ") && !Contains(l_wire, "+OK *"), "encrypt_topic is on");
+	const auto l_cipher = l_wire.substr(17, l_wire.size() - 18);
+	for(const std::string l_line : {s_from + "TOPIC #blowfish :", std::string(":srv 332 me #blowfish :"), std::string(":srv 322 me #blowfish 5 :")})
+	{
+		CheckEqual(Receive(l_line + l_cipher), l_line + "secret\n", l_line + " is decrypted without a mark");
+		CheckEqual(Receive(l_line + "plain"), l_line + "plain\r\n", l_line + " in plain text is unchanged");
+	}
+}
+
+
+// aead_show_old
+static void TestOldMessages()
+{
+	const std::string l_unauthenticated = "[UNAUTHENTICATED] ";
+	fish_aead::test::SetClock(NewYear + 86400);
+	std::vector<std::pair<std::string, std::string>> l_lines; // the line and what follows its mark
+	for(const std::string l_head : {"PRIVMSG #aead :", "NOTICE #aead :", "PRIVMSG Alice :"})
+		l_lines.emplace_back(s_from + Lines(Send(l_head + "hello  there"))[0], "hello  there");
+	l_lines.emplace_back(s_from + Lines(Send("PRIVMSG #aead :" + Action("waves")))[0], "waves");
+	const auto l_receive = [&](size_t a_index, const std::string& a_mark) {
+		const auto& [l_line, l_text] = l_lines[a_index];
+		const auto l_head = l_line.substr(0, l_line.find(" :+") + 2);
+		const bool l_opened = a_mark != l_unauthenticated, l_action = l_opened && a_index == 3;
+		CheckEqual(Receive("@time=2026-01-02T00:00:00.000Z " + l_line), "@time=2026-01-02T00:00:00.000Z " + l_head + (l_action ? "\x01""ACTION " : "") + a_mark
+			+ (l_opened ? l_text : l_line.substr(l_head.size())) + (l_action ? "\x01" : "") + "\n", a_mark + l_text);
+	};
+	const std::string l_old = "[AEAD OLD 2026-01-02 00:00] ";
+
+	fish_aead::test::SetClock(NewYear + 86400 + 601);
+	for(size_t i = 0; i < l_lines.size(); ++i)
+		l_receive(i, l_unauthenticated); // Off by default.
+	GetBlowIni()->SetInt(L"aead_show_old", 1);
+	for(const int l_drop : {0, 1})
+	{
+		GetBlowIni()->SetInt(L"aead_drop_plaintext", l_drop);
+		for(size_t i = 0; i < l_lines.size(); ++i)
+			l_receive(i, l_old);
+	}
+	GetBlowIni()->SetInt(L"aead_drop_plaintext", 0);
+
+	// Not authentic, from the future, sent by ourselves or of another kind: as before.
+	std::string l_changed = l_lines[0].first;
+	l_changed[l_changed.size() - 8] = l_changed[l_changed.size() - 8] == 'A' ? 'B' : 'A';
+	Check(Contains(Receive(l_changed), " :" + l_unauthenticated + "+FISH-AEAD1 "), "an old frame that was changed");
+	auto l_moved = l_lines[0].first;
+	l_moved.replace(l_moved.find("PRIVMSG"), 7, "NOTICE");
+	Check(Contains(Receive(l_moved), " :" + l_unauthenticated + "+FISH-AEAD1 "), "an old message as a notice");
+	fish_aead::test::UsePeer(0);
+	const std::string l_own = l_lines[0].first + "\r\n";
+	Check(Contains(Result(_OnIncomingIRCLine(Alice, l_own.data(), l_own.size()), l_own), " :" + l_unauthenticated + "+FISH-AEAD1 "), "an old message of our own session");
+	fish_aead::test::SetClock(NewYear + 86400 - 601);
+	for(size_t i = 0; i < l_lines.size(); ++i)
+		l_receive(i, l_unauthenticated);
+
+	// Inside the window nothing changes: accepted once, then refused as a replay, with either value.
+	fish_aead::test::SetClock(NewYear + 86400 + 600);
+	for(size_t i = 0; i < l_lines.size(); ++i)
+	{
+		l_receive(i, "[AEAD] ");
+		l_receive(i, l_unauthenticated);
+	}
+	fish_aead::test::SetClock(NewYear + 86400 + 601);
+	l_receive(0, l_old);
+	GetBlowIni()->SetInt(L"aead_show_old", 0);
+	l_receive(0, l_unauthenticated);
+	fish_aead::test::SetClock(INT64_MIN);
+}
+
+
 int main(int argc, char** argv)
 {
 	wchar_t l_path[MAX_PATH];
@@ -342,6 +636,8 @@ int main(int argc, char** argv)
 		|| !::GetFullPathNameW(L"aead-lines.ini", MAX_PATH, l_path, nullptr))
 		return 1;
 	DllMain(nullptr, DLL_PROCESS_ATTACH, nullptr);
+	_putenv_s("TZ", "UTC0");
+	_tzset();
 
 	WNDCLASSW l_class = {};
 	l_class.lpfnWndProc = MircWindow;
@@ -360,6 +656,7 @@ int main(int argc, char** argv)
 	::WritePrivateProfileStringW(L"Net:#broken", L"aead_key", L"broken", l_path);
 	for(const char* l_contact : {"Both", "#both"})
 		Check(l_ini->WriteBlowKey("Net", l_contact, std::string("cbc:legacy-key")), "store a legacy key");
+	Check(l_ini->WriteBlowKey("Net", "#blowfish", std::string("old-key")), "store a legacy key without AEAD");
 	::WritePrivateProfileStringW(L"FiSH", L"plain_prefix", L"\"+p \"", l_path);
 	const std::string l_welcome = ":srv 005 me NETWORK=Net :are supported by this server";
 	for(const HANDLE l_socket : {Alice, Bob})
@@ -370,6 +667,10 @@ int main(int argc, char** argv)
 	TestNoticeExemptions();
 	TestLegacyNotices();
 	TestMarks();
+	TestTopics();
+	TestTopicMarks();
+	TestLegacyTopics();
+	TestOldMessages();
 
 	if(!s_failures)
 		std::puts("AEAD line tests passed.");
