@@ -31,10 +31,16 @@ CBC key exchange for those contacts. See [DH1080 key exchange](../usage/key-exch
 About 1 in 250 exchanges with some other clients gives two different keys. See the
 [DH1080 specification](../dh1080.md#known-interoperability-problems). Run the exchange again.
 
-## Messages to channel operators only
+## Messages that are still sent in plain text
 
-Messages to `@#channel` or `+#channel`, for example with `/onotice` or `/omsg`, are **not
-encrypted** with the key of `#channel`. They are sent in plain text.
+- `/omsg` and `/vmsg` on a server without `STATUSMSG` for `@` and `+`. mIRC then sends a private message
+  to each operator or voiced user, and ReefCrypt can only use the keys of those nicks. `/onotice` uses
+  `@#channel` if the server announces `STATUSMSG` or `WALLCHOPS`.
+- Channel names with brackets in another spelling. Many servers treat `#a[b]` and `#a{b}` as the
+  same channel, but a Blowfish key for one is not used for the other. Use the name that you set the
+  key for.
+- With `no_legacy=1`, messages on a server that does not send its network name, or sends another one
+  than the key was stored for.
 
 ## Outgoing messages fail closed
 

@@ -7,7 +7,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | --- | --- | --- |
 | ECB vectors | `tests\test-ecb.ps1` | Known-answer test of the Blowfish ECB code against the vectors of the original FiSH 10 code (`tests\ecb-vectors.inc`). |
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
-| Legacy lines | `tests\test-legacy-lines.ps1` | ECB and CBC lines through both DLLs' code: target lists, long messages, the ECB warning, the `blow.ini` encoding, and the DH1080 test vectors. |
+| Legacy lines | `tests\test-legacy-lines.ps1` | ECB and CBC lines through both DLLs' code: target lists, status targets, unusual line forms, long messages, the ECB warning, the `blow.ini` encoding, and the DH1080 test vectors. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors, state machine, tampering, limits and the verified mark. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
@@ -144,3 +144,5 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S22 | Mircryption's `DH1080_INIT_cbc` is answered with `DH1080_FINISH_cbc`, then an encrypted CBC query both ways. |
 | S23 | Saving a setting keeps the ANSI text of `blow.ini`. |
 | S24 | An ECB message from a contact set to CBC is decrypted, with one local warning. |
+| S27 | `/onotice`, `/omsg`, `@#chan` and `+#chan` use the key of the channel, and `nick@server` the key of the nick. Lines that cannot be encrypted are not sent. |
+| S28 | Without `plain_prefix`, `+p ` is the prefix and `+picard` is encrypted. An empty entry turns the prefix off. |

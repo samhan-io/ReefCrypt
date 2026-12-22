@@ -78,6 +78,24 @@ encrypted when its CBC or ECB mode differs from the mode configured for the cont
 If you set a contact to CBC and it sends an ECB message, ReefCrypt decrypts it and tells you so in
 the active window, once per contact and connection. Usually somebody set the key without `cbc:`.
 
+## Messages to a part of a channel, or to a nick on a server
+
+`/onotice`, `/omsg` and targets such as `@#chan`, `+#chan` or `@+#chan` use the key of `#chan`.
+`Bob@irc.example.org` uses the key of `Bob`. If you set a key for the exact target, that key is used
+instead. `&#chan` can also be a local channel: set a key for `&#chan` itself in that case.
+
+ReefCrypt does not send a message to a target with a key if it cannot encrypt it, and shows why:
+
+- `CPRIVMSG` or `CNOTICE` to a list of nicks
+- `WALLCHOPS`, `WALLHOPS` and `WALLVOICES`. Use `/notice @#chan` instead.
+- `/raw PRIVMSG #chan two words` without a colon in front of the text
+- a notice to `@#chan` if `#chan` has an AEAD key and the notice would not be encrypted with a
+  Blowfish key
+
+For notices to targets with a Blowfish key, this applies only with `encrypt_notice=1`. See the
+[known issues](../troubleshooting/known-issues.md#messages-that-are-still-sent-in-plain-text) for
+messages that are not covered.
+
 ## Long messages
 
 Encryption makes a message longer, and IRC servers cut lines at 512 bytes. ReefCrypt sends a
