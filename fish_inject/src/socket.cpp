@@ -45,15 +45,22 @@ static bool IsTLSHandshakePacket(const char* a_data, size_t a_len)
 }
 
 // Each recipient needs its own engine dispatch: keys and even the engine may differ.
-static std::vector<std::string> SplitPrivmsgRecipients(const std::string& line)
+static std::vector<std::string> SplitRecipients(const std::string& line)
 {
 	size_t command = 0;
 	if (!line.empty() && line[0] == '@')
 		command = line.find_first_not_of(' ', line.find(' '));
-	if (command == std::string::npos || _strnicmp(line.c_str() + command, "PRIVMSG ", 8) != 0)
+	if (command == std::string::npos)
+		return {};
+	size_t targets = command;
+	if (_strnicmp(line.c_str() + command, "PRIVMSG ", 8) == 0)
+		targets += 8;
+	else if (_strnicmp(line.c_str() + command, "NOTICE ", 7) == 0)
+		targets += 7;
+	else
 		return {};
 
-	const size_t first = line.find_first_not_of(' ', command + 8);
+	const size_t first = line.find_first_not_of(' ', targets);
 	const size_t end = line.find(' ', first);
 	const size_t message = line.find_first_not_of(' ', end);
 	if (message == std::string::npos || line[message] != ':' || line.find(',', first) >= end)
@@ -65,9 +72,9 @@ static std::vector<std::string> SplitPrivmsgRecipients(const std::string& line)
 	{
 		const size_t comma = line.find(',', start);
 		const size_t stop = comma < end ? comma : end;
-		if (start == stop)
-			return {}; // Leave malformed recipient lists to the server.
-		lines.push_back(line.substr(0, command + 8) + line.substr(start, stop - start) + " " + line.substr(message));
+		// Skip empty names. Passing such a list on whole would hide its real targets from the engines.
+		if (start != stop)
+			lines.push_back(line.substr(0, targets) + line.substr(start, stop - start) + " " + line.substr(message));
 		start = stop + 1;
 	}
 	return lines;
@@ -237,7 +244,7 @@ bool CSocketInfo::OnSending(bool a_ssl, const char* a_data, size_t a_len)
 
 			INJECT_DEBUG_MSG(l_line);
 
-			auto recipients = SplitPrivmsgRecipients(l_line);
+			auto recipients = SplitRecipients(l_line);
 			if (recipients.empty())
 				recipients.push_back(l_line);
 			size_t modified = 0;

@@ -35,6 +35,14 @@ This file explains all settings and their implications in blow.ini.
 		Default: 0
 		Whether to encrypt notices you send (e.g. /notice MyFriend check this: www.example.org/secret).
 
+	* Name: split_long_messages
+		Value: 0 or 1
+		Default: 1
+		IRC servers cut lines at 512 bytes. With 1, a message, action or notice that is too long
+		for one line after ECB or CBC encryption is sent as several complete messages, cut at a
+		space when possible. Any FiSH client can read them. With 0, it is sent as one line and
+		the recipients lose the end, like in older versions. Topics are never split.
+
 	* Name: mark_encrypted
 		Value: Crypt mark string
 		Default: (no default)
@@ -116,7 +124,8 @@ This file explains all settings and their implications in blow.ini.
 		Default: 0
 		Set to 1 to leave an incoming message encrypted when its CBC or ECB mode
 		differs from the mode configured for the contact. With 0, FiSH uses the
-		mode indicated by the incoming message.
+		mode indicated by the incoming message, and shows a local warning, once per contact
+		and connection, when a contact configured for CBC sends an ECB message.
 
 == Contact sections, e.g. [#chan], [EFNet:#fish10] or [duude] ==
 

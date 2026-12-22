@@ -97,6 +97,7 @@ nav:
       - Getting help: troubleshooting/getting-help.md
   - Security:
       - Security model: security/model.md
+      - DH1080 specification: dh1080.md
       - AEAD v1 specification: fish-aead-v1.md
       - AEAD key exchange specification: fish-aead-keyx-v1.md
       - Reporting a vulnerability: security/reporting.md

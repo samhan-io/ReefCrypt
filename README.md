@@ -130,7 +130,11 @@ ReefCrypt implements Mircryption's CBC mode, as defined here:
 www.donationcoder.com/Software/Mouser/mircryption/extra_cbcinfo.php
 
 ReefCrypt retains FiSH 10’s DH1080 negotiation for CBC. CBC is enabled
-automatically when both clients support this negotiation.
+automatically when both clients support this negotiation. ReefCrypt also answers Mircryption's
+own `DH1080_INIT_cbc`. The protocol is described in [docs/dh1080.md](docs/dh1080.md).
+
+Messages that are too long for one IRC line after encryption are sent as several complete
+messages. Set `split_long_messages=0` in blow.ini to turn this off.
 
 There are however at least three broken DH1080 implementations that take the remainder of
 the string in `DH1080_(INIT|FINISH)` instead of splitting at space characters:
@@ -200,11 +204,13 @@ that cannot be converted without changing the input.
 FiSH 10 documented an incompatibility with AdMuncher because both integrate with mIRC.
 If you encounter this conflict, whitelist mirc.exe in AdMuncher.
 
-If you continue to use your old blow.ini file, and have been using a non-ANSI-compatible crypt
-mark (such as the default middot "·"), using any right click menu from within mIRC will convert
-your blow.ini file from ANSI to UTF-8 which will effectively destroy ReefCrypt's ability to
-properly read the crypt mark.
-The suggested workaround is using $chr(183) instead of "·".
+Before version 1.3, some entries of the right click menu converted an ANSI blow.ini file to UTF-8,
+which broke a crypt mark such as the middot "·" and the keys of contacts with accented names.
+ReefCrypt 1.3 keeps the encoding. If your file was already converted, set the mark again from the
+menu, and set the keys of contacts with accented names again.
+
+Messages to `@#channel` or `+#channel` (for example `/onotice` and `/omsg`) are not encrypted
+with the key of `#channel`. They are sent in plain text.
 
 When using psyBNC's multi-network feature (network prefixes), it's VITAL that you define one of
 your networks as "main network". Otherwise, psyBNC won't send a NETWORK name when connecting
@@ -217,7 +223,3 @@ and no global key is used instead). mIRC shows "*** ReefCrypt: message to <targe
 ## THE FUTURE
 
 * Clean up/fix/improve .mrc file
-* A feature that tries to avoid sending truncated fish messages and splits the message into
-	several lines automatically (with an option to turn it off).
-* Add support for Micryption's DH1080_INIT_cbc and DH1080_FINISH_cbc method.
-* Make a DH1080 specs document

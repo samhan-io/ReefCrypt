@@ -15,6 +15,7 @@ EXPORTS
 	FiSH_EncryptMsg10
 	INI_GetBool
 	INI_SetBool
+	INI_SetString
 	INI_GetSectionBool
 	INI_SetSectionBool
 	NetworkDebugInfo

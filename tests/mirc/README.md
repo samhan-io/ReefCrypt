@@ -76,6 +76,11 @@ interoperate.
 | S17 | Long AEAD messages arrive complete, in order, in several messages, also when mIRC cuts the line itself. |
 | S18 | `/FiSH.checkupdate` against a local web server: newer, same, older and pre-release versions, and unusable answers. |
 | S19 | `/FiSH.listkeys` with a few hundred keys, without key material or changes to `blow.ini`, and the full and simple menus of a query window. |
+| S20 | A NOTICE to several channels is encrypted for each of them with its own key and mode. |
+| S21 | Long ECB and CBC messages and actions arrive complete and in order in several messages. `split_long_messages=0` sends one line. |
+| S22 | Mircryption's `DH1080_INIT_cbc` is answered with `DH1080_FINISH_cbc`, then an encrypted CBC query both ways. |
+| S23 | Saving a setting keeps the ANSI text of `blow.ini`. |
+| S24 | An ECB message from a contact set to CBC is decrypted, with one local warning. |
 
 Every scenario uses unique markers. After each scenario the wire log is searched and
 any marker found in a client-to-server line is a `FAIL`, except the deliberate `+p`

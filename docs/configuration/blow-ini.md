@@ -42,6 +42,7 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `plain_prefix` | text, in quotes | `"+p "` | Messages that start with this prefix are sent without encryption. Put the value in quotes so the trailing space is kept. Case-sensitive. See [Plaintext prefix](../usage/plaintext-prefix.md). |
 | `encrypt_action` | 0 or 1 | 0 | Encrypt actions you send (`/me`). |
 | `encrypt_notice` | 0 or 1 | 0 | Encrypt notices you send. |
+| `split_long_messages` | 0 or 1 | 1 | Send an ECB or CBC message, action or notice that is too long for one IRC line as several complete messages. Any FiSH client can read them. With 0, it is sent as one line and the server cuts off the end. Topics are never split. |
 | `mark_encrypted` | text | none | A short string added to decrypted messages so you can tell them from plain ones. You can use `$chr(N)` and `$+`. |
 | `mark_position` | 0, 1 or 2 | 0 | Where `mark_encrypted` goes: 1 appends, 2 prepends, 0 turns the mark off. |
 | `aead_mark` | text | `[AEAD]` | Mark and a space put in front of every message that was authenticated and decrypted with an `aead_key`. Cannot be turned off; an empty value uses the default. `mark_encrypted` and `mark_position` do not apply to AEAD messages. |
@@ -52,7 +53,7 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `MyIP_service` | URL or host name | none | Used by the *Show public IP* menu entry and `/FiSH.showmyip`. Examples: `checkip.dyndns.org`, `iplookup.flashfxp.com`, `ip4.me`, `www.ipchicken.com`, `ifconfig.me`. |
 | `no_legacy` | 0 or 1 | 0 | Faster, but breaks compatibility with old `blow.ini` files. See below. Needs a restart of mIRC. |
 | `enforce_max_key_length` | 0 or 1 | 1 | Limit ECB keys to 56 bytes. See [Keys and modes](../usage/keys-and-modes.md). |
-| `strict_cipher_mode` | 0 or 1 | 0 | Leave an incoming message encrypted when its CBC or ECB mode differs from the mode configured for the contact. With 0, ReefCrypt uses the mode that the message indicates. |
+| `strict_cipher_mode` | 0 or 1 | 0 | Leave an incoming message encrypted when its CBC or ECB mode differs from the mode configured for the contact. With 0, ReefCrypt uses the mode that the message indicates, and warns once per contact and connection when a CBC contact sends ECB. |
 
 ### `no_legacy`
 
@@ -83,8 +84,8 @@ mark_encrypted=" 12$chr(183)"
 ;mark_encrypted="12> "
 ```
 
-To avoid an ANSI/UTF-8 problem with the default middot, use `$chr(183)` as above. See
-[Known issues](../troubleshooting/known-issues.md).
+Use `$chr(183)` instead of a middot, as above: it works in ANSI and in UTF-8 files. The menu entry
+*Set encryption marker* does this for you. See [Known issues](../troubleshooting/known-issues.md).
 
 ## Contact sections
 

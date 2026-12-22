@@ -196,6 +196,36 @@ bool CBlowIni::SetInt(const wchar_t* a_key, int a_value) const
 }
 
 
+bool CBlowIni::SetString(const std::string& a_key, const std::string& a_value) const
+{
+	if(a_key.empty() || a_key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") != std::string::npos
+		|| a_value.find_first_of("\r\n") != std::string::npos || !Utf8Validate(a_value.c_str()))
+		return false;
+
+	std::wstring l_value = UnicodeFromCp(CP_UTF8, a_value);
+	if(a_key == "mark_encrypted")
+	{
+		// The $chr(N) form reads back the same from an ANSI and from a UTF-8 file.
+		std::wstring l_escaped;
+		for(const wchar_t l_char : l_value)
+		{
+			if(l_char >= 0xD800 && l_char <= 0xDFFF)
+				return false; // $chr(N) stops at 65535.
+			if(l_char < 0x7F)
+				l_escaped += l_char;
+			else
+				l_escaped += L"$chr(" + std::to_wstring(static_cast<unsigned>(l_char)) + L")";
+		}
+		l_value.swap(l_escaped);
+	}
+	else if(UnicodeFromCp(CP_ACP, UnicodeToCp(CP_ACP, l_value)) != l_value)
+		return false;
+
+	// This API changes one entry and keeps the encoding of the file, unlike mIRC's /writeini.
+	return (::WritePrivateProfileStringW(INI_SECTION, UnicodeFromCp(CP_UTF8, a_key).c_str(), l_value.c_str(), m_iniPath.c_str()) != FALSE);
+}
+
+
 std::string CBlowIni::FixContactName(const std::string& a_name)
 {
 	std::string l_result;

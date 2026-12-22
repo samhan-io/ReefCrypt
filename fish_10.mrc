@@ -247,6 +247,13 @@ alias FiSH.removeaeadkey {
   else echo -a ReefCrypt could not remove the AEAD key for %target $+ .
 }
 
+; Settings in blow.ini are written by the DLL. /writeini would convert an ANSI file to UTF-8,
+; which breaks the encryption marker and the sections of contacts with accented names.
+alias -l fish10.ini.set {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) return
+  if ($dll(%FiSH_dll,INI_SetString,$1-) != ok) echo -a ReefCrypt could not save $1 $+ . Check that blow.ini is writable and that Windows can store these characters.
+}
+
 alias -l fish10.plain.prefix {
   var %prefix = $readini(%blow_ini,n,FiSH,plain_prefix)
   if (%prefix == $null) return $+(+p,$chr(32))
@@ -260,7 +267,7 @@ alias FiSH.prefix {
     return
   }
   ; Quote the value so Windows' INI API preserves the trailing separator.
-  writeini -n $qt(%blow_ini) FiSH plain_prefix $qt($noqt($1-) $+ $chr(32))
+  fish10.ini.set plain_prefix $qt($noqt($1-) $+ $chr(32))
 }
 
 alias FiSH.showmyip {
@@ -339,15 +346,17 @@ alias FiSH.DH1080_INIT {
 }
 
 on ^*:NOTICE:DH1080_*:?:{
-  if (($1 !== DH1080_INIT) && ($1 !== DH1080_FINISH)) return
+  if (($1 !== DH1080_INIT) && ($1 !== DH1080_FINISH) && ($1 !== DH1080_INIT_cbc)) return
   if (!$fish10.dh.peer.valid($nick)) return
-  if (!$regex($1-,/^DH1080_(?:INIT|FINISH) [A-Za-z0-9+\/]+(?: CBC)?\z/)) || (!$fish10.dh.public.valid($2)) {
+  if (!$regex($1-,/^DH1080_(?:(?:INIT|FINISH) [A-Za-z0-9+\/]+(?: CBC)?|INIT_cbc [A-Za-z0-9+\/]+)\z/)) || (!$fish10.dh.public.valid($2)) {
     echo -a ReefCrypt ignored an invalid DH1080 public key from $nick $+ .
     return
   }
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   haltdef
-  fish10.dh.receive $nick $1 $2 $iif($3 === CBC,1,0)
+  ; Mircryption asks for CBC with DH1080_INIT_cbc and only understands DH1080_FINISH_cbc as the answer.
+  if ($1 === DH1080_INIT_cbc) fish10.dh.receive $nick DH1080_INIT $2 1 _cbc
+  else fish10.dh.receive $nick $1 $2 $iif($3 === CBC,1,0)
 }
 
 alias -l fish10.dh.receive {
@@ -383,7 +392,7 @@ alias -l fish10.dh.receive {
   }
   if (%pending != $null) hdel reefcrypt.fish.pending %item
   .timer $+ $fish10.dh.timer($1) off
-  if ($2 === DH1080_INIT) .notice $1 DH1080_FINISH %public $iif($4 == 1,CBC)
+  if ($2 === DH1080_INIT) .notice $1 DH1080_FINISH $+ $5 %public $iif($4 == 1 && $5 == $null,CBC)
   echo -a ReefCrypt established an $iif($4 == 1,CBC,ECB) key with $1 $+ .
 }
 
@@ -895,12 +904,12 @@ alias -l fish10.menu.prefix {
 }
 
 alias -l fish10.menu.prefix.off {
-  if ($hget(reefcrypt.fish.runtime,initialized)) writeini -n $qt(%blow_ini) FiSH plain_prefix $qt($null)
+  fish10.ini.set plain_prefix $qt($null)
 }
 
 alias -l fish10.menu.marker {
   var %mark = $input(Enter a marker for encrypted messages.,e,$active,ReefCrypt,$noqt($readini(%blow_ini,n,FiSH,mark_encrypted)))
-  if (%mark != $null) writeini -n $qt(%blow_ini) FiSH mark_encrypted $qt(%mark)
+  if (%mark != $null) fish10.ini.set mark_encrypted $qt(%mark)
 }
 
 ; [On]/[Off] labels for menu items.
@@ -1001,9 +1010,9 @@ menu status,channel,query,nicklist {
   ..Disable plaintext prefix:fish10.menu.prefix.off
   ..Set encryption marker:fish10.menu.marker
   ..Incoming marker
-  ...After message:writeini -n $qt(%blow_ini) FiSH mark_position 1
-  ...Before message:writeini -n $qt(%blow_ini) FiSH mark_position 2
-  ...Off:writeini -n $qt(%blow_ini) FiSH mark_position 0
+  ...After message:fish10.ini.set mark_position 1
+  ...Before message:fish10.ini.set mark_position 2
+  ...Off:fish10.ini.set mark_position 0
   ..Outgoing marker $fish10.flag(%mark_outgoing)
   ...After message:set %mark_outgoing On | set %mark_style 1
   ...Before message:set %mark_outgoing On | set %mark_style 2

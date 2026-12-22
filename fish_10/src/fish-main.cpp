@@ -8,6 +8,7 @@
 #include "mircsendmessageapi.h"
 #include <cctype>
 #include <cstring>
+#include <set>
 #include <thread>
 #include <openssl/crypto.h>
 
@@ -30,6 +31,8 @@ static std::shared_ptr<CBlowIni> GetBlowIni()
 
 
 std::map<HANDLE, std::string> s_socketMap;
+// Contacts whose ECB messages were already reported on a connection. Uses s_socketMapLock.
+static std::set<std::pair<HANDLE, std::string>> s_ecbWarnings;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
 static HWND s_mircWindow = nullptr;
@@ -89,6 +92,32 @@ static void EchoToMirc(const std::string& a_text)
 	if(!l_api.Connect() || !l_api.SendCommand("/echo -ac highlight " + a_text))
 		::OutputDebugStringA("ReefCrypt: could not echo an error message to mIRC.\n");
 }
+
+
+// Names from IRC go into an mIRC command: keep a safe subset only.
+static std::string SafeName(std::string_view a_name)
+{
+	std::string l_name;
+	for(const char c : a_name)
+		l_name += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
+	return l_name;
+}
+
+
+// Messages are readable in either mode, so without this a CBC contact that sends ECB goes unnoticed.
+static void WarnEcbFromCbcContact(HANDLE a_socket, const std::string& a_contact, std::string_view a_sender)
+{
+	std::string l_contact = a_contact;
+	for(char& c : l_contact)
+		c = static_cast<char>(tolower(static_cast<unsigned char>(c)));
+	::EnterCriticalSection(&s_socketMapLock);
+	const bool l_first = s_ecbWarnings.emplace(a_socket, l_contact).second;
+	::LeaveCriticalSection(&s_socketMapLock);
+	if(l_first)
+		EchoToMirc("*** ReefCrypt: " + SafeName(a_sender) + " sent a message in ECB mode, but the key for " + SafeName(a_contact)
+			+ " is set to CBC. ECB is weaker. To use CBC, the sender has to set the key with cbc: in front.");
+}
+
 
 static char* DropAeadMessage(const char* a_reason)
 {
@@ -510,6 +539,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	std::string l_newMsg;
 
 	const bool l_messageCbc = !l_message.empty() && l_message[0] == '*';
+	const bool l_weakerMode = l_cbc && !l_messageCbc;
 	if(l_messageCbc != l_cbc && l_ini->GetBool(L"strict_cipher_mode", false))
 		return nullptr;
 	l_cbc = l_messageCbc;
@@ -517,6 +547,9 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		l_message.erase(0, 1);
 
 	int l_decryptionResult = blowfish_decrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
+
+	if(l_weakerMode && l_decryptionResult >= 0 && (l_cmd_type == CMD_PRIVMSG || l_cmd_type == CMD_ACTION || l_cmd_type == CMD_NOTICE))
+		WarnEcbFromCbcContact(a_socket, l_contact, std::string_view(l_line).substr(1, l_line.find_first_of("! ") - 1));
 
 	if(l_decryptionResult == 0)
 	{
@@ -626,6 +659,11 @@ static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_
 }
 
 
+// Reserve space for the server's :nick!user@host prefix on a relayed line.
+// Message tags have their own IRCv3 budget outside this length.
+static constexpr size_t RelayPrefixAllowance = 128;
+
+
 static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
 {
 	const auto l_line = WithoutIrcTerminator(a_line);
@@ -720,9 +758,6 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 		|| (!l_hasColon && l_plaintext.find(' ') != std::string_view::npos))
 		return l_reject("unsupported IRC message format.");
 
-	// Reserve space for the server's :nick!user@host prefix on a relayed line.
-	// Message tags have their own IRCv3 budget outside this length.
-	constexpr size_t RelayPrefixAllowance = 128;
 	// mIRC cuts very long input into separate lines before they get here. Blocking one of
 	// them would still deliver the others, so send a long line as several messages.
 	constexpr size_t MaxMessagesPerLine = 4;
@@ -750,14 +785,20 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 }
 
 
+// Longest plaintext whose ECB or CBC ciphertext, with the CBC marker, fits in a_length characters.
+static size_t LegacyPlaintextCapacity(bool a_cbc, size_t a_length)
+{
+	if(!a_cbc)
+		return a_length / 12 * 8; // Each 8-byte block becomes 12 characters.
+	// "*", then Base64 of an 8-byte IV block and the 8-byte blocks of the text.
+	const size_t l_blocks = a_length > 0 ? (a_length - 1) / 4 * 3 / 8 : 0;
+	return l_blocks > 1 ? (l_blocks - 1) * 8 : 0;
+}
+
+
 static char* SuppressFailedEncryption(const std::string& a_target, const char* a_reason)
 {
-	// The target is attacker-influenced text going into an mIRC command: keep a safe subset only.
-	std::string l_safeTarget;
-	for(const char c : a_target)
-		l_safeTarget += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
-
-	const std::string l_msg = "*** ReefCrypt: message to " + l_safeTarget + " NOT sent: " + a_reason;
+	const std::string l_msg = "*** ReefCrypt: message to " + SafeName(a_target) + " NOT sent: " + a_reason;
 	::OutputDebugStringA(("ReefCrypt: " + l_msg + "\n").c_str());
 	EchoToMirc(l_msg);
 	// An empty replacement tells the injector to drop the line.
@@ -935,16 +976,28 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	}
 	else
 	{
-		blowfish_encrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
-		if(l_newMsg.empty())
-			return SuppressFailedEncryption(l_target, "encryption failed");
+		const std::string l_before = l_line.substr(0, l_msgPos + 2) + (l_cmd_type == CMD_ACTION ? "\x01""ACTION +OK " : "+OK ");
+		const std::string l_after = l_cmd_type == CMD_ACTION ? "\x01\n" : "\n";
 
-		l_newMsg =
-			l_tag +
-			l_line.substr(0, l_msgPos + 2) +
-			(l_cmd_type == CMD_ACTION ? "\x01""ACTION +OK " : "+OK ") +
-			std::string(l_cbc ? "*" : "") + l_newMsg +
-			(l_cmd_type == CMD_ACTION ? "\x01\n" : "\n");
+		// The server cuts lines at 512 bytes, which loses the end of a long message. Send it as
+		// several complete messages instead. A topic is a single value and cannot be split.
+		constexpr size_t MaxMessagesPerLine = 8;
+		const size_t l_overhead = l_before.size() + l_after.size() + 1 + RelayPrefixAllowance;
+		const size_t l_capacity = l_overhead < 512 ? LegacyPlaintextCapacity(l_cbc, 512 - l_overhead) : 0;
+		std::vector<std::string_view> l_parts;
+		if(l_message.size() <= l_capacity || l_cmd_type == CMD_TOPIC || !l_ini->GetBool(L"split_long_messages", true)
+			|| !fish_aead::SplitPlaintext(l_message, l_capacity, MaxMessagesPerLine, l_parts))
+			l_parts.assign(1, l_message); // It fits, or a cut message is better than none.
+
+		// Encrypt every part before sending any, so that a failure never leaves half a message.
+		for(const auto l_part : l_parts)
+		{
+			std::string l_encrypted;
+			blowfish_encrypt_auto(l_cbc, std::string(l_part), l_encrypted, l_blowKey);
+			if(l_encrypted.empty())
+				return SuppressFailedEncryption(l_target, "encryption failed");
+			l_newMsg += l_tag + l_before + (l_cbc ? "*" : "") + l_encrypted + l_after;
+		}
 	}
 
 	char* szResult = new char[l_newMsg.size() + 1];
@@ -966,6 +1019,7 @@ void _OnSocketClosed(HANDLE a_socket)
 {
 	::EnterCriticalSection(&s_socketMapLock);
 	s_socketMap.erase(a_socket);
+	std::erase_if(s_ecbWarnings, [a_socket](const auto& a_entry) { return a_entry.first == a_socket; });
 	::LeaveCriticalSection(&s_socketMapLock);
 }
 
@@ -1755,6 +1809,18 @@ MIRC_DLL_EXPORT(INI_SetBool)
 	}
 
 	return MIRC_RET_HALT;
+}
+
+
+// in: "<key> <value>" for [FiSH], out: "ok" or "error"
+MIRC_DLL_EXPORT(INI_SetString)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const string_vector l_data = SplitString(data, " ", 2);
+	const bool l_success = l_data.size() == 2 && GetBlowIni()->SetString(l_data[0], l_data[1]);
+	strcpy_s(data, s_maxMircReturnBytes, l_success ? "ok" : "error");
+	return MIRC_RET_DATA_RETURN;
 }
 
 
