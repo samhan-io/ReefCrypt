@@ -16,6 +16,7 @@ EXPORTS
 	INI_GetBool
 	INI_SetBool
 	INI_SetString
+	FiSH_GetPlainPrefix
 	INI_GetSectionBool
 	INI_SetSectionBool
 	NetworkDebugInfo

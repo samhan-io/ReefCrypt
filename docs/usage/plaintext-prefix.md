@@ -20,7 +20,8 @@ next message.
 
 Or use *ReefCrypt > Preferences > Set plaintext prefix*. To turn the prefix off, use
 *Disable plaintext prefix*. In `blow.ini` this is the `plain_prefix` option. It is evaluated
-case-sensitively.
+case-sensitively. If the entry is missing, the prefix is `+p ` with the space, so a message such as
+`+picard` is encrypted. If the entry is empty, there is no prefix.
 
 !!! warning "Not for AEAD targets"
     On a target with an [AEAD key](aead.md) the prefix does not produce a plain message.

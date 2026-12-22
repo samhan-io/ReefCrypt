@@ -8,7 +8,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | ECB vectors | `tests\test-ecb.ps1` | Known-answer test of the Blowfish ECB code against the vectors of the original FiSH 10 code (`tests\ecb-vectors.inc`). |
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
 | Key list | `tests\test-key-list.ps1` | What `/FiSH.listkeys` reports for each kind of `blow.ini` section, that no key is returned and `blow.ini` is not changed, and the `FiSH_ListKeys10` export of the built `fish_10.dll` (`-FishDir`, default `Release`). |
-| Legacy lines | `tests\test-legacy-lines.ps1` | ECB and CBC lines through both DLLs' code: target lists, long messages, the ECB warning, the `blow.ini` encoding, and the DH1080 test vectors. |
+| Legacy lines | `tests\test-legacy-lines.ps1` | ECB and CBC lines through both DLLs' code: target lists, status targets, unusual line forms, long messages, the ECB warning, the `blow.ini` encoding, and the DH1080 test vectors. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD lines | `tests\test-aead-lines.ps1` | AEAD messages, actions and notices as IRC lines: what is sealed, blocked, marked or passed on unchanged. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors of both exchanges, state machines, tampering, removed offers, limits and the verified mark. |
@@ -151,6 +151,8 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S24 | An ECB message from a contact set to CBC is decrypted, with one local warning. |
 | S25 | AEAD actions: `/me` and `/describe` both ways, also long ones, look like messages on the wire. An older peer shows them as text starting with `* `. |
 | S26 | AEAD notices both ways, to operators and to several channels. A Blowfish key with `encrypt_notice=1` stays in use, and a faked `[AEAD]` notice is marked. An older peer sees ciphertext. |
+| S27 | `/onotice`, `/omsg`, `@#chan` and `+#chan` use the key of the channel, and `nick@server` the key of the nick. Lines that cannot be encrypted are not sent. |
+| S28 | Without `plain_prefix`, `+p ` is the prefix and `+picard` is encrypted. An empty entry turns the prefix off. |
 | S30 | Hybrid key exchange: same code on both sides, both users told that ML-KEM was used, sixteen public paced notices even with a legacy key, its duration, a cancel that stops the parts, `/fishdebug`. |
 | S31 | Hybrid client and an older `-PeerBuild`, in both directions: the 1.2 exchange, and the user is told. Before 1.2: a timeout. `aead_keyx_hybrid=require` stops the exchange. |
 | S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |

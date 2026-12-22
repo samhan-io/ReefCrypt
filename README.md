@@ -209,8 +209,8 @@ which broke a crypt mark such as the middot "·" and the keys of contacts with a
 ReefCrypt 1.3 keeps the encoding. If your file was already converted, set the mark again from the
 menu, and set the keys of contacts with accented names again.
 
-Messages to `@#channel` or `+#channel` (for example `/onotice` and `/omsg`) are not encrypted
-with the key of `#channel`. They are sent in plain text.
+On servers without `STATUSMSG`, mIRC sends `/omsg` as private messages to the operators. They are
+encrypted only for operators whose nick has a key.
 
 When using psyBNC's multi-network feature (network prefixes), it's VITAL that you define one of
 your networks as "main network". Otherwise, psyBNC won't send a NETWORK name when connecting

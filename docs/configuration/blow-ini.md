@@ -41,7 +41,7 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `process_outgoing` | 0 or 1 | 1 | Encrypt outgoing messages. You will generally not want to turn this off. |
 | `plain_prefix` | text, in quotes | `"+p "` | Messages that start with this prefix are sent without encryption. Put the value in quotes so the trailing space is kept. Case-sensitive. See [Plaintext prefix](../usage/plaintext-prefix.md). |
 | `encrypt_action` | 0 or 1 | 0 | Encrypt actions you send (`/me`). Contacts with an AEAD key always get encrypted actions. |
-| `encrypt_notice` | 0 or 1 | 0 | Encrypt notices you send with the Blowfish key. For contacts with an AEAD key, see `aead_notice`. |
+| `encrypt_notice` | 0 or 1 | 0 | Encrypt notices you send with the Blowfish key. For contacts with an AEAD key, see `aead_notice`. Key exchange notices are never encrypted: one word that starts with `DH` and contains `_`, such as `DH1080_INIT`, then a space and data. |
 | `split_long_messages` | 0 or 1 | 1 | Send an ECB or CBC message, action or notice that is too long for one IRC line as several complete messages. Any FiSH client can read them. With 0, it is sent as one line and the server cuts off the end. Topics are never split. |
 | `mark_encrypted` | text | none | A short string added to decrypted messages so you can tell them from plain ones. You can use `$chr(N)` and `$+`. |
 | `mark_position` | 0, 1 or 2 | 0 | Where `mark_encrypted` goes: 1 appends, 2 prepends, 0 turns the mark off. |

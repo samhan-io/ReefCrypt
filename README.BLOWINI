@@ -34,8 +34,10 @@ This file explains all settings and their implications in blow.ini.
 	* Name: encrypt_notice
 		Value: 0 or 1
 		Default: 0
-		Whether to encrypt notices you send (e.g. /notice MyFriend check this: www.example.org/secret)
-		with the blowfish key. For contacts with an aead_key, see aead_notice.
+		Whether to encrypt notices you send (e.g. /notice MyFriend check this: www.example.org/secret).
+		Key exchange notices are never encrypted: one word that starts with DH and contains "_",
+		such as DH1080_INIT, then a space and data.
+		For contacts with an aead_key, see aead_notice.
 
 	* Name: split_long_messages
 		Value: 0 or 1

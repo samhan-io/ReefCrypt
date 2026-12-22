@@ -1189,6 +1189,65 @@ try {
         [void](Clear-QueryKeys)
     }
 
+    # ---- 27
+    $checksTargets = Test-Export $Build 'text of several words needs a colon in front'
+    Scenario 'S27 targets that share a key' {
+        if (-not $checksTargets) { Report SKIP 'alice build looks up @#chan literally'; return }
+        if (-not (Join-Chan '#ops')) { Report FAIL 'both clients joined #ops'; return }
+        foreach ($i in $A, $B) { if (-not (Set-LegacyKey $i '#ops' 'cbc:opskey')) { Report FAIL "$($i.Nick) stored the key"; return } }
+        # mIRC sends nothing for /onotice and /omsg unless somebody else is an operator.
+        [void](Invoke-Mc $A "/mode #ops +o $($B.Nick)")
+        if (-not (Wait-Until { (Invoke-Mc $A ('$nick(#ops,' + $B.Nick + ',o)') -Eval) -match '^[1-9]' } 5)) { Report FAIL 'bob is not an operator'; return }
+        foreach ($c in @('/onotice #ops', 'NOTICE', '@#ops'), @('/omsg #ops', 'PRIVMSG', '@#ops'), @('/notice +#ops', 'NOTICE', '+#ops'), @('/msg @#ops', 'PRIVMSG', '@#ops'), @('/describe @#ops', 'PRIVMSG', '@#ops')) {
+            $m = New-Marker 'ops'; $w0 = @(Get-WireOut).Count
+            [void](Send-Expect "$($c[0]) arrives decrypted" $A "$($c[0]) hello $m" $B "(TEXT|NOTICE|ACTION) Alice .*$m")
+            $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (PRIVMSG|NOTICE|WALLCHOPS) ' })
+            if ($w.Count -eq 1 -and $w[0] -match (' ' + $c[1] + ' ' + [regex]::Escape($c[2]) + ' :(\x01ACTION )?\+OK \*')) { Report PASS "$($c[0]) is encrypted for $($c[2])" }
+            else { Report FAIL "$($c[0]) on the wire: $($w -join ' / ')" }
+        }
+        # The test server does not deliver these, so only the sent line counts.
+        if (-not (Set-LegacyKey $A 'Carol' 'carolkey')) { Report FAIL 'alice stored the key for Carol'; return }
+        foreach ($c in @('/msg Carol@irc.example.org hello', 'PRIVMSG Carol@irc.example.org :\+OK '), @('/raw PRIVMSG #ops', 'PRIVMSG #ops :\+OK \*'), @('/raw :Alice PRIVMSG  #ops  :hello', 'PRIVMSG +#ops +:\+OK \*')) {
+            $m = New-Marker 'form'; $w0 = @(Get-WireOut).Count
+            [void](Invoke-Mc $A "$($c[0]) $m")
+            [void](Wait-Until { @(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' }).Count -ge 1 } 5)
+            $w = @(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' })
+            if ($w.Count -eq 1 -and $w[0] -match $c[1]) { Report PASS "$($c[0]) is encrypted" } else { Report FAIL "$($c[0]) on the wire: $($w -join ' / ')" }
+        }
+        $m = New-Marker 'cnotice'; $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A "/raw CNOTICE Carol,Dave #ops :hello $m")
+        [void](Invoke-Mc $A "/raw WALLCHOPS #ops :hello $m")
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net #opsaead $('5a' * 32)" + ')') -Eval)
+        [void](Invoke-Mc $A "/notice @#opsaead hello $m")
+        Start-Sleep -Milliseconds 800
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (C?NOTICE|WALLCHOPS) ' -and $_ -notmatch ':\+FISH-AEAD1 ' })
+        if (-not $w) { Report PASS 'CNOTICE to a list, WALLCHOPS and a notice to @#chan with an AEAD key are not sent in plaintext' } else { Report FAIL "on the wire: $($w -join ' / ')" }
+    }
+
+    # ---- 28
+    Scenario 'S28 missing plain_prefix' {
+        if (-not $checksTargets) { Report SKIP 'alice build loses the space of the default prefix'; return }
+        if (-not (Join-Chan '#prefix')) { Report FAIL 'both clients joined #prefix'; return }
+        foreach ($i in $A, $B) { if (-not (Set-LegacyKey $i '#prefix' 'prefixkey')) { Report FAIL "$($i.Nick) stored the key"; return } }
+        $ini = Join-Path $A.Dir 'blow.ini'; $latin = [Text.Encoding]::Latin1
+        $before = [IO.File]::ReadAllText($ini, $latin)
+        $shown = { [void](Invoke-Mc $A '/FiSH.prefix'); Invoke-Mc $A '$strip($line($active,$line($active,0)))' -Eval }
+        try {
+            [IO.File]::WriteAllText($ini, ($before -replace '(?m)^plain_prefix=.*\r?\n', ''), $latin)
+            $m = New-Marker 'picard'; [void](Send-Expect 'without an entry, "+picard" is encrypted' $A "/msg #prefix +picard $m" $B "TEXT Alice #prefix \+picard $m")
+            $m = New-Marker 'plain' -Plain; $w0 = @(Get-WireOut).Count
+            [void](Send-Expect 'without an entry, "+p " sends plain text' $A "/msg #prefix +p $m" $B "TEXT Alice #prefix $m")
+            if (Wire-Since $w0 | Where-Object { $_ -match "PRIVMSG #prefix :$m" }) { Report PASS 'the prefix is removed' } else { Report FAIL 'the plain message is not on the wire' }
+            $s = & $shown; if ($s -match 'plaintext prefix is "\+p ?"') { Report PASS 'mIRC shows the default' } else { Report FAIL "mIRC shows '$s'" }
+            foreach ($empty in 'plain_prefix=', 'plain_prefix=""') {
+                [IO.File]::WriteAllText($ini, ($before -replace '(?m)^plain_prefix=[^\r\n]*', $empty), $latin)
+                $m = New-Marker 'off'; [void](Send-Expect "$empty turns the prefix off" $A "/msg #prefix +p $m" $B "TEXT Alice #prefix \+p $m")
+                $s = & $shown; if ($s -match 'plaintext prefix is ""') { Report PASS "mIRC shows $empty as empty" } else { Report FAIL "mIRC shows '$s'" }
+            }
+        }
+        finally { [IO.File]::WriteAllText($ini, $before, $latin) }
+    }
+
     # ---------------------------------------------------------- hybrid key exchange (1.3)
     # ---- 30
     Scenario 'S30 hybrid key exchange' {

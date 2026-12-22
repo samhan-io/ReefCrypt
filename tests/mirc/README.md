@@ -83,6 +83,8 @@ interoperate.
 | S24 | An ECB message from a contact set to CBC is decrypted, with one local warning. |
 | S25 | AEAD actions: `/me` and `/describe` both ways, also long ones, look like messages on the wire. An older peer shows them as text starting with `* `. |
 | S26 | AEAD notices both ways, to operators and to several channels. A Blowfish key with `encrypt_notice=1` stays in use, and a faked `[AEAD]` notice is marked. An older peer sees ciphertext. |
+| S27 | `/onotice`, `/omsg`, `@#chan` and `+#chan` use the key of the channel, and `nick@server` the key of the nick. Lines that cannot be encrypted are not sent. |
+| S28 | Without `plain_prefix`, `+p ` is the prefix and `+picard` is encrypted. An empty entry turns the prefix off. |
 | S30 | Hybrid key exchange: same code on both sides, both users told that ML-KEM was used, sixteen public paced notices even with a legacy key, its duration, a cancel that stops the parts, `/fishdebug`. |
 | S31 | Hybrid client and an older `-PeerBuild`, in both directions: the 1.2 exchange, and the user is told. Before 1.2: a timeout. `aead_keyx_hybrid=require` stops the exchange. |
 | S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |

@@ -211,10 +211,9 @@ class Client(threading.Thread):
         for target in args[0].split(","):
             msg = f":{self.prefix()} {cmd} {target} :{args[1]}"
             with lock:
-                # A message to @#chan is for the operators. Everyone gets it here.
-                chan = target.lstrip("@+")
-                if chan[:1] in ("#", "&"):
-                    ch = channels.get(chan.lower())
+                if target[:1] in "#&@+":
+                    # @#chan and +#chan (STATUSMSG) reach everybody here, not only operators.
+                    ch = channels.get(target.lower().lstrip("@+"))
                     if ch:
                         for m in ch["members"]:
                             if m != self.nick.lower():
@@ -253,8 +252,17 @@ class Client(threading.Thread):
                     clients[m].send(msg)
 
     def c_MODE(self, args):
-        if args and args[0][:1] in "#&":
+        if not args or args[0][:1] not in "#&":
+            return
+        if len(args) == 1:
             self.num("324", args[0], "+nt")
+            return
+        # Any mode change is announced and nothing is checked or stored.
+        with lock:
+            ch = channels.get(args[0].lower())
+            if ch:
+                for m in ch["members"]:
+                    clients[m].send(f":{self.prefix()} MODE {ch['name']} {' '.join(args[1:])}")
 
     def c_WHO(self, args):
         self.num("315", args[0] if args else "*", ":End of /WHO list.")

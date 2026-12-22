@@ -147,10 +147,15 @@ bool CBlowIni::IsWritable() const
 
 std::wstring CBlowIni::GetStringW(const wchar_t* a_key, const wchar_t* a_default) const
 {
+	// Windows removes trailing spaces from the default, so "+p " would become "+p".
+	// Ask for a value that no profile contains, and return the default as it is.
+	static constexpr wchar_t NotFound[] = L"\x01";
 	wchar_t l_buf[4096] = {0};
 
-	::GetPrivateProfileStringW(INI_SECTION, a_key, a_default, l_buf, 4095, m_iniPath.c_str());
+	::GetPrivateProfileStringW(INI_SECTION, a_key, NotFound, l_buf, 4095, m_iniPath.c_str());
 
+	if(!std::wcscmp(l_buf, NotFound))
+		return a_default ? a_default : L"";
 	return l_buf;
 }
 
