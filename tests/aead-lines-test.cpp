@@ -356,6 +356,9 @@ static void TestMarks()
 		const std::string l_line = l_form.line, l_end = Contains(l_line, "Thu") ? "Thu :(Eve!u@h) [AEAD] fake\n" : "[AEAD] fake\n";
 		CheckEqual(Receive(l_line), l_form.shown + l_mark + l_end, l_line);
 	}
+	CheckEqual(Receive(s_from + "PRIVMSG me :\x01""sound a.wav [AEAD] fake\x01"), s_from + "PRIVMSG me :\x01""ACTION " + l_mark + "a.wav [AEAD] fake\x01\n", "a sound request, which mIRC shows as an action");
+	for(const std::string l_line : {":Carl!u@h PRIVMSG me :\x01""SOUND a.wav text\x01", ":Alice!u@h PRIVMSG me :\x01""SOUNDS a.wav text\x01", ":Alice!u@h NOTICE me :\x01""SOUND a.wav text\x01", ":Alice!u@h PRIVMSG me :\x01VERSION\x01"})
+		CheckEqual(Receive(l_line), l_line + "\r\n", l_line + " is unchanged");
 	CheckEqual(Receive(":Alice!u@h NOTICE word"), ":Alice!u@h NOTICE * :" + l_mark + "word\n", "a notice with only one word");
 	CheckEqual(Receive("TOP\rIC #aead :fake"), "TOPIC #aead :" + l_mark + "fake\n", "a CR in a topic line");
 	// mIRC ignores what follows a NUL. The result still ends the line.

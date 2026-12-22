@@ -936,6 +936,12 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 				l_action = "\x01""ACTION ";
 				l_text.erase(0, l_action.size());
 			}
+			else if(!_strnicmp(l_text.c_str(), "\x01""SOUND ", 7))
+			{
+				// mIRC shows "SOUND file text" as an action with this text. Show the file name too, behind the mark.
+				l_action = "\x01""ACTION ";
+				l_text.erase(0, 7);
+			}
 			else if(l_text.starts_with('\x01'))
 				return nullptr; // Leave other CTCP requests to mIRC.
 			return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + l_leading + l_action
