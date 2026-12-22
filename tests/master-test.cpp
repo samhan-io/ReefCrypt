@@ -816,6 +816,14 @@ static void TestDamagedFiles()
 		Check(!FileExists(l_path), "no new file with open keys");
 	}
 
+	s_context = "no file yet";
+	{
+		const std::wstring l_path = s_folder + L"\\fresh.ini";
+		const CBlowIni l_ini(l_path);
+		Check(l_ini.GetMasterState() == State::Off && l_ini.KeyState("Net", "nobody") == "none" && l_ini.KeyState("", "nobody") == "none", "no key");
+		Check(l_ini.WriteBlowKey("Net", "x", std::string("secret")) && l_ini.KeyState("Net", "x") == "legacy", "the first key is written");
+	}
+
 	s_context = "OpenSSL without Argon2id";
 	{
 		fish_master::test::SetArgon2Available(0);

@@ -1061,7 +1061,10 @@ std::string CBlowIni::KeyState(const std::string& a_network, const std::string& 
 {
 	const auto l_lock = LockKeys();
 	std::vector<wchar_t> l_names;
-	if(ReadSectionNames(l_names, 1024 * 1024) != NamesResult::Ok)
+	const NamesResult l_result = ReadSectionNames(l_names, 1024 * 1024);
+	if(l_result == NamesResult::Missing && GetMasterState() == MasterState::Off)
+		return "none"; // There is no blow.ini before the first key.
+	if(l_result != NamesResult::Ok)
 		return "unknown";
 	const bool l_aead = HasAeadKeyForTarget(a_contact);
 	bool l_legacy = false;
