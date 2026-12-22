@@ -28,6 +28,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 #include "fish-inject-engine.h"
@@ -515,6 +516,8 @@ std::string PrepareMessageIni()
 	IniWrite(ini, "FiSH", "encrypt_notice", "1");
 	IniWrite(ini, "FiSH", "encrypt_action", "1");
 	IniWrite(ini, "FiSH", "enforce_max_key_length", "0");
+	// One line per message, as before 1.3, so that lines can be compared byte for byte.
+	IniWrite(ini, "FiSH", "split_long_messages", "0");
 	IniWrite(ini, "FiSH", "plain_prefix", "+p ");
 	IniWrite(ini, "#compat", "encrypt_topic", "1");
 	IniWrite(ini, (std::string(Network) + ":#compat").c_str(), "encrypt_topic", "1");
@@ -806,6 +809,29 @@ void CheckExport(const std::vector<std::string>& a_fields)
 	}
 }
 
+// With the default settings a long message may take several lines. Each must be a complete message
+// for a client that knows nothing about splitting, and together they must give the whole text.
+void CheckSplit(const Checker& a_checker, const std::string& a_id, const std::string& a_line, const std::string& a_key,
+	bool a_cbc, const std::string& a_text)
+{
+	IniWrite(a_checker.messageIni, "FiSH", "split_long_messages", "1");
+	std::istringstream sent(EngineLine(true, Socket(Network), a_line));
+	IniWrite(a_checker.messageIni, "FiSH", "split_long_messages", "0");
+	std::string joined, line;
+	while(std::getline(sent, line))
+	{
+		std::string payload = Payload(line);
+		const size_t start = payload.find("+OK ");
+		if(start == std::string::npos)
+			return Result(false, a_id + " send split", Printable(line));
+		payload.erase(0, start);
+		if(payload.back() == 0x01)
+			payload.pop_back();
+		joined += ExportDecrypt(a_key, a_cbc, payload);
+	}
+	Expect(a_id + " send split", joined, a_text);
+}
+
 void CheckLine(Checker& a_checker, const std::vector<std::string>& a_fields)
 {
 	const std::string& id = a_fields[1];
@@ -836,6 +862,8 @@ void CheckLine(Checker& a_checker, const std::vector<std::string>& a_fields)
 		const bool shaped = again.size() == out.size() && again.find("+OK *") != std::string::npos;
 		Result(shaped, id + " send shape", shaped ? std::string() : "got [" + Printable(again) + "]");
 	}
+	if(text.size() > 200)
+		CheckSplit(a_checker, id, OutgoingLine(kind, target, text), key, cbc, text);
 }
 
 // Open a recorded AEAD frame as the peer receives it. Frames older than a few minutes are
