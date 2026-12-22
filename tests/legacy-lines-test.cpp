@@ -262,6 +262,121 @@ static void TestLongMessages()
 }
 
 
+static std::string Encrypted(const std::string& a_text, const std::string& a_key, bool a_cbc)
+{
+	std::string l_cipher;
+	blowfish_encrypt_auto(a_cbc, a_text, l_cipher, a_key);
+	return (a_cbc ? "+OK *" : "+OK ") + l_cipher;
+}
+
+
+static void TestEcbWarning()
+{
+	const std::string l_from = ":Eve`!u@h PRIVMSG #cbc :";
+	const std::string l_ecb = Encrypted("hello", "cbc-key", false);
+	s_echoes.clear();
+	{
+		Connection l_irc(3);
+		Check(l_irc.Receive(l_from + Encrypted("hello", "cbc-key", true)) == l_from + "hello\n" && s_echoes.empty(), "CBC from a CBC contact is silent");
+		Check(l_irc.Receive(":Eve!u@h PRIVMSG #ecb :" + Encrypted("hello", "ecb-key", true)) == ":Eve!u@h PRIVMSG #ecb :hello\n"
+			&& s_echoes.empty(), "CBC from an ECB contact is silent");
+		Check(l_irc.Receive(":Eve!u@h TOPIC #cbc :" + l_ecb) == ":Eve!u@h TOPIC #cbc :hello\n" && s_echoes.empty(), "an ECB topic is silent");
+		Check(l_irc.Receive(":Eve!u@h PRIVMSG #cbc :plain") == ":Eve!u@h PRIVMSG #cbc :plain\r\n" && s_echoes.empty(), "plaintext is silent");
+		Check(l_irc.Receive(l_from + l_ecb) == l_from + "hello\n", "an ECB message is shown as before");
+		Check(s_echoes.size() == 1 && Contains(s_echoes[0], "Eve? sent a message in ECB mode, but the key for #cbc is set to CBC"), "ECB from a CBC contact warns");
+		Check(l_irc.Receive(":Bob!u@h NOTICE #CBC :" + l_ecb) == ":Bob!u@h NOTICE #CBC :hello\n" && s_echoes.size() == 1, "the warning comes once per contact");
+
+		GetBlowIni()->SetInt(L"strict_cipher_mode", 1);
+		SetKey("Dan", "cbc:cbc-key");
+		const std::string l_dan = ":Dan!u@h PRIVMSG me :";
+		Check(l_irc.Receive(l_dan + l_ecb) == l_dan + l_ecb + "\r\n" && s_echoes.size() == 1, "strict_cipher_mode leaves ECB encrypted");
+		GetBlowIni()->SetInt(L"strict_cipher_mode", 0);
+		Check(l_irc.Receive(l_dan + l_ecb) == l_dan + "hello\n" && s_echoes.size() == 2, "each contact has its own warning");
+	}
+	Connection l_irc(3);
+	l_irc.Receive(l_from + l_ecb);
+	Check(s_echoes.size() == 3, "a new connection warns again");
+}
+
+
+static std::string ReadIni()
+{
+	std::string l_bytes;
+	FILE* l_file = nullptr;
+	if(!_wfopen_s(&l_file, s_iniPath, L"rb"))
+	{
+		for(int c; (c = std::fgetc(l_file)) != EOF;)
+			l_bytes += static_cast<char>(c);
+		std::fclose(l_file);
+	}
+	return l_bytes;
+}
+
+
+static std::string SetIni(const std::string& a_setting)
+{
+	char l_data[MIRC_PARAM_DATA_LENGTH_LOW];
+	strcpy_s(l_data, a_setting.c_str());
+	return INI_SetString(nullptr, nullptr, l_data, nullptr, FALSE, FALSE) == MIRC_RET_DATA_RETURN ? l_data : "halt";
+}
+
+
+static void TestIniEncoding()
+{
+	// The same profile as an ANSI file (middot B7, e acute E9) and as a UTF-8 file.
+	for(const bool l_utf8 : {false, true})
+	{
+		const std::string l_dot = l_utf8 ? "\xC2\xB7" : "\xB7", l_name = l_utf8 ? "[#caf\xC3\xA9]" : "[#caf\xE9]";
+		const std::string l_comment = "; " + l_dot + " comment\r\n";
+		const std::string l_start = l_comment + "[FiSH]\r\nno_legacy=" + (l_utf8 ? "1" : "0") + "\r\nmark_encrypted=\" " + l_dot + "\"\r\n";
+		const std::string l_end = l_name + "\r\nkey=abc\r\n";
+		FILE* l_file = nullptr;
+		if(_wfopen_s(&l_file, s_iniPath, L"wb"))
+			return Check(false, "create the test profile");
+		std::fputs((l_start + "mark_position=1\r\nplain_prefix=\"+p \"\r\n" + l_end).c_str(), l_file);
+		std::fclose(l_file);
+		GetBlowIni()->SetIniPath(s_iniPath);
+		const std::string l_kind = l_utf8 ? "UTF-8 file: " : "ANSI file: ";
+
+		Check(IniMark(*GetBlowIni(), L"mark_encrypted") == " \xC2\xB7", l_kind + "the existing mark is read");
+		Check(SetIni("mark_position 2") == "ok" && SetIni("plain_prefix \"PLAIN \"") == "ok", l_kind + "settings are written");
+		Check(ReadIni() == l_start + "mark_position=2\r\nplain_prefix=\"PLAIN \"\r\n" + l_end, l_kind + "every other byte is unchanged");
+		Check(GetBlowIni()->GetString(L"plain_prefix") == "PLAIN " && GetBlowIni()->GetInt(L"mark_position") == 2
+			&& IniMark(*GetBlowIni(), L"mark_encrypted") == " \xC2\xB7", l_kind + "the settings read back");
+
+		Check(SetIni("mark_encrypted \" \x03""12\xC2\xB7\xE2\x9C\x93\"") == "ok"
+			&& IniMark(*GetBlowIni(), L"mark_encrypted") == " \x03""12\xC2\xB7\xE2\x9C\x93", l_kind + "a new mark with any characters reads back");
+		Check(Contains(ReadIni(), "$chr(183)$chr(10003)\"") && Contains(ReadIni(), l_name) && ReadIni().starts_with(l_comment),
+			l_kind + "the mark is stored as $chr codes");
+
+		const std::string l_before = ReadIni();
+		Check(SetIni("plain_prefix \"\xE2\x9C\x93 \"") == "error" && SetIni("mark_encrypted \xF0\x9F\x98\x80") == "error"
+			&& SetIni("mark_encrypted \xB7") == "error" && SetIni("bad=key x") == "error" && SetIni("mark_position") == "error"
+			&& ReadIni() == l_before, l_kind + "text that cannot be stored is refused");
+		Check(SetIni("plain_prefix \"\"") == "ok" && GetBlowIni()->GetString(L"plain_prefix", L"+p ").empty(), l_kind + "the prefix can be turned off");
+	}
+}
+
+
+// The test vectors of docs/dh1080.md, computed independently of this implementation.
+static void TestDh1080()
+{
+	const std::string l_private = "AJ4L0ybmmpp0aL6DrTOrOA1yoaAggc++icA1q2uUCRhlDs3hXheRr4xxdF8RUG2MI77SzkB/BeIL2Vcu7qoB8hLUSCGTPK/DgPR5VB3tN6q5nIfuzuVuoxTuC7p5EcyAE31le6uYaLD2DG7/yLwyBIaEcM6FBHzB/sulHZk6QeGzqQ7CpvnrA";
+	Check(DH1080_Compute(l_private, "Z72xw5tr+cG4AToLGho7kk2isa+FMCthbZYtgE/aJpKoNRya0gQmMXKYNVTLaS7HnFuk9DLfjaF7MdRmlu0WEnoFTCeOLbSM+WfRVaYRPMtsVoCaqALzEhIxocKfNJDYTkQ3LfC39550Ad7NafYYWMxeKD9JzY43Y1gqymRpTcjs+B5DVsZOA")
+		== "X5n2EeqDWSQveh/PaSu8NeNgs6sEGzSTgRDpqugzmKE", "DH1080 test vector");
+	Check(DH1080_Compute(l_private, "qveWYvzYdiaPlQsV4AyBzI5QxHn0/C9/Ra/WpdiwDjhnE1VtSn48yCZcuQXO6DDXxh+DnN/wJ+MnBrTlNGXeg3vBWErs7UDH91bT5W9nBCjn5RSjrJMsJ4IwtM8gV0SFxfqD/PpHFC3IzU9LSbz409L2PigFLp5isyup4TSDMPt5R7IGYHkCA")
+		== "/aPVQ0mthFnQKX6Rp/IoZ2qIpILMcoTBHWwU4uE393M", "DH1080 test vector with a short secret");
+	const std::string l_zero(180, 'A'), l_prime = "++ECLiPSE+is+proud+to+present+latest+FiSH+release+featuring+even+more+security+for+you+++shouts+go+out+to+TMG+for+helping+to+generate+this+cool+sophie+germain+prime+number++++/C32";
+	for(const std::string& l_bad : {l_zero + "A", l_zero.substr(0, 179) + "BA", l_prime + "KA", l_prime + "LA"})
+		Check(DH1080_Compute(l_private, l_bad).empty(), "public keys 0, 1, p-1 and p are refused");
+
+	std::string l_priv1, l_pub1, l_priv2, l_pub2;
+	Check(DH1080_Generate(l_priv1, l_pub1) && DH1080_Generate(l_priv2, l_pub2) && l_pub1.size() == 181 && l_pub1.back() == 'A',
+		"DH1080 keys have 181 characters");
+	Check(DH1080_Compute(l_priv1, l_pub2) == DH1080_Compute(l_priv2, l_pub1), "both sides get the same key");
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -287,6 +402,9 @@ int wmain(int argc, wchar_t** argv)
 
 	TestNoticeTargets();
 	TestLongMessages();
+	TestEcbWarning();
+	TestIniEncoding();
+	TestDh1080();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");

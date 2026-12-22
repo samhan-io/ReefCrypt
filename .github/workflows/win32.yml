@@ -29,6 +29,10 @@ jobs:
         shell: pwsh
         run: ./tests/test-legacy-scope.ps1
 
+      - name: Test legacy lines
+        shell: pwsh
+        run: ./tests/test-legacy-lines.ps1
+
       - name: Compile both ReefCrypt DLLs
         shell: pwsh
         run: |
