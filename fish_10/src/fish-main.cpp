@@ -626,6 +626,11 @@ static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_
 }
 
 
+// Reserve space for the server's :nick!user@host prefix on a relayed line.
+// Message tags have their own IRCv3 budget outside this length.
+static constexpr size_t RelayPrefixAllowance = 128;
+
+
 static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
 {
 	const auto l_line = WithoutIrcTerminator(a_line);
@@ -720,9 +725,6 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 		|| (!l_hasColon && l_plaintext.find(' ') != std::string_view::npos))
 		return l_reject("unsupported IRC message format.");
 
-	// Reserve space for the server's :nick!user@host prefix on a relayed line.
-	// Message tags have their own IRCv3 budget outside this length.
-	constexpr size_t RelayPrefixAllowance = 128;
 	// mIRC cuts very long input into separate lines before they get here. Blocking one of
 	// them would still deliver the others, so send a long line as several messages.
 	constexpr size_t MaxMessagesPerLine = 4;
@@ -747,6 +749,17 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(!l_sealed)
 		return DropAeadMessage("message could not be encrypted.");
 	return CopyIrcLine(l_lines);
+}
+
+
+// Longest plaintext whose ECB or CBC ciphertext, with the CBC marker, fits in a_length characters.
+static size_t LegacyPlaintextCapacity(bool a_cbc, size_t a_length)
+{
+	if(!a_cbc)
+		return a_length / 12 * 8; // Each 8-byte block becomes 12 characters.
+	// "*", then Base64 of an 8-byte IV block and the 8-byte blocks of the text.
+	const size_t l_blocks = a_length > 0 ? (a_length - 1) / 4 * 3 / 8 : 0;
+	return l_blocks > 1 ? (l_blocks - 1) * 8 : 0;
 }
 
 
@@ -935,16 +948,28 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	}
 	else
 	{
-		blowfish_encrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
-		if(l_newMsg.empty())
-			return SuppressFailedEncryption(l_target, "encryption failed");
+		const std::string l_before = l_line.substr(0, l_msgPos + 2) + (l_cmd_type == CMD_ACTION ? "\x01""ACTION +OK " : "+OK ");
+		const std::string l_after = l_cmd_type == CMD_ACTION ? "\x01\n" : "\n";
 
-		l_newMsg =
-			l_tag +
-			l_line.substr(0, l_msgPos + 2) +
-			(l_cmd_type == CMD_ACTION ? "\x01""ACTION +OK " : "+OK ") +
-			std::string(l_cbc ? "*" : "") + l_newMsg +
-			(l_cmd_type == CMD_ACTION ? "\x01\n" : "\n");
+		// The server cuts lines at 512 bytes, which loses the end of a long message. Send it as
+		// several complete messages instead. A topic is a single value and cannot be split.
+		constexpr size_t MaxMessagesPerLine = 8;
+		const size_t l_overhead = l_before.size() + l_after.size() + 1 + RelayPrefixAllowance;
+		const size_t l_capacity = l_overhead < 512 ? LegacyPlaintextCapacity(l_cbc, 512 - l_overhead) : 0;
+		std::vector<std::string_view> l_parts;
+		if(l_message.size() <= l_capacity || l_cmd_type == CMD_TOPIC || !l_ini->GetBool(L"split_long_messages", true)
+			|| !fish_aead::SplitPlaintext(l_message, l_capacity, MaxMessagesPerLine, l_parts))
+			l_parts.assign(1, l_message); // It fits, or a cut message is better than none.
+
+		// Encrypt every part before sending any, so that a failure never leaves half a message.
+		for(const auto l_part : l_parts)
+		{
+			std::string l_encrypted;
+			blowfish_encrypt_auto(l_cbc, std::string(l_part), l_encrypted, l_blowKey);
+			if(l_encrypted.empty())
+				return SuppressFailedEncryption(l_target, "encryption failed");
+			l_newMsg += l_tag + l_before + (l_cbc ? "*" : "") + l_encrypted + l_after;
+		}
 	}
 
 	char* szResult = new char[l_newMsg.size() + 1];
