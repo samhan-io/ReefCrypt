@@ -60,10 +60,11 @@ public:
 		return m_socket.GetSendBuffer();
 	}
 
-	std::string Receive(const std::string& a_line)
+	std::string Receive(const std::string& a_line) { return ReceiveRaw(a_line + "\r\n"); }
+
+	std::string ReceiveRaw(const std::string& a_data)
 	{
-		const std::string l_raw = a_line + "\r\n";
-		m_socket.OnReceiving(false, l_raw.data(), l_raw.size());
+		m_socket.OnReceiving(false, a_data.data(), a_data.size());
 		return m_socket.ReadFromRecvBuffer(65536);
 	}
 
@@ -553,6 +554,40 @@ static void TestLineForms()
 }
 
 
+static void TestReceivedForms()
+{
+	Connection l_irc(9);
+	const std::string l_text = Encrypted("hello", "ecb-key", false);
+	// mIRC displays these, so they are decrypted like the usual form.
+	struct { const char* before; const char* after; } const l_forms[] = {
+		{":Eve!u@h PRIVMSG #ecb :", ":Eve!u@h PRIVMSG #ecb :"}, {"@time=x :Eve!u@h PRIVMSG #ecb :", "@time=x :Eve!u@h PRIVMSG #ecb :"},
+		{"  :Eve!u@h PRIVMSG #ecb :", ":Eve!u@h PRIVMSG #ecb :"}, {" :srv 332 me #ecb :", ":srv 332 me #ecb :"}, {"@time=x NOTICE #ecb :", "@time=x NOTICE #ecb :"},
+		{":Eve!u@h PRI\rVMSG #ecb :", ":Eve!u@h PRIVMSG #ecb :"}, {"\r:Eve!u@h TOPIC #ecb :", ":Eve!u@h TOPIC #ecb :"}};
+	for(const auto& l_form : l_forms)
+		Check(l_irc.Receive(l_form.before + l_text) == l_form.after + std::string("hello\n"), std::string("received: ") + l_form.before);
+
+	// Without a key every line stays as it is, byte for byte, and lines stay separate.
+	using namespace std::string_literals;
+	std::string l_all, l_out;
+	for(const auto& l_line : {":Eve!u@h PRIVMSG #open :text  "s, " :Eve!u@h PRIVMSG #open :text"s, "PRIVMSG #open :text"s, "NOTICE AUTH :*** hello"s, ":srv NOTICE :text"s, "PING :srv"s, ""s, " "s, "@a"s, "@a "s, "@a=b NOTICE me :x"s,
+		":Eve!u@h PRI\rVMSG #open :a\rb"s, ":Eve!u@h PRIVMSG #open :a\0b"s, ":Eve!u@h PRIVMSG #ecb :a\0+OK b"s, ":-psyBNC!psyBNC@l PRIVMSG me :Thu :(Eve!u@h) text"s, ":Eve!u@h PRIVMSG me,#open :text"s, ":Eve!u@h PRIVMSG +me :\x01""action text\x01"s})
+	{
+		Check(l_irc.Receive(l_line) == l_line + "\r\n", "received without a key: " + l_line);
+		l_all += l_line + "\n";
+	}
+	// The same lines ended by LF only, and split in every packet size.
+	for(size_t l_size : {1, 2, 7, 64, 4096})
+	{
+		l_out.clear();
+		for(size_t i = 0; i < l_all.size(); i += l_size)
+			l_out += l_irc.ReceiveRaw(l_all.substr(i, l_size));
+		Check(l_out == l_all, "lines in packets of " + std::to_string(l_size) + " bytes");
+	}
+	const std::string l_raw = " :Eve!u@h PRIVMSG #ecb :" + l_text + "\0x\n:Eve!u@h PRIVMSG #open :next\n"s;
+	Check(l_irc.ReceiveRaw(l_raw) == ":Eve!u@h PRIVMSG #ecb :hello\n:Eve!u@h PRIVMSG #open :next\n", "a NUL does not join two lines");
+}
+
+
 static void TestKeyExchangeNotices()
 {
 	Connection l_irc(7);
@@ -619,6 +654,7 @@ int wmain(int argc, wchar_t** argv)
 	TestTargetNames();
 	TestAeadTargets();
 	TestLineForms();
+	TestReceivedForms();
 	TestKeyExchangeNotices();
 	TestPlainPrefix();
 	TestIniEncoding();

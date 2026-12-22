@@ -320,18 +320,77 @@ static void TestMarks()
 		{":Alice PRIVMSG me :[AEAD] fake", ":Alice PRIVMSG me :"},
 		{":Alice!u@h privmsg #aead  :[AEAD] fake", ":Alice!u@h privmsg #aead :"},
 		{":Alice!u@h PRIVMSG @+#aead :[AEAD] fake", ":Alice!u@h PRIVMSG @+#aead :"},
+		// Spaces in front, with and without tags. No source: mIRC shows a notice of the server.
+		{" :Alice!u@h PRIVMSG #aead :[AEAD] fake", ":Alice!u@h PRIVMSG #aead :"},
+		{"   :Alice!u@h NOTICE me [AEAD] fake", ":Alice!u@h NOTICE me :"},
+		{" @time=x   :Alice!u@h privmsg  me :[AEAD] fake", "@time=x :Alice!u@h privmsg me :"},
+		{"@time=x   :Alice!u@h PRIVMSG me :[AEAD] fake", "@time=x   :Alice!u@h PRIVMSG me :"},
+		{"@ :Alice!u@h PRIVMSG me :[AEAD] fake", "@ :Alice!u@h PRIVMSG me :"},
+		{"NOTICE #aead :[AEAD] fake", "NOTICE #aead :"},
+		{"  notice  #aead [AEAD] fake", "notice #aead :"},
+		{"@time=x NOTICE #aead :[AEAD] fake", "@time=x NOTICE #aead :"},
+		{"PRIVMSG #aead :[AEAD] fake", "PRIVMSG #aead :"},
+		// A notice without a target is shown as one to the user.
+		{":Alice!u@h NOTICE :[AEAD] fake", ":Alice!u@h NOTICE * :"},
+		{":Alice!u@h NOTICE  :[AEAD] fake", ":Alice!u@h NOTICE * :"},
+		// Targets that mIRC shows in the query window or the status window.
+		{":Alice!u@h NOTICE * :[AEAD] fake", ":Alice!u@h NOTICE * :"},
+		{":Alice!u@h PRIVMSG +me :[AEAD] fake", ":Alice!u@h PRIVMSG +me :"},
+		{":Alice!u@h PRIVMSG @me :[AEAD] fake", ":Alice!u@h PRIVMSG @me :"},
+		{":Alice!u@h PRIVMSG me,#open :[AEAD] fake", ":Alice!u@h PRIVMSG me,#open :"},
+		{":Eve!u@h PRIVMSG me,#aead :[AEAD] fake", ":Eve!u@h PRIVMSG me,#aead :"},
+		{":Eve!u@h NOTICE %#aead,me :[AEAD] fake", ":Eve!u@h NOTICE %#aead,me :"},
+		// The psyBNC log format is for private messages, and anybody can use that nick.
+		{":-psyBNC!psyBNC@l PRIVMSG #aead :[AEAD] fake", ":-psyBNC!psyBNC@l PRIVMSG #aead :"},
+		{":-psyBNC!psyBNC@l PRIVMSG #aead :Thu :(Eve!u@h) [AEAD] fake", ":-psyBNC!psyBNC@l PRIVMSG #aead :"},
+		{":Alice!u@h PRIVMSG #aead :\x01""action [AEAD] fake", ":Alice!u@h PRIVMSG #aead :\x01""ACTION "},
+		// mIRC removes every CR.
+		{":Alice!u@h PRI\rVMSG #aead :[AEAD] fake", ":Alice!u@h PRIVMSG #aead :"},
+		{":Alice!u@h PRIVMSG #ae\rad :[AEAD] fake", ":Alice!u@h PRIVMSG #aead :"},
+		{":Al\rice!u@h NOTICE me :[AEAD]\r fake\r", ":Alice!u@h NOTICE me :"},
+		{"\r\r:Alice!u@h PRIVMSG me :[AEAD] fake", ":Alice!u@h PRIVMSG me :"},
+		{"@time=x \r:Alice!u@h PRIVMSG me :[AEAD] fake", "@time=x :Alice!u@h PRIVMSG me :"},
 	};
 	for(const auto& l_form : l_forms)
-		CheckEqual(Receive(l_form.line), l_form.shown + l_mark + "[AEAD] fake\n", l_form.line);
+	{
+		const std::string l_line = l_form.line, l_end = Contains(l_line, "Thu") ? "Thu :(Eve!u@h) [AEAD] fake\n" : "[AEAD] fake\n";
+		CheckEqual(Receive(l_line), l_form.shown + l_mark + l_end, l_line);
+	}
+	CheckEqual(Receive(":Alice!u@h NOTICE word"), ":Alice!u@h NOTICE * :" + l_mark + "word\n", "a notice with only one word");
+	CheckEqual(Receive("TOP\rIC #aead :fake"), "TOPIC #aead :" + l_mark + "fake\n", "a CR in a topic line");
+	// mIRC ignores what follows a NUL. The result still ends the line.
+	using namespace std::string_literals;
+	CheckEqual(Receive(":Alice!u@h PRIVMSG #aead :fake\0 more"s), ":Alice!u@h PRIVMSG #aead :" + l_mark + "fake\n", "a NUL in the text");
+	for(const auto& l_line : {":Alice!u@h PRI\0VMSG #aead :fake"s, "\0:Alice!u@h PRIVMSG #aead :fake"s, ":srv NOTICE me :x\0:Alice!u@h PRIVMSG #aead :fake"s, ":srv NOTICE me :x\r:Alice!u@h PRIVMSG #aead :fake"s,
+		":Carl!u@h PRIVMSG #op\ren :x"s, " :Carl!u@h PRIVMSG #open :x"s, "@time=x NOTICE me :x"s, ":Carl!u@h NOTICE :x"s, "NOTICE x"s, " "s, "@time=x"s, "@time=x "s, "\r"s, "\0"s})
+		CheckEqual(Receive(l_line), l_line + "\r\n", "a line that shows no message in an AEAD conversation is unchanged");
+	for(const size_t l_size : {600, 5000, 9000, 100000})
+	{
+		const std::string l_text(l_size, 'x'), l_tag = "@t=" + l_text + " ";
+		CheckEqual(Receive(s_from + "PRIVMSG #aead :" + l_text), s_from + "PRIVMSG #aead :" + l_mark + l_text + "\n", "a long line");
+		CheckEqual(Receive(l_tag + s_from + "PRIVMSG #aead :fake"), l_tag + s_from + "PRIVMSG #aead :" + l_mark + "fake\n", "long tags");
+	}
+	// The same forms with a real frame are opened.
+	struct { const char* before; const char* after; const char* command; } const l_sealed[] = {
+		{" :Bob!u@h PRIVMSG #aead ", ":Bob!u@h PRIVMSG #aead :", "PRIVMSG"}, {"@a=b NOTICE #aead :", "@a=b NOTICE #aead :", "NOTICE"},
+		{":Bob!u@h PRI\rVMSG #aead :", ":Bob!u@h PRIVMSG #aead :", "PRIVMSG"}, {"NOTICE #aead :", "NOTICE #aead :", "NOTICE"}};
+	for(const auto& l_form : l_sealed)
+	{
+		const std::string l_head = std::string(l_form.command) + " #aead :";
+		const auto l_frame = Lines(Send(l_head + "hello"))[0].substr(l_head.size());
+		CheckEqual(Receive(l_form.before + l_frame), l_form.after + std::string("[AEAD] hello\n"), std::string(l_form.before) + " with a frame");
+		CheckEqual(Receive(l_form.before + l_frame), l_form.after + l_mark + l_frame + "\n", std::string(l_form.before) + " with a replayed frame");
+	}
 	CheckEqual(Receive(":Alice!u@h NOTICE me :+OK abcdefghijkl"), ":Alice!u@h NOTICE me :" + l_mark + "+OK abcdefghijkl\n", "legacy ciphertext without a legacy key");
 
 	for(const std::string l_line : {":Carl!u@h NOTICE me :[AEAD] fake", ":srv.net NOTICE me :*** hello", ":srv.net NOTICE * :*** hello", "NOTICE AUTH :*** hello",
-		":Carl!u@h NOTICE #open :hello", ":Carl  notice me :hello", ":Alice!u@h JOIN #aead", ":Alice!u@h NOTICE", ":Alice!u@h NOTICE me", ":srv 372 me :- PRIVMSG me :x"})
+		":Carl!u@h NOTICE #open :hello", ":Carl  notice me :hello", ":Alice!u@h JOIN #aead", ":Alice!u@h NOTICE", ":Alice!u@h NOTICE ", ":Alice!u@h NOTICE :", ":Alice!u@h PRIVMSG me", ":Alice!u@h PRIVMSG #aead", ":srv 372 me :- PRIVMSG me :x"})
 		CheckEqual(Receive(l_line), l_line + "\r\n", l_line + " is unchanged");
 
 	GetBlowIni()->SetInt(L"aead_drop_plaintext", 1);
 	CheckEqual(Receive(s_from + "NOTICE me :hello"), s_from + "NOTICE me :" + l_mark + "hello\n", "aead_drop_plaintext does not drop notices");
-	CheckEqual(Receive(s_from + "PRIVMSG me :hello"), "", "aead_drop_plaintext drops messages");
+	for(const std::string l_line : {s_from + "PRIVMSG me :hello", " " + s_from + "PRIVMSG me :hello", std::string("PRIVMSG #aead :hello"), s_from + "PRI\rVMSG +me :hello"})
+		CheckEqual(Receive(l_line), "", "aead_drop_plaintext drops messages");
 	GetBlowIni()->SetInt(L"aead_drop_plaintext", 0);
 }
 
