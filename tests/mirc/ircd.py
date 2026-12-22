@@ -142,7 +142,7 @@ class Client(threading.Thread):
         self.num("002", f":Your host is {SRV}")
         self.num("003", ":This server was created today")
         self.num("004", SRV, "test", "io", "ntk")
-        self.num("005", f"NETWORK={NET}", "CHANTYPES=#&", "PREFIX=(ov)@+", "CASEMAPPING=ascii",
+        self.num("005", f"NETWORK={NET}", "CHANTYPES=#&", "PREFIX=(ov)@+", "STATUSMSG=@+", "CASEMAPPING=ascii",
                  ":are supported by this server")
         self.num("422", ":MOTD File is missing")
 
@@ -187,8 +187,10 @@ class Client(threading.Thread):
         for target in args[0].split(","):
             msg = f":{self.prefix()} {cmd} {target} :{args[1]}"
             with lock:
-                if target[:1] in "#&":
-                    ch = channels.get(target.lower())
+                # A message to @#chan is for the operators. Everyone gets it here.
+                chan = target.lstrip("@+")
+                if chan[:1] in ("#", "&"):
+                    ch = channels.get(chan.lower())
                     if ch:
                         for m in ch["members"]:
                             if m != self.nick.lower():

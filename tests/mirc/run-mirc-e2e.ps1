@@ -358,6 +358,12 @@ function Test-Export([string]$Dir, [string]$Name) {
 # Removes the crypt mark of blow.ini-EXAMPLE and all spaces from a logged message.
 function Get-PlainText([string]$Logged) { $Logged -replace ' ?[\x02\x03]*12\xC2\xB7[\x02\x03]*$', '' -replace ' ', '' }
 
+# Generates an AEAD key on alice for $TargetA and installs it on bob for $TargetB.
+function Share-AeadKey([string]$TargetA, [string]$TargetB) {
+    $key = Invoke-Mc $script:A ('$dll(%FiSH_dll,FiSH_GenAeadKey10,' + "$Net $TargetA" + ')') -Eval
+    return ($key -match '^[0-9a-fA-F]{64}$' -and (Invoke-Mc $script:B ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net $TargetB $key" + ')') -Eval) -eq 'ok')
+}
+
 # ---------------------------------------------------------------- AEAD key exchange helpers
 # "<12 digits> verified|unverified" or "none".
 function Get-Code($Inst, [string]$Target) { Invoke-Mc $Inst ('$dll(%FiSH_dll,FiSH_AeadVerify,' + "$Net $Target" + ')') -Eval }
@@ -529,6 +535,9 @@ try {
     $aliceCopyAead = Test-Export $Build 'FiSH_CopyAeadKey10'
     $aliceHasKx = Test-Export $Build 'FiSH_AeadKx_Start'
     $kxBoth = $aliceHasKx -and (Test-Export $PeerBuild 'FiSH_AeadKx_Start')
+    # AEAD notices, and actions with them.
+    $aliceSealsNotices = Test-Export $Build '+FISH-AEAD1N '
+    $bobSealsNotices = Test-Export $PeerBuild '+FISH-AEAD1N '
 
     # ---- 1
     Scenario 'S1 channel ECB' {
@@ -612,7 +621,7 @@ try {
     }
 
     # ---- 7
-    Scenario 'S7 AEAD channel and query, refusal, replay, tamper' {
+    Scenario 'S7 AEAD channel and query, actions, replay, tamper' {
         if (-not $aeadBoth) { Report SKIP 'a build lacks AEAD (no FiSH_GenAeadKey10 / FiSH_WriteAeadKey10 export)'; return }
         if (-not (Join-Chan '#aead')) { Report FAIL 'both clients joined #aead'; return }
         $key = Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_GenAeadKey10,' + "$Net #aead" + ')') -Eval
@@ -641,8 +650,15 @@ try {
         if (@($w | Where-Object { $_ -match 'PRIVMSG (Bobby|Alice) :\+FISH-AEAD1 ' }).Count -ge 2) { Report PASS 'query messages are "+FISH-AEAD1 ..." on the wire' }
         else { Report FAIL 'query messages were not AEAD frames on the wire' }
 
-        # /me and /describe to an AEAD target must be refused before anything is sent.
-        if ($aliceHasAead) {
+        # /me and /describe to an AEAD target travel as ordinary frames. Versions before 1.3 refuse them.
+        if ($aliceSealsNotices) {
+            $w0 = @(Get-WireOut).Count
+            $mm = New-Marker 'aeadme'; [void](Send-Expect '/me to an AEAD channel' $A "/editbox -n #aead /me waves $mm" $B "\S+ Alice #aead .*waves $mm" -Also '\[AEAD\]')
+            $md = New-Marker 'aeaddesc'; [void](Send-Expect '/describe to an AEAD channel' $A "/editbox -n #aead /describe #aead waves $md" $B "\S+ Alice #aead .*waves $md" -Also '\[AEAD\]')
+            $w = @(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' })
+            if ($w.Count -eq 2 -and -not ($w | Where-Object { $_ -notmatch ' PRIVMSG #aead :\+FISH-AEAD1 \S+$' })) { Report PASS 'both actions look like messages on the wire' }
+            else { Report FAIL "actions on the wire: $($w -join ' / ')" }
+        } elseif ($aliceHasAead) {
             $mm = New-Marker 'aeadme'; $md = New-Marker 'aeaddesc'
             $w0 = @(Get-WireOut).Count
             [void](Invoke-Mc $A "/editbox -n #aead /me waves $mm")
@@ -762,7 +778,7 @@ try {
         else { Report FAIL 'an exchange notice was Blowfish-encrypted' }
         Test-AeadQuery
         $w0 = @(Get-WireOut).Count
-        $m = New-Marker 'kxnotice'; [void](Send-Expect 'NOTICE still uses the legacy key' $A "/notice $($B.Nick) hello $m" $B "NOTICE Alice .*$m")
+        $m = New-Marker 'kxnotice'; [void](Send-Expect 'NOTICE still uses the legacy key' $A "/notice $($B.Nick) hello $m" $B "NOTICE Alice .*$m" -Also $(if ($bobSealsNotices) { '\[UNAUTHENTICATED\]' }))
         if (@(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE \S+ :\+OK \*' }).Count -ge 1) { Report PASS 'NOTICE is +OK * on the wire' } else { Report FAIL 'NOTICE was not CBC-encrypted' }
     }
 
@@ -1071,6 +1087,89 @@ try {
         $n = Invoke-Mc $A $count -Eval
         if ($n -eq '1') { Report PASS 'alice is warned once' } else { Report FAIL "alice sees $n warnings" }
         $m = New-Marker 'mixedcbc'; [void](Send-Expect 'CBC answer is decrypted' $A "/msg #mixed hello $m" $B "TEXT Alice #mixed .*$m")
+    }
+
+    # ---- 25
+    Scenario 'S25 AEAD actions' {
+        if (-not $aliceSealsNotices) { Report SKIP 'alice build does not send AEAD actions'; return }
+        if (-not $aeadBoth) { Report SKIP 'the peer build lacks AEAD'; return }
+        if (-not (Join-Chan '#act')) { Report FAIL 'both clients joined #act'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        if (-not (Share-AeadKey '#act' '#act') -or -not (Share-AeadKey $B.Nick 'Alice')) { Report FAIL 'could not provision the AEAD keys'; return }
+        $w0 = @(Get-WireOut).Count
+        # An older peer shows an action as text that starts with "* " after two invisible bold codes.
+        $kind = if ($bobSealsNotices) { 'ACTION' } else { 'TEXT' }
+        $star = if ($bobSealsNotices) { '' } else { '\x02\x02\* ' }
+        $m = New-Marker 'actme'; [void](Send-Expect "typed /me in the channel arrives as $kind" $A "/editbox -n #act /me waves $m" $B "$kind Alice #act \[AEAD\] ${star}waves $m$")
+        if ((Invoke-Mc $A '$strip($line(#act,$line(#act,0)))' -Eval) -match "\* Alice waves $m$") { Report PASS 'mIRC shows the own action as it was sent' } else { Report FAIL 'the own action is not shown' }
+        $m = New-Marker 'actdesc'; [void](Send-Expect "/describe to the query arrives as $kind" $A "/describe $($B.Nick) waves $m" $B "$kind Alice query \[AEAD\] ${star}waves $m$")
+        if ($bobSealsNotices) {
+            $m = New-Marker 'actback'; [void](Send-Expect 'typed /me from bob in the channel' $B "/editbox -n #act /me nods $m" $A "ACTION $($B.Nick) #act \[AEAD\] nods $m$")
+            $m = New-Marker 'actqback'; [void](Send-Expect '/describe from bob to the query' $B "/describe Alice nods $m" $A "ACTION $($B.Nick) query \[AEAD\] nods $m$")
+        }
+        # 125 words are more than one IRC line, 60 more than one AEAD frame.
+        foreach ($words in 60, 125) {
+            $m = New-Marker 'long'; $e = New-Marker 'end'
+            $text = "$m $((1..$words | ForEach-Object { 'w{0:D3}' -f $_ }) -join ' ') $e"
+            $from = @(Get-Events $B).Count
+            [void](Invoke-Mc $A "/describe #act $text")
+            [void](Wait-Event $B $from "$kind Alice #act .*$e")
+            $got = @(Get-Events $B | Select-Object -Skip $from | Where-Object { $_ -match " $kind Alice #act \[AEAD\] $star" })
+            $joined = (($got | ForEach-Object { $_ -replace "^\S+ $kind Alice #act \[AEAD\] $star", '' }) -join '') -replace ' ', ''
+            if ($joined -eq ($text -replace ' ', '') -and $got.Count -ge 2) { Report PASS "$($text.Length) characters arrive complete and in order, in $($got.Count) actions" }
+            else { Report FAIL "$($text.Length) characters: $($got.Count) actions, received '$joined'" }
+        }
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' })
+        $long = @($w | Where-Object { ($_ -replace '^\S+ >> \S+: ', '').Length + 2 + 128 -gt 512 })
+        if (-not $long -and -not ($w | Where-Object { $_ -notmatch ' PRIVMSG \S+ :\+FISH-AEAD1 \S+$' })) { Report PASS 'every action looks like a message on the wire' }
+        else { Report FAIL "$($long.Count) lines too long, or an action is recognisable: $($w -join ' / ')" }
+        $m = New-Marker 'ctcp'; $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A "/ctcp $($B.Nick) SECRET $m")
+        Start-Sleep -Milliseconds 500
+        if (@(Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' }).Count -eq 0) { Report PASS 'another CTCP is still blocked' } else { Report FAIL 'a CTCP request was sent' }
+    }
+
+    # ---- 26
+    Scenario 'S26 AEAD notices' {
+        if (-not $aliceSealsNotices) { Report SKIP 'alice build does not send AEAD notices'; return }
+        if (-not $aeadBoth) { Report SKIP 'the peer build lacks AEAD'; return }
+        if (-not (Join-Chan '#nta') -or -not (Join-Chan '#ntb')) { Report FAIL 'both clients joined the channels'; return }
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
+        if (-not (Share-AeadKey '#nta' '#nta') -or -not (Share-AeadKey '#ntb' '#ntb') -or -not (Share-AeadKey $B.Nick 'Alice')) { Report FAIL 'could not provision the AEAD keys'; return }
+        $hint = "*NOTICE to $($B.Nick) is now encrypted. $($B.Nick) needs ReefCrypt 1.3 to read it.*"
+        $shown = if ($bobSealsNotices) { '\[AEAD\] hello ' } else { '\+FISH-AEAD1N \S+$' }
+        foreach ($case in @(@("/notice $($B.Nick)", $B.Nick), @("/notice $($B.Nick)", $B.Nick), @('/notice #nta', '#nta'), @('/onotice #nta', '@#nta'))) {
+            $m = New-Marker 'ntc'; $w0 = @(Get-WireOut).Count
+            [void](Send-Expect "$($case[0]) arrives $(if ($bobSealsNotices) { 'decrypted' } else { 'as ciphertext' })" $A "$($case[0]) hello $m" $B "NOTICE Alice $shown$(if ($bobSealsNotices) { "$m$" })")
+            $w = @(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE ' })
+            if ($w.Count -eq 1 -and $w[0] -match " NOTICE $([regex]::Escape($case[1])) :\+FISH-AEAD1N \S+$") { Report PASS "$($case[1]) gets a notice frame on the wire" } else { Report FAIL "on the wire: $($w -join ' / ')" }
+        }
+        $n = Invoke-Mc $A ('$fline($active,' + $hint + ',0)') -Eval
+        if ($n -eq '1') { Report PASS 'alice is told once that the peer needs 1.3' } else { Report FAIL "the message about 1.3 appears $n times" }
+        $m = New-Marker 'ntcmany'; $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A "/notice #nta,#ntb hello $m")
+        Start-Sleep -Milliseconds 800
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE ' })
+        if ($w.Count -eq 2 -and $w[0] -match ' NOTICE #nta :\+FISH-AEAD1N ' -and $w[1] -match ' NOTICE #ntb :\+FISH-AEAD1N ') { Report PASS 'a notice to two channels is encrypted for each' } else { Report FAIL "on the wire: $($w -join ' / ')" }
+
+        if ($bobSealsNotices) {
+            $m = New-Marker 'ntcback'; [void](Send-Expect 'notice from bob to alice' $B "/notice Alice hello $m" $A "NOTICE $($B.Nick) \[AEAD\] hello $m$")
+            $m = New-Marker 'ntcchan'; [void](Send-Expect 'notice from bob to the channel' $B "/notice #nta hello $m" $A "NOTICE $($B.Nick) \[AEAD\] hello $m$")
+        }
+
+        # The setup of S12: a legacy key and encrypt_notice=1 keep working.
+        if (-not ((Set-LegacyKey $A $B.Nick 'cbc:noticekey') -and (Set-LegacyKey $B 'Alice' 'cbc:noticekey'))) { Report FAIL 'could not set the legacy keys'; return }
+        $w0 = @(Get-WireOut).Count
+        $m = New-Marker 'ntclega'; [void](Send-Expect 'with a legacy key, alice -> bob' $A "/notice $($B.Nick) hello $m" $B "NOTICE Alice .*$m" -Also $(if ($bobSealsNotices) { '\[UNAUTHENTICATED\] hello' }))
+        $m = New-Marker 'ntclegb'; [void](Send-Expect 'with a legacy key, bob -> alice, marked' $B "/notice Alice hello $m" $A "NOTICE $($B.Nick) .*$m" -Also '\[UNAUTHENTICATED\] hello')
+        if (@(Wire-Since $w0 | Where-Object { $_ -match ' NOTICE \S+ :\+OK \*' }).Count -eq 2) { Report PASS 'both are +OK * on the wire' } else { Report FAIL 'the notices did not use the legacy key' }
+
+        # Bob without any key plays a server that makes up an authenticated notice.
+        [void](Invoke-Mc $B ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Alice" + ')') -Eval)
+        [void](Invoke-Mc $B '/FiSH.removekey Alice')
+        $m = New-Marker 'ntcfake' -Plain
+        [void](Send-Expect 'a faked [AEAD] notice is marked' $B "/notice Alice [AEAD] fake $m" $A "NOTICE $($B.Nick) .*$m" -Also "NOTICE $($B.Nick) \[UNAUTHENTICATED\] \[AEAD\] fake")
+        [void](Clear-QueryKeys)
     }
     $script:Sc = 'summary'
     $failed = $false

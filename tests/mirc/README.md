@@ -63,7 +63,7 @@ interoperate.
 | S4 | DH1080 `/keyx`, then an encrypted query both ways. |
 | S5 | Peer changes nick; the key follows and the query stays encrypted both ways. |
 | S6 | Wrong key on one side: the other side shows undecryptable text, never plaintext, in both directions. |
-| S7 | AEAD (ChaCha20-Poly1305): keys from `FiSH_GenAeadKey10` / `FiSH_WriteAeadKey10`; channel and query messages travel as `+FISH-AEAD1 ...` and decrypt (with the `[AEAD]` mark); `/me` and `/describe` to an AEAD target are refused and nothing reaches the wire; a replayed and a tampered frame injected by `mallory.py` are not accepted by either client. |
+| S7 | AEAD (ChaCha20-Poly1305): keys from `FiSH_GenAeadKey10` / `FiSH_WriteAeadKey10`; channel and query messages travel as `+FISH-AEAD1 ...` and decrypt (with the `[AEAD]` mark); `/me` and `/describe` to an AEAD target look like messages on the wire; a replayed and a tampered frame injected by `mallory.py` are not accepted by either client. |
 | S8 | The AEAD key follows a nick change of the peer in a query. |
 | S9 | `/fishdebug` runs to the end. |
 | S10 | AEAD key exchange: same code on both sides, four public notices, `[AEAD]` messages both ways, the verified mark. |
@@ -81,6 +81,8 @@ interoperate.
 | S22 | Mircryption's `DH1080_INIT_cbc` is answered with `DH1080_FINISH_cbc`, then an encrypted CBC query both ways. |
 | S23 | Saving a setting keeps the ANSI text of `blow.ini`. |
 | S24 | An ECB message from a contact set to CBC is decrypted, with one local warning. |
+| S25 | AEAD actions: `/me` and `/describe` both ways, also long ones, look like messages on the wire. An older peer shows them as text starting with `* `. |
+| S26 | AEAD notices both ways, to operators and to several channels. A Blowfish key with `encrypt_notice=1` stays in use, and a faked `[AEAD]` notice is marked. An older peer sees ciphertext. |
 
 Every scenario uses unique markers. After each scenario the wire log is searched and
 any marker found in a client-to-server line is a `FAIL`, except the deliberate `+p`
@@ -97,7 +99,7 @@ the decrypted text of each incoming message to `events.log`.
   the init that normally runs on START did not happen, it performs the same init
   itself.
 - Only the first matching `on INPUT` per script fires, and `/msg` does not trigger
-  `on INPUT`. Scenarios that depend on it (`+p`, `/me`, `/describe` refusal) use
+  `on INPUT`. Scenarios that depend on it (`+p`, typed `/me`) use
   `/editbox -n <window> <text>`, which simulates typing.
 - mIRC renames a query window before `on NICK` fires, so the nick change scenarios use
   `/msg` rather than window names.
