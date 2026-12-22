@@ -297,21 +297,24 @@ static bool IsKeyNotice(std::string_view a_text)
 static std::string_view AeadTarget(std::string_view a_target);
 
 
-// mIRC also shows a PRIVMSG or NOTICE with extra spaces, a missing colon or a lowercase command.
-// Rewrites one to the usual form, so that such a line cannot avoid the marks. Returns false for
-// other commands.
+// mIRC also shows a PRIVMSG or NOTICE with extra spaces, a missing colon or a lowercase command,
+// and a NOTICE without a target. Rewrites one to the usual form, so that such a line cannot avoid
+// the marks. Returns false for other commands.
 static bool NormalizeTextLine(std::string& a_line)
 {
 	const std::string_view l_line = a_line;
 	size_t l_start[3], l_end = l_line.find(' '); // command, target, text
 	const size_t l_prefixEnd = l_end;
 	std::string_view l_words[2];
+	bool l_noTarget = false;
 	for(int i = 0; i < 3; ++i)
 	{
 		l_start[i] = l_line.find_first_not_of(' ', l_end);
 		if(l_start[i] == std::string_view::npos)
 			return false;
-		if(i == 2)
+		if(i == 1 && l_words[0].size() == 6)
+			l_noTarget = l_line[l_start[1]] == ':' || l_line.find_first_not_of(" \r\n", l_line.find(' ', l_start[1])) == std::string_view::npos;
+		if(i == 2 || l_noTarget)
 			break;
 		l_end = l_line.find(' ', l_start[i]);
 		if(l_end == std::string_view::npos)
@@ -320,6 +323,12 @@ static bool NormalizeTextLine(std::string& a_line)
 		if(i == 0 && !(l_words[0].size() == 7 && !_strnicmp(l_words[0].data(), "PRIVMSG", 7))
 			&& !(l_words[0].size() == 6 && !_strnicmp(l_words[0].data(), "NOTICE", 6)))
 			return false;
+	}
+	if(l_noTarget)
+	{
+		// mIRC shows "NOTICE * :text" in the same way.
+		l_words[1] = "*";
+		l_start[2] = l_start[1];
 	}
 	auto l_text = l_line.substr(l_start[2]);
 	if(l_text.starts_with(':'))
@@ -427,6 +436,43 @@ static bool ParseTopicLine(std::string_view a_line, TopicLine& ar_topic)
 }
 
 
+// The name whose AEAD key applies to a message or notice from a_sender, for every target that mIRC
+// displays. "+me", "@me" and lists such as "me,#chan" can be a private message as well.
+static std::string AeadContact(const CBlowIni& a_ini, const std::string& a_network, std::string_view a_target, std::string a_sender)
+{
+	const bool l_list = a_target.find(',') != std::string_view::npos;
+	const auto l_channel = AeadTarget(a_target);
+	if(!l_list && (l_channel.starts_with('#') || l_channel.starts_with('&')))
+		return std::string(l_channel);
+	std::vector<std::string> l_names;
+	if(l_list || a_target.find_first_of("@+%~") == 0)
+	{
+		for(size_t l_start = 0, l_comma; l_start <= a_target.size(); l_start = l_comma + 1)
+		{
+			l_comma = std::min(a_target.find(',', l_start), a_target.size());
+			l_names.emplace_back(AeadTarget(a_target.substr(l_start, l_comma - l_start)));
+		}
+	}
+	l_names.push_back(std::move(a_sender));
+	if(l_names.size() == 1)
+		return l_names[0];
+	for(const auto& l_name : l_names)
+	{
+		std::string l_key = a_ini.GetAeadKey(a_network, l_name);
+		const bool l_found = !l_key.empty();
+		OPENSSL_cleanse(l_key.data(), l_key.size());
+		if(l_found)
+			return l_name;
+	}
+	for(const auto& l_name : l_names)
+	{
+		if(a_ini.HasAeadKeyForTarget(l_name))
+			return l_name;
+	}
+	return l_names.back();
+}
+
+
 static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len);
 
 
@@ -487,13 +533,66 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
 	if(!a_socket || !a_line || a_len < 1)
 		return nullptr;
-	if(char* l_topic = OnIncomingAeadTopic(a_socket, std::string_view(a_line, a_len)))
+	std::string_view l_line(a_line, a_len);
+
+	// mIRC removes every CR and ignores the rest of the line after a NUL. Read the line in the same
+	// way, or "PRIV\rMSG" would be a message for mIRC only.
+	std::string l_seen;
+	const size_t l_nul = l_line.find('\0');
+	const auto l_body = WithoutIrcTerminator(l_line.substr(0, l_nul));
+	if(l_nul != std::string_view::npos || l_body.find('\r') != std::string_view::npos)
+	{
+		l_seen = l_body;
+		std::erase(l_seen, '\r');
+		l_seen += "\r\n";
+		l_line = l_seen;
+	}
+
+	if(char* l_topic = OnIncomingAeadTopic(a_socket, l_line))
 		return l_topic;
-	return OnIncomingLine(a_socket, a_line, a_len);
+	return OnIncomingLine(a_socket, l_line.data(), l_line.size());
 }
 
 
+static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_len);
+
+
+// mIRC also accepts spaces in front of a line, and lines without a source. Brings these to the
+// form "[@tags ]:source command ..." that OnIncomingSourceLine reads. Needs a terminated string.
 static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len)
+{
+	constexpr std::string_view NoSource = ":! "; // An empty nick, which has no key.
+	const std::string_view l_line(a_line, a_len);
+	const size_t l_start = l_line.find_first_not_of(' ');
+	if(l_start == std::string_view::npos)
+		return nullptr;
+	const size_t l_tagEnd = l_line[l_start] == '@' ? l_line.find(' ', l_start) : l_start;
+	const size_t l_next = l_line.find_first_not_of(' ', l_tagEnd);
+	if(l_next == std::string_view::npos)
+		return nullptr;
+	const bool l_hasSource = l_line[l_next] == ':';
+	if(l_start == 0 && l_hasSource)
+		return OnIncomingSourceLine(a_socket, a_line, a_len);
+
+	std::string l_usual(l_line.substr(l_start, l_tagEnd - l_start));
+	if(!l_usual.empty())
+		l_usual += ' ';
+	const size_t l_sourcePos = l_usual.size();
+	if(!l_hasSource)
+		l_usual += NoSource;
+	l_usual += l_line.substr(l_next);
+	char* const l_result = OnIncomingSourceLine(a_socket, l_usual.c_str(), l_usual.size());
+	if(!l_result || l_hasSource)
+		return l_result;
+	std::string l_shown(l_result);
+	delete[] l_result;
+	if(l_shown.size() > l_sourcePos && l_shown.compare(l_sourcePos, NoSource.size(), NoSource) == 0)
+		l_shown.erase(l_sourcePos, NoSource.size());
+	return CopyIrcLine(l_shown);
+}
+
+
+static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
 	if (!a_socket || !a_line || a_len < 1 || (*a_line != ':' && *a_line != '@'))
 		return nullptr;
@@ -673,7 +772,12 @@ static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		l_ircTarget = l_line.substr(l_tmpPos + 1, l_msgPos - 2 - l_tmpPos - 1);
 		l_contact = l_ircTarget;
 
-		if(l_cmd_type == CMD_PRIVMSG && l_line.compare(0, 16, ":-psyBNC!psyBNC@") == 0)
+		// Anybody can use the nick -psyBNC, so its log lines get no exception in a channel with an AEAD key.
+		const auto l_aeadChannel = [&] {
+			const std::string l_channel(AeadTarget(l_ircTarget));
+			return (l_channel.starts_with('#') || l_channel.starts_with('&')) && l_ini->HasAeadKeyForTarget(l_channel);
+		};
+		if(l_cmd_type == CMD_PRIVMSG && l_line.compare(0, 16, ":-psyBNC!psyBNC@") == 0 && !l_aeadChannel())
 		{
 			// psyBNC private message log playback hack
 			// example <-psyBNC> Thu Dec 27 20:52:38 :(nick!ident@host) +OK blowcryptedtext
@@ -755,15 +859,8 @@ static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		}
 
 		// Several status prefixes (@+#chan) and a sender without user@host must not avoid the AEAD rules.
-		const auto l_channel = AeadTarget(l_ircTarget);
-		if(l_psyLogHack)
-			l_aeadContact = l_contact;
-		else if(l_channel.starts_with('#') || l_channel.starts_with('&'))
-			l_aeadContact = l_channel;
-		else if(l_ircTarget.find_first_of("@+%~") == 0)
-			l_aeadContact = l_contact;
-		else
-			l_aeadContact = l_line.substr(1, l_line.find_first_of("!@ ", 1) - 1);
+		l_aeadContact = l_psyLogHack ? l_contact : AeadContact(*l_ini, AeadNetworkName(SocketNetwork(a_socket)), l_ircTarget,
+			l_line.substr(1, l_line.find_first_of("!@ ", 1) - 1));
 	}
 
 	if(l_contact.empty() && l_aeadContact.empty())
@@ -834,7 +931,7 @@ static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len)
 				return CopyIrcLine({});
 			std::string l_text = l_message;
 			std::string l_action;
-			if(l_text.starts_with("\x01""ACTION "))
+			if(!_strnicmp(l_text.c_str(), "\x01""ACTION ", 8)) // mIRC also shows "action".
 			{
 				l_action = "\x01""ACTION ";
 				l_text.erase(0, l_action.size());
