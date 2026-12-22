@@ -198,6 +198,59 @@ static std::string UnauthenticatedMark(const CBlowIni& a_ini)
 }
 
 
+// STATUSMSG targets such as @#chan reach only some members of #chan and share its key.
+// Returns the shorter names to look up, the channel last, or nothing for any other target.
+// "&#chan" may also be a local channel, so callers look for a key of the literal name first.
+static std::vector<std::string> StatusTargetNames(std::string_view a_target)
+{
+	const size_t l_end = a_target.find_first_not_of("~&@%+!");
+	if(l_end == std::string_view::npos || l_end == 0)
+		return {};
+	std::vector<std::string> l_names;
+	// "&", "+" and "!" also begin channel names, as in "@&local".
+	if(l_end > 1 && std::strchr("&+!", a_target[l_end - 1]))
+		l_names.emplace_back(a_target.substr(l_end - 1));
+	if(a_target[l_end] == '#')
+		l_names.emplace_back(a_target.substr(l_end));
+	return l_names;
+}
+
+
+// The names whose key applies to an outgoing target, the literal one first.
+static std::vector<std::string> KeyNames(const std::string& a_target)
+{
+	auto l_names = StatusTargetNames(a_target);
+	l_names.insert(l_names.begin(), a_target);
+	// nick@server, nick%host and nick!user@host
+	const size_t l_nickEnd = a_target.find_first_of("!@%");
+	if(l_names.size() == 1 && l_nickEnd != std::string::npos && l_nickEnd > 0 && !std::strchr("#&+", a_target[0]))
+		l_names.push_back(a_target.substr(0, l_nickEnd));
+	return l_names;
+}
+
+
+struct TargetKey
+{
+	std::string key;
+	bool cbc = false, unreadable = false, aliasBroken = false;
+	// Text for this target must not leave unencrypted.
+	bool Exists() const { return !key.empty() || unreadable || aliasBroken; }
+};
+
+
+static TargetKey FindTargetKey(const CBlowIni& a_ini, const std::string& a_network, const std::string& a_target)
+{
+	TargetKey l_result;
+	for(const auto& l_name : KeyNames(a_target))
+	{
+		l_result.key = a_ini.GetBlowKey(a_network, l_name, l_result.cbc, &l_result.unreadable, &l_result.aliasBroken);
+		if(l_result.Exists())
+			break;
+	}
+	return l_result;
+}
+
+
 /* called from fish_inject.dll */
 char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
@@ -268,7 +321,6 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		:nick!ident@host PRIVMSG ownNick :\x01ACTION +OK 2T5zD0mPgMn\x01
 		:nick!ident@host NOTICE ownNick :+OK 2T5zD0mPgMn
 		:nick!ident@host NOTICE #chan :+OK 2T5zD0mPgMn
-		TODO: support encrypting outbound notices to the next 5 targets @#chan +#chan %#chan &#chan ~#chan
 		:nick!ident@host NOTICE @#chan :+OK 2T5zD0mPgMn
 		:nick!ident@host NOTICE ~#chan :+OK 2T5zD0mPgMn
 		:nick!ident@host NOTICE %#chan :+OK 2T5zD0mPgMn
@@ -428,16 +480,18 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 			l_psyLogHack = true;
 		}
 
-		if(!l_contact.empty() && !l_psyLogHack)
+		const auto l_statusNames = l_psyLogHack ? std::vector<std::string>() : StatusTargetNames(l_contact);
+		if(!l_statusNames.empty())
+		{
+			// onotice or something like that. "&#chan" is more likely a notice to the protected
+			// ops of #chan than a local channel, unless there is a key for the literal name.
+			l_contact = l_statusNames.back();
+		}
+		else if(!l_contact.empty() && !l_psyLogHack)
 		{
 			switch(l_contact[0])
 			{
-			case '&': // this assumes seeing notice to &#chan is group notice to protected ops +a
-				// in #chan vs notice sent to entire server-local channel named literal &#something
-				// best practice will be to add code to inspect 005 for STATUSMSG=~&@%+
-				// in the absence of that check, likelihood of group notice to &'s is higher
-				// than local chan named &#something
-				if (l_contact[1] == '#') goto group_notice_to_protected_ops;
+			case '&':
 			case '#':
 				// channel, l_contact = channel name, all is fine.
 				break;
@@ -446,7 +500,6 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 			case '%':
 			case '~': 	// receive notice to group target ~#chan
 				// networks like Rizon permit giving ~ status even to un-identified nick(s)
-			group_notice_to_protected_ops:
 				// onotice or something like that.
 				l_contact.erase(0, 1);
 				// left in l_contact is the channel name.
@@ -551,7 +604,25 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	// get blowfish key...
 	bool l_cbc;
 
-	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_contact, l_cbc);
+	std::string l_blowKey;
+	auto l_literalNames = StatusTargetNames(l_ircTarget);
+	if(!l_literalNames.empty())
+	{
+		// Same order as for outgoing lines.
+		l_literalNames.pop_back();
+		l_literalNames.insert(l_literalNames.begin(), l_ircTarget);
+		for(const auto& l_name : l_literalNames)
+		{
+			l_blowKey = l_ini->GetBlowKey(l_networkName, l_name, l_cbc);
+			if(!l_blowKey.empty())
+			{
+				l_contact = l_name;
+				break;
+			}
+		}
+	}
+	if(l_blowKey.empty())
+		l_blowKey = l_ini->GetBlowKey(l_networkName, l_contact, l_cbc);
 
 	if(l_blowKey.empty())
 		return nullptr;
@@ -628,6 +699,8 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 static std::string_view AeadTarget(std::string_view a_target)
 {
+	if(const auto l_names = StatusTargetNames(a_target); !l_names.empty())
+		return a_target.substr(a_target.size() - l_names.back().size());
 	const auto l_prefixEnd = a_target.find_first_not_of("~@%+");
 	if(l_prefixEnd == std::string_view::npos)
 		return a_target;
@@ -709,6 +782,8 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 
 	if(l_notice)
 	{
+		const std::string l_noticeNetwork = SocketNetwork(a_socket);
+		const bool l_noticesEncrypted = a_ini.GetBool(L"process_outgoing", true) && a_ini.GetBool(L"encrypt_notice", false);
 		// Key exchange messages are public by design and never encrypted.
 		const size_t l_textStart = l_targetEnd == std::string_view::npos ? l_targetEnd : l_line.find(':', l_targetEnd);
 		if(l_textStart != std::string_view::npos)
@@ -727,6 +802,8 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 			if(a_ini.HasAeadKeyForTarget(std::string(l_target))
 				|| (l_contact != l_target && a_ini.HasAeadKeyForTarget(std::string(l_contact))))
 			{
+				if(l_contact != l_target && !(l_noticesEncrypted && FindTargetKey(a_ini, l_noticeNetwork, std::string(l_target)).Exists()))
+					return DropAeadMessage("notice not sent: AEAD does not protect NOTICE, and no legacy key with encrypt_notice would encrypt it.");
 				EchoToMirc("*** ReefCrypt AEAD: warning, NOTICE is not protected by AEAD. Legacy settings apply to it.");
 				break;
 			}
@@ -860,8 +937,7 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		CPRIVMSG xxx #chan :lulz
 		CNOTICE xxx #chan :lulz
 		@label=dc11f13f11 PRIVMSG #chan :Hello
-		TODO: if anyof these 5 chars are in 005's STATUSMSG=~&@%+ string
-		STATUSMSG= must be checked to avoid mixup with server local channel names beginning with '&#'
+		These use the key of #chan, unless there is a key for the literal target:
 		NOTICE @#chan :hello channel @ops
 		NOTICE +#chan :hello channel +voices
 		NOTICE %#chan :hello channel %halfops
@@ -956,9 +1032,19 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	}
 
 	// get blowfish key...
-	bool l_cbc;
-	bool l_keyUnreadable, l_aliasBroken;
-	std::string l_blowKey = l_ini->GetBlowKey(l_networkName, l_target, l_cbc, &l_keyUnreadable, &l_aliasBroken);
+	if(l_cmd_type != CMD_TOPIC && l_target.find(',') != std::string::npos)
+	{
+		// The injector splits lists for PRIVMSG and NOTICE only.
+		for(size_t l_start = 0, l_comma = 0; l_comma != std::string::npos; l_start = l_comma + 1)
+		{
+			l_comma = l_target.find(',', l_start);
+			const std::string l_name = l_target.substr(l_start, l_comma - l_start);
+			if(!l_name.empty() && FindTargetKey(*l_ini, l_networkName, l_name).Exists())
+				return SuppressFailedEncryption(l_target, "this command cannot be encrypted for several targets");
+		}
+		return nullptr;
+	}
+	const auto [l_blowKey, l_cbc, l_keyUnreadable, l_aliasBroken] = FindTargetKey(*l_ini, l_networkName, l_target);
 
 	// Fail closed: a contact that should be encrypted is never sent plaintext.
 	if(l_aliasBroken)
