@@ -657,7 +657,7 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 		if(l_textStart != std::string_view::npos)
 		{
 			const auto l_text = l_line.substr(l_textStart + 1);
-			if(l_text.starts_with(fish_aead_kx::TokenPrefix) || l_text.starts_with("DH1080_"))
+			if(fish_aead_kx::IsExchangeNotice(l_text) || l_text.starts_with("DH1080_"))
 				return nullptr;
 		}
 		// NOTICE keeps its legacy settings in v1, so it is not AEAD-protected.
@@ -1142,7 +1142,7 @@ MIRC_DLL_EXPORT(FiSH_CopyAeadKey10)
 }
 
 
-/* FiSH-AEAD-KX1 key exchange (docs/fish-aead-keyx-v1.md). The engine keeps every secret.
+/* FiSH-AEAD-KX1 and KX2 key exchange (docs/fish-aead-keyx-v1.md and v2). The engine keeps every secret.
    The exports answer "<event> <detail> [<notice text>]"; the script sends the notice text
    to the peer unchanged. */
 
@@ -1195,6 +1195,13 @@ static fish_aead_kx::Config KeyExchangeConfig()
 		l_config.policy = fish_aead_kx::Policy::Ask;
 	else if(!_stricmp(l_policy.c_str(), "off"))
 		l_config.policy = fish_aead_kx::Policy::Off;
+	const std::string l_hybrid = l_ini->GetString(L"aead_keyx_hybrid", L"auto");
+	if(!_stricmp(l_hybrid.c_str(), "require"))
+		l_config.hybrid = fish_aead_kx::Hybrid::Require;
+	else if(!_stricmp(l_hybrid.c_str(), "off"))
+		l_config.hybrid = fish_aead_kx::Hybrid::Off;
+	else
+		l_config.hybrid = fish_aead_kx::Hybrid::Auto;
 	const int l_timeout = l_ini->GetInt(L"aead_keyx_timeout", static_cast<int>(fish_aead_kx::DefaultTimeoutSeconds));
 	l_config.timeoutSeconds = static_cast<unsigned>(std::clamp(l_timeout,
 		static_cast<int>(fish_aead_kx::MinTimeoutSeconds), static_cast<int>(fish_aead_kx::MaxTimeoutSeconds)));
@@ -1287,7 +1294,43 @@ MIRC_DLL_EXPORT(FiSH_AeadKx_Expired)
 }
 
 
-// in: "<cid> <nick>", out: none, wait_reply, wait_confirm, wait_accept or wait_reveal
+// in: "<cid> <nick>", called by the script timer that paces the hybrid parts.
+// out: "part <left> <notice text>", "failed ..." like FiSH_AeadKx_Receive, or "none -"
+MIRC_DLL_EXPORT(FiSH_AeadKx_Next)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(!s_engineRegistered.load() || l_args.size() != 2)
+		return ReturnKeyExchange(data, "none -");
+	return ReturnKeyExchange(data, KeyExchange().Next(l_args[0], l_args[1]).Format());
+}
+
+
+// in: "<cid> <nick>", what the last completed exchange with the nick used.
+// out: "hybrid -", "x25519 peer", "x25519 off", "x25519 openssl <version>" or "none -"
+MIRC_DLL_EXPORT(FiSH_AeadKx_Method)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(l_args.size() != 2)
+		return ReturnKeyExchange(data, "none -");
+	return ReturnKeyExchange(data, KeyExchange().Method(l_args[0], l_args[1]).Format());
+}
+
+
+// out: "<available|unavailable> <auto|require|off> <OpenSSL version>"
+MIRC_DLL_EXPORT(FiSH_AeadKx_Hybrid)
+{
+	const auto l_mode = KeyExchangeConfig().hybrid;
+	return ReturnKeyExchange(data, std::string(fish_aead_kx::HybridAvailable() ? "available " : "unavailable ")
+		+ (l_mode == fish_aead_kx::Hybrid::Require ? "require " : l_mode == fish_aead_kx::Hybrid::Off ? "off " : "auto ")
+		+ fish_aead_kx::OpenSslVersion());
+}
+
+
+// in: "<cid> <nick>", out: none, wait_reply, wait_ct, wait_confirm, wait_accept, wait_ek or wait_reveal
 MIRC_DLL_EXPORT(FiSH_AeadKx_Status)
 {
 	if(!data || !*data)
