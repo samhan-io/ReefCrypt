@@ -20,14 +20,21 @@
     <ClCompile Include="src\blowfish.cpp" />
     <ClCompile Include="src\blowfish_cbc.cpp" />
     <ClCompile Include="src\blowini.cpp" />
+    <ClCompile Include="src\blowini_master.cpp" />
     <ClCompile Include="src\dh1080.cpp" />
     <ClCompile Include="src\fish-main.cpp" />
+    <ClCompile Include="src\master.cpp" />
+    <ClCompile Include="src\master_dialog.cpp" />
     <ClCompile Include="src\util.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\aead.h" />
     <ClInclude Include="src\aead_keyx.h" />
     <ClInclude Include="src\fish-internal.h" />
+    <ClInclude Include="src\master.h" />
+    <ClInclude Include="src\master_dialog.h" />
+    <ClInclude Include="src\master_ids.h" />
+    <ClInclude Include="src\master_words.inc" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <ProjectGuid>{5904512F-C7DE-4CE3-A1E3-BAF326073232}</ProjectGuid>

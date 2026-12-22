@@ -43,3 +43,7 @@ EXPORTS
 	FiSH_AeadVerify
 	FiSH_AeadVerifyMark
 	FiSH_ListKeys10
+	FiSH_Master_Status
+	FiSH_Master_Dialog
+	FiSH_Master_Lock
+	FiSH_KeyState10

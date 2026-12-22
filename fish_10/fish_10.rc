@@ -1,3 +1,60 @@
 #define REEFCRYPT_FILE_NAME "fish_10.dll"
 #define REEFCRYPT_FILE_DESCRIPTION "ReefCrypt message encryption for mIRC"
+#include <windows.h>
 #include "version-info.rc2"
+#include "src/master_ids.h"
+
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+
+IDD_MASTER_ONE DIALOGEX 0, 0, 260, 86
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "ReefCrypt master password"
+FONT 8, "MS Shell Dlg 2"
+BEGIN
+    LTEXT "Type the master password to unlock the keys in blow.ini. Until then, nothing is sent to contacts that have a key.", IDC_MASTER_TEXT, 8, 8, 244, 26
+    LTEXT "&Password:", IDC_STATIC, 8, 40, 62, 8
+    EDITTEXT IDC_MASTER_PASSWORD, 74, 38, 178, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT "", IDC_MASTER_STATUS, 8, 66, 128, 16
+    DEFPUSHBUTTON "Unlock", IDOK, 142, 64, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 200, 64, 52, 14
+END
+
+IDD_MASTER_SET DIALOGEX 0, 0, 280, 172
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "ReefCrypt master password"
+FONT 8, "MS Shell Dlg 2"
+BEGIN
+    LTEXT "The master password encrypts the keys in blow.ini. You type it once after each start of mIRC. Nobody can recover it: without it, the keys are lost.", IDC_MASTER_TEXT, 8, 8, 264, 26
+    LTEXT "&New password:", IDC_STATIC, 8, 42, 70, 8
+    EDITTEXT IDC_MASTER_NEW, 82, 40, 190, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT "&Repeat it:", IDC_STATIC, 8, 58, 70, 8
+    EDITTEXT IDC_MASTER_REPEAT, 82, 56, 190, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    PUSHBUTTON "&Suggest words", IDC_MASTER_SUGGEST, 8, 76, 70, 14
+    EDITTEXT IDC_MASTER_SUGGESTION, 82, 77, 190, 12, ES_READONLY | ES_AUTOHSCROLL
+    LTEXT "Write the words down and keep them in a safe place, not on this computer.", IDC_STATIC, 82, 92, 190, 18
+    AUTOCHECKBOX "I &understand that a lost password cannot be recovered", IDC_MASTER_UNDERSTOOD, 8, 116, 264, 10
+    LTEXT "", IDC_MASTER_STATUS, 8, 136, 264, 10
+    DEFPUSHBUTTON "Set password", IDOK, 162, 150, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 220, 150, 52, 14
+END
+
+IDD_MASTER_CHANGE DIALOGEX 0, 0, 280, 180
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "ReefCrypt master password"
+FONT 8, "MS Shell Dlg 2"
+BEGIN
+    LTEXT "Older copies of blow.ini can still be opened with the old password. If somebody else knows it, replace your keys as well.", IDC_MASTER_TEXT, 8, 8, 264, 18
+    LTEXT "&Old password:", IDC_STATIC, 8, 34, 70, 8
+    EDITTEXT IDC_MASTER_PASSWORD, 82, 32, 190, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT "&New password:", IDC_STATIC, 8, 50, 70, 8
+    EDITTEXT IDC_MASTER_NEW, 82, 48, 190, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    LTEXT "&Repeat it:", IDC_STATIC, 8, 66, 70, 8
+    EDITTEXT IDC_MASTER_REPEAT, 82, 64, 190, 12, ES_PASSWORD | ES_AUTOHSCROLL
+    PUSHBUTTON "&Suggest words", IDC_MASTER_SUGGEST, 8, 84, 70, 14
+    EDITTEXT IDC_MASTER_SUGGESTION, 82, 85, 190, 12, ES_READONLY | ES_AUTOHSCROLL
+    LTEXT "Write the words down and keep them in a safe place, not on this computer.", IDC_STATIC, 82, 100, 190, 18
+    AUTOCHECKBOX "I &understand that a lost password cannot be recovered", IDC_MASTER_UNDERSTOOD, 8, 124, 264, 10
+    LTEXT "", IDC_MASTER_STATUS, 8, 144, 264, 10
+    DEFPUSHBUTTON "Change", IDOK, 162, 158, 52, 14
+    PUSHBUTTON "Cancel", IDCANCEL, 220, 158, 52, 14
+END

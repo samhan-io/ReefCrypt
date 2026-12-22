@@ -4,11 +4,23 @@
 #include <string_view>
 #include <memory>
 #include <map>
+#include <mutex>
 #include <vector>
+
+namespace fish_master
+{
+struct Secret;
+class Password;
+enum class Item;
+}
 
 class CBlowIni
 {
 protected:
+	// The data key while unlocked, and what is known about the file. See blowini_master.cpp.
+	struct Master;
+	std::shared_ptr<Master> m_master;
+
 	std::wstring m_iniPath;
 	std::string m_iniBlowKey;
 	bool m_noLegacy;
@@ -25,6 +37,31 @@ protected:
 	bool SetSectionValue(const std::string& a_name, const wchar_t* a_key, const wchar_t* a_value) const;
 
 	static std::string FixContactName(const std::string& a_name);
+
+	/* section names */
+	enum class NamesResult { Ok, Missing, Unreadable, Incomplete };
+	NamesResult ReadSectionNames(std::vector<wchar_t>& ar_names, DWORD a_maxSize) const;
+	// True as well if the file cannot be read.
+	bool HasItem(const wchar_t* a_section, const wchar_t* a_item) const;
+	bool SectionHasKey(const std::string& a_name) const;
+	bool StoreBlowKeyValue(const std::string& a_name, const std::string& a_value, bool a_cbc) const;
+
+	/* master password, see blowini_master.cpp */
+	// Held while keys are written and while the file is replaced, never while waiting for the user.
+	std::unique_lock<std::recursive_mutex> LockKeys() const;
+	// Replaces a stored value with the key in it. ar_wrapped is false for a plain-text key.
+	bool ReadStoredKey(fish_master::Item a_item, std::string& ar_value, bool& ar_wrapped) const;
+	bool DecodeStoredKey(const fish_master::Secret* a_dataKey, fish_master::Item a_item, std::string& ar_value, bool& ar_wrapped) const;
+	bool EffectiveKey(const fish_master::Secret* a_dataKey, fish_master::Item a_item, const std::string& a_section,
+		std::string& ar_value, bool& ar_cbc) const;
+	// The value to store for a key: sealed with a master password, otherwise wrapped as before.
+	// Fails while the keys are locked.
+	bool WrapKey(fish_master::Item a_item, const std::string& a_key, std::string& ar_value) const;
+	enum class Rewrite { Set, Protect, Change, Remove };
+	void ResetMaster();
+	std::wstring RealPath() const;
+	bool IsOwnCopy(const std::wstring& a_path, const std::wstring& a_copy) const;
+	void RemoveLeftoverCopy() const;
 public:
 	CBlowIni(std::wstring a_iniPath = L"");
 	void SetIniPath(std::wstring a_iniPath);
@@ -42,6 +79,34 @@ public:
 	bool IsWritable() const;
 	size_t MaxKeyLength(bool a_cbc) const;
 
+	/* master password */
+	// Damaged: the master item is damaged, or missing while protected keys exist, or the file
+	// cannot be read. Unavailable: a master password is set, but OpenSSL has no Argon2id.
+	enum class MasterState { Off, Locked, Unlocked, Damaged, Unavailable };
+	MasterState GetMasterState() const;
+	// True in every state in which stored keys cannot be used. Nothing may be sent to a contact
+	// that has one, and no key can be written.
+	bool IsLocked() const;
+	enum class MasterResult { Ok, WrongPassword, WrongState, Damaged, NoArgon2, Failed, File, Changed, Unreadable, Leftover };
+	struct MasterChange
+	{
+		MasterResult result = MasterResult::Ok;
+		// Keys that were stored without the master password and are protected now.
+		int protectedKeys = 0;
+		// Keys that stay stored without it because they could not be read.
+		int openKeys = 0;
+	};
+	MasterChange UnlockMaster(const fish_master::Password& a_password) const;
+	MasterChange SetMaster(const fish_master::Password& a_password) const;
+	MasterChange ChangeMaster(const fish_master::Password& a_old, const fish_master::Password& a_new) const;
+	MasterChange RemoveMaster(const fish_master::Password& a_password) const;
+	void LockMaster() const;
+	// Whether a contact has a key, readable or not. Needs no password. With an empty network,
+	// any network counts. True as well when this cannot be determined.
+	bool HasStoredKey(const std::string& a_network, const std::string& a_contact) const;
+	// "none", "legacy", "aead", "both" or "unknown"
+	std::string KeyState(const std::string& a_network, const std::string& a_contact) const;
+
 	/* blow.ini-specific methods */
 	enum class AliasWriteResult { Ok, NoKey, Error };
 	AliasWriteResult WriteBlowAlias(const std::string& a_network, const std::string& a_target,
@@ -56,6 +121,9 @@ public:
 	bool WriteBlowKey(const std::string& a_network, const std::string& a_contact, const std::string& a_value) const;
 	std::string GetAeadKey(const std::string& a_network, const std::string& a_contact) const;
 	bool HasAeadKeyForTarget(const std::string& a_contact) const;
+	// Copies the AEAD key of a contact and its verified mark as they are stored, for a nick
+	// change while the keys are locked. An existing key is never replaced.
+	AliasWriteResult CopyStoredAeadKey(const std::string& a_network, const std::string& a_target, const std::string& a_source) const;
 	// Writing or removing a key also clears its verified mark.
 	bool SetAeadKey(const std::string& a_network, const std::string& a_contact, const std::string& a_hex) const;
 	// The aead_verified fingerprint of a contact ("" when none). An empty tag removes it.
@@ -63,12 +131,18 @@ public:
 	bool SetAeadVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_tag) const;
 	// One line per contact that has a key, for display: "<network> <contact> <mode> <aead> <alias>".
 	// network is "*" for a section without one ("?" for an empty one); mode is ECB, CBC, unreadable,
-	// broken (an Alias= without a key) or "-"; aead is verified, unverified, unreadable or "-"; alias
-	// is the Alias= contact or "-". Never holds key material and only reads blow.ini.
+	// locked, broken (an Alias= without a key) or "-"; aead is verified, unverified, unreadable, locked
+	// or "-"; alias is the Alias= contact or "-". Never holds key material and only reads blow.ini.
 	// ar_ok is false when an existing blow.ini cannot be read.
 	std::vector<std::string> ListKeys(bool (*a_verifiedTag)(std::string_view, std::string&), bool& ar_ok) const;
 	bool GetSectionBool(const std::string& a_network, const std::string& a_contact, const wchar_t* a_key, bool a_default) const;
 	bool SetSectionBool(const std::string& a_network, const std::string& a_contact, const wchar_t* a_key, bool a_value) const;
+
+protected:
+	AliasWriteResult CopyStoredBlowKey(const std::string& a_network, const std::string& a_target, const std::string& a_source) const;
+	MasterChange RewriteKeys(Rewrite a_kind, const fish_master::Secret& a_dataKey, const std::string& a_masterItem,
+		const fish_master::Password* a_password) const;
+	MasterChange ProtectOpenKeys() const;
 };
 
 typedef std::vector<std::string> string_vector;

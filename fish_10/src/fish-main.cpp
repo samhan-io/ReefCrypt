@@ -3,10 +3,13 @@
 #include "mircdll.h"
 #include "aead.h"
 #include "aead_keyx.h"
+#include "master.h"
+#include "master_dialog.h"
 #include <algorithm>
 #include <atomic>
 #include "mircsendmessageapi.h"
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <set>
 #include <thread>
@@ -326,6 +329,56 @@ static TargetKey FindTargetKey(const CBlowIni& a_ini, const std::string& a_netwo
 }
 
 
+// Why stored keys cannot be used, with what the user can do. Only for a locked blow.ini.
+static const char* LockedReason(const CBlowIni& a_ini)
+{
+	switch(a_ini.GetMasterState())
+	{
+	case CBlowIni::MasterState::Damaged:
+		return "blow.ini cannot be read, or its master line is missing or damaged. Restore that line from a backup.";
+	case CBlowIni::MasterState::Unavailable:
+		return "the keys are locked, and the OpenSSL library loaded by mIRC has no Argon2id (3.2 or later) to unlock them.";
+	default:
+		return "the keys are locked. Type /FiSH.unlock.";
+	}
+}
+
+
+// Encrypted text as sent by ReefCrypt and FiSH: a marker, then one word.
+static bool IsCiphertext(std::string_view a_text)
+{
+	size_t l_start = 0;
+	if(a_text.starts_with("+OK "))
+		l_start = 4;
+	else if(a_text.starts_with("mcps "))
+		l_start = 5;
+	else if(a_text.starts_with("+FISH-AEAD1"))
+		l_start = a_text.find(' ') + 1; // Every kind of frame.
+	if(l_start == 0)
+		return false;
+	// A bouncer may add a time after legacy ciphertext.
+	const auto l_word = a_text.substr(l_start, a_text.find(' ', l_start) - l_start);
+	return !l_word.empty() && l_word.find_first_not_of(
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=*.-_") == std::string_view::npos;
+}
+
+
+// While the keys are locked, ciphertext from a contact that has one is shown as it is, with a mark.
+// Everything else follows the usual rules, which treat stored keys as unreadable then.
+static char* OnIncomingLocked(const CBlowIni& a_ini, const std::string& a_network, const std::vector<std::string>& a_contacts,
+	const std::string& a_head, std::string_view a_message)
+{
+	constexpr std::string_view ActionStart = "\x01""ACTION ";
+	const auto l_action = a_message.starts_with(ActionStart) ? ActionStart : std::string_view();
+	a_message.remove_prefix(l_action.size());
+	if(!IsCiphertext(a_message.substr(0, a_message.find('\x01'))) || !a_ini.IsLocked()
+		|| std::none_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
+			return !l_contact.empty() && a_ini.HasStoredKey(a_network, l_contact); }))
+		return nullptr;
+	return CopyIrcLine(a_head + std::string(l_action) + "[LOCKED] " + std::string(a_message) + "\n");
+}
+
+
 /* called from fish_inject.dll */
 char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
@@ -603,6 +656,9 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		return nullptr;
 
 	const std::string l_networkName = SocketNetwork(a_socket);
+	if(char* l_locked = OnIncomingLocked(*l_ini, l_networkName, {l_ircTarget, l_contact, l_aeadContact},
+		l_tag + l_line.substr(0, l_msgPos) + l_leading, l_message))
+		return l_locked;
 	const std::string l_received = l_message;
 	bool l_markNotice = false;
 	// Leaves the text as it is, with the mark if this is a notice in an AEAD conversation.
@@ -1313,6 +1369,53 @@ static char* OnOutgoingLegacy(HANDLE a_socket, const char* a_line, size_t a_len)
 }
 
 
+// While the keys are locked, no text leaves for a target that has one, whatever the command, the
+// settings or the plaintext prefix. Returns nullptr when the usual rules decide.
+static char* OnOutgoingLocked(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
+{
+	if(!a_ini.IsLocked())
+		return nullptr;
+	const auto l_line = WithoutIrcTerminator(a_line);
+	const size_t l_cmdStart = FindCommand(l_line);
+	if(l_cmdStart == std::string_view::npos)
+		return nullptr;
+	const size_t l_cmdEnd = l_line.find(' ', l_cmdStart);
+	const std::string l_cmd(l_line.substr(l_cmdStart, l_cmdEnd - l_cmdStart));
+	constexpr const char* Commands[] = {"PRIVMSG", "NOTICE", "TOPIC", "CPRIVMSG", "CNOTICE", "WALLCHOPS", "WALLHOPS", "WALLVOICES"};
+	if(std::none_of(std::begin(Commands), std::end(Commands), [&](const char* l_known) { return !_stricmp(l_cmd.c_str(), l_known); }))
+		return nullptr;
+	const size_t l_targetStart = l_line.find_first_not_of(' ', l_cmdEnd);
+	if(l_targetStart == std::string_view::npos)
+		return nullptr;
+	const size_t l_targetEnd = l_line.find(' ', l_targetStart);
+	const size_t l_textStart = l_line.find_first_not_of(' ', l_targetEnd);
+	if(l_textStart == std::string_view::npos || (!_stricmp(l_cmd.c_str(), "TOPIC") && l_line.find_first_not_of(" :", l_textStart) == std::string_view::npos))
+		return nullptr; // Asking for the topic and clearing it reveal nothing.
+
+	const std::string l_targets(l_line.substr(l_targetStart, l_targetEnd - l_targetStart));
+	const std::string l_network = SocketNetwork(a_socket);
+	for(const auto& l_target : SplitString(l_targets, ","))
+	{
+		auto l_names = KeyNames(l_target);
+		l_names.emplace_back(AeadTarget(l_target));
+		if(std::none_of(l_names.begin(), l_names.end(), [&](const auto& l_name) { return !l_name.empty() && a_ini.HasStoredKey(l_network, l_name); }))
+			continue;
+		if(!_stricmp(l_cmd.c_str(), "NOTICE") && l_line.substr(l_textStart).starts_with(":\x01"))
+		{
+			// mIRC answers CTCP requests by itself, and anybody can send many of them.
+			using Clock = std::chrono::steady_clock;
+			static std::atomic<Clock::rep> ls_next{0};
+			const auto l_now = Clock::now().time_since_epoch();
+			if(l_now.count() < ls_next)
+				return CopyIrcLine({});
+			ls_next = (l_now + std::chrono::minutes(1)).count();
+		}
+		return SuppressFailedEncryption(l_targets, LockedReason(a_ini));
+	}
+	return nullptr;
+}
+
+
 /* called from fish_inject.dll */
 char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
@@ -1321,6 +1424,9 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 	const std::string_view l_line(a_line, a_len);
 	const auto l_ini = GetBlowIni();
+	if(char* l_locked = OnOutgoingLocked(a_socket, l_line, *l_ini))
+		return l_locked;
+
 	if(char* l_aead = OnOutgoingAead(a_socket, l_line, *l_ini))
 		return l_aead;
 
@@ -1501,7 +1607,12 @@ MIRC_DLL_EXPORT(FiSH_CopyAeadKey10)
 		const std::string l_network = AeadNetworkName(l_args[0]);
 		std::string l_target = l_ini->GetAeadKey(l_network, l_args[1]);
 		std::string l_key = l_ini->GetAeadKey(l_network, l_args[2]);
-		if(!l_target.empty())
+		if(l_ini->IsLocked())
+		{
+			const auto l_result = l_ini->CopyStoredAeadKey(l_network, l_args[1], l_args[2]);
+			l_status = l_result == CBlowIni::AliasWriteResult::Ok ? "ok" : l_result == CBlowIni::AliasWriteResult::NoKey ? "no_key" : "error";
+		}
+		else if(!l_target.empty())
 			l_status = "error";
 		else if(l_key.empty())
 			l_status = "no_key";
@@ -1605,6 +1716,8 @@ MIRC_DLL_EXPORT(FiSH_AeadKx_Start)
 		return ReturnKeyExchange(data, "error engine");
 	if(l_args.size() != 4 || (l_args[3] != "0" && l_args[3] != "1"))
 		return ReturnKeyExchange(data, "error invalid");
+	if(GetBlowIni()->IsLocked())
+		return ReturnKeyExchange(data, "error locked");
 	return ReturnKeyExchange(data, KeyExchange().Start(l_args[0], AeadNetworkName(l_args[1]), l_args[2],
 		l_args[3] == "1", KeyExchangeConfig()).Format());
 }
@@ -1618,6 +1731,9 @@ MIRC_DLL_EXPORT(FiSH_AeadKx_Receive)
 	const auto l_args = SplitString(data, " ", 5);
 	if(!s_engineRegistered.load() || l_args.size() != 5)
 		return ReturnKeyExchange(data, "ignore -");
+	// The key could not be stored, and whether one exists could not be compared.
+	if(GetBlowIni()->IsLocked())
+		return ReturnKeyExchange(data, "locked -");
 	return ReturnKeyExchange(data, KeyExchange().Receive(l_args[0], AeadNetworkName(l_args[1]), l_args[2], l_args[3],
 		l_args[4], KeyExchangeConfig()).Format());
 }
@@ -1633,6 +1749,8 @@ MIRC_DLL_EXPORT(FiSH_AeadKx_Accept)
 		return ReturnKeyExchange(data, "error engine");
 	if(l_args.size() != 2)
 		return ReturnKeyExchange(data, "error none");
+	if(GetBlowIni()->IsLocked())
+		return ReturnKeyExchange(data, "error locked");
 	return ReturnKeyExchange(data, KeyExchange().Accept(l_args[0], l_args[1]).Format());
 }
 
@@ -1819,6 +1937,70 @@ MIRC_DLL_EXPORT(FiSH_ListKeys10)
 	}
 	strncpy_s(data, s_maxMircReturnBytes, l_result.c_str(), _TRUNCATE);
 	return MIRC_RET_DATA_RETURN;
+}
+
+
+/* Master password (docs/design/reefcrypt-1.3.md). The password is typed in a dialog of this DLL. It is
+   never a parameter or a result of these functions. */
+
+// in: nothing, out: "off", "locked", "unlocked", "damaged" or "unavailable" (locked, and OpenSSL has no Argon2id)
+// in: "argon2id", out: "available" or "unavailable"
+MIRC_DLL_EXPORT(FiSH_Master_Status)
+{
+	if(data && !strcmp(data, "argon2id"))
+		return ReturnKeyExchange(data, fish_master::Argon2Available() ? "available" : "unavailable");
+	switch(GetBlowIni()->GetMasterState())
+	{
+	case CBlowIni::MasterState::Off: return ReturnKeyExchange(data, "off");
+	case CBlowIni::MasterState::Locked: return ReturnKeyExchange(data, "locked");
+	case CBlowIni::MasterState::Unlocked: return ReturnKeyExchange(data, "unlocked");
+	case CBlowIni::MasterState::Unavailable: return ReturnKeyExchange(data, "unavailable");
+	default: return ReturnKeyExchange(data, "damaged");
+	}
+}
+
+
+// in: "<unlock|set|change|remove>", shows the dialog and returns when it is closed. Call it from a timer:
+// mIRC does not allow modal dialogs in events.
+// out: "ok <newly protected keys> <keys that could not be protected>", "cancelled" or "error <reason>"
+MIRC_DLL_EXPORT(FiSH_Master_Dialog)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const std::string l_mode(data);
+	using fish_master::DialogMode;
+	std::string l_result = "error invalid";
+	if(l_mode == "unlock")
+		l_result = fish_master::RunDialog(mWnd, DialogMode::Unlock, *GetBlowIni());
+	else if(l_mode == "set")
+		l_result = fish_master::RunDialog(mWnd, DialogMode::Set, *GetBlowIni());
+	else if(l_mode == "change")
+		l_result = fish_master::RunDialog(mWnd, DialogMode::Change, *GetBlowIni());
+	else if(l_mode == "remove")
+		l_result = fish_master::RunDialog(mWnd, DialogMode::Remove, *GetBlowIni());
+	return ReturnKeyExchange(data, l_result);
+}
+
+
+// Forgets the data key and every running key exchange, out: "ok"
+MIRC_DLL_EXPORT(FiSH_Master_Lock)
+{
+	GetBlowIni()->LockMaster();
+	if(GetBlowIni()->IsLocked())
+		KeyExchange().ResetAll();
+	return ReturnKeyExchange(data, "ok");
+}
+
+
+// in: "<network> <contact>", "-" for an unknown network, out: "none", "legacy", "aead", "both" or "unknown".
+// Unlike FiSH_GetKey10, this also answers while the keys are locked.
+MIRC_DLL_EXPORT(FiSH_KeyState10)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	return ReturnKeyExchange(data, l_args.size() == 2
+		? GetBlowIni()->KeyState(l_args[0] == "-" ? std::string() : l_args[0], l_args[1]) : std::string("unknown"));
 }
 
 
@@ -2318,6 +2500,7 @@ MIRC_EXPORT_SIG(int) UnloadDll(int mTimeout)
 		s_engineRegistered.store(false);
 		reg.reset();
 		KeyExchange().ResetAll();
+		GetBlowIni()->LockMaster();
 
 		return 0;
 	}
