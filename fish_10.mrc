@@ -703,10 +703,6 @@ on ^*:NICK:{
 ; passes through the DLL's normal outgoing encryption hook.
 on *:INPUT:*:{
   if ($query($target)) && ($left($1,1) != $comchar) fish10.kx.remind $target
-  if ($fish10.aead.ctcp($1,$2)) {
-    echo $color(Info text) -a *** ReefCrypt AEAD: $1 is not supported for $iif($1 == $+($comchar,describe),$2,$target) $+ . The message was not sent.
-    halt
-  }
   if (!$fish10.enabled(%mark_outgoing)) || ($status != connected) || ($1 == $null) return
   if ($left($1,1) == $comchar) || ($ctrlenter) || ($inpaste) return
   if (($chan($target) == $null) && ($query($target) == $null)) return
@@ -729,17 +725,6 @@ on *:INPUT:*:{
   .msg $target $1-
   echo $color(Own text) -tlbfm $target %line
   halt
-}
-
-; True for /me, /action or /describe aimed at an AEAD target: AEAD v1 carries no CTCP.
-alias -l fish10.aead.ctcp {
-  if (!$hget(reefcrypt.fish.runtime,initialized)) || ($left($1,1) != $comchar) return $false
-  var %cmd = $mid($1,2)
-  if (%cmd == me) || (%cmd == action) var %target = $target
-  elseif (%cmd == describe) var %target = $2
-  else return $false
-  if (%target == $null) return $false
-  return $iif($dll(%FiSH_dll,FiSH_HasAeadKey10,%target) == 1,$true,$false)
 }
 
 ; Op/voice symbol for the own nick, shown when mIRC's nick prefix option is on.
