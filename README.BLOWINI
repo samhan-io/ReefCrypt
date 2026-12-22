@@ -28,12 +28,14 @@ This file explains all settings and their implications in blow.ini.
 	* Name: encrypt_action
 		Value: 0 or 1
 		Default: 0
-		Whether to encrypt actions you send (e.g. /me says hi!).
+		Whether to encrypt actions you send (e.g. /me says hi!). Contacts with an aead_key always
+		get encrypted actions.
 
 	* Name: encrypt_notice
 		Value: 0 or 1
 		Default: 0
-		Whether to encrypt notices you send (e.g. /notice MyFriend check this: www.example.org/secret).
+		Whether to encrypt notices you send (e.g. /notice MyFriend check this: www.example.org/secret)
+		with the blowfish key. For contacts with an aead_key, see aead_notice.
 
 	* Name: split_long_messages
 		Value: 0 or 1
@@ -67,8 +69,9 @@ This file explains all settings and their implications in blow.ini.
 		Value: Mark string for unauthenticated messages in AEAD conversations
 		Default: [UNAUTHENTICATED]
 		In a conversation with an aead_key on the current network, FiSH puts this mark and a space
-		in front of every incoming PRIVMSG or action that is not an authenticated AEAD message:
-		ordinary plaintext, legacy ECB/CBC ciphertext (left encrypted), and AEAD frames that fail
+		in front of every incoming message, action or notice that is not an authenticated AEAD one:
+		ordinary plaintext, legacy ECB/CBC ciphertext (left encrypted, except in a notice, which is
+		decrypted and marked), and AEAD frames that fail
 		authentication, freshness or replay checks (left encrypted). Anyone on IRC can send such
 		text. An empty value uses the default.
 
@@ -87,7 +90,16 @@ This file explains all settings and their implications in blow.ini.
 		Value: 0 or 1
 		Default: 0
 		Set to 1 to drop, instead of marking, the incoming messages described for
-		aead_unauthenticated_mark. Other CTCP requests, NOTICE and TOPIC are not affected.
+		aead_unauthenticated_mark. Notices are always marked, never dropped. Other CTCP requests
+		and TOPIC are not affected.
+
+	* Name: aead_notice
+		Value: 0 or 1
+		Default: 1
+		Whether to encrypt notices to contacts with an aead_key. They need ReefCrypt 1.3 or later
+		to read them: older versions show unreadable text. If the contact also has a blowfish key
+		and encrypt_notice is 1, that key is used instead, with a local warning. With 0, notices
+		follow encrypt_notice only, as in version 1.2. They are then not protected by AEAD.
 
 	* Name: MyIP_service
 		Value: a URL
@@ -158,16 +170,16 @@ This file explains all settings and their implications in blow.ini.
 		ciphertext and rejected frames are marked with aead_unauthenticated_mark, or dropped if
 		aead_drop_plaintext is 1. Senders and receivers need clocks within about 10 minutes of
 		each other, as older or newer messages are rejected.
-		AEAD v1 applies to regular PRIVMSG text. CTCP and CPRIVMSG to AEAD contacts are blocked.
-		NOTICE and TOPIC retain their existing settings.
+		AEAD applies to messages, actions (/me) and, unless aead_notice is 0, notices. CTCP
+		requests, CPRIVMSG and CNOTICE to AEAD contacts are blocked. TOPIC retains its existing
+		settings.
 		Use a native IRC TCP or TLS connection with FiSH loaded. If a configured target cannot be
 		matched to its network or spelling, FiSH blocks the send. See docs/fish-aead-v1.md.
 		In mIRC, select Set AEAD key in the FiSH menu or enter /FiSH.setaeadkey <contact> to open
 		a masked prompt. Generate AEAD key or /FiSH.genaeadkey <contact> creates a new random key,
 		stores it and shows it once in the active window (not logged) so you can share it.
 		Remove AEAD key or /FiSH.removeaeadkey <contact> removes only the AEAD key.
-		An all-zero key is rejected. Sending a NOTICE to an AEAD contact shows a warning, as
-		NOTICE is not AEAD-protected.
+		An all-zero key is rejected.
 		FiSH stores new AEAD keys as "+OK " followed by the key wrapped with the blow.ini key, the
 		same way it stores legacy keys. Existing entries with 64 raw hexadecimal characters are still
 		read. Unless the blow.ini key built into the DLL has been customized, this wrapping is only

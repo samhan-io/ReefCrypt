@@ -1,15 +1,15 @@
 # FiSH AEAD v1
 
-This specification defines an opt-in ChaCha20-Poly1305 format for regular IRC `PRIVMSG` text in private conversations and `#` or `&` channels. It requires FiSH to be loaded and intercepting a native IRC TCP or TLS connection. It builds on the ECB/CBC compatibility work in [PR #83](https://github.com/flakes/mirc_fish_10/pull/83). This repository contains the implementation in `fish_10/src/aead.cpp` and its tests in `tests/`.
+This specification defines an opt-in ChaCha20-Poly1305 format for IRC messages, actions (`/me`) and notices in private conversations and `#` or `&` channels. It requires FiSH to be loaded and intercepting a native IRC TCP or TLS connection. It builds on the ECB/CBC compatibility work in [PR #83](https://github.com/flakes/mirc_fish_10/pull/83). This repository contains the implementation in `fish_10/src/aead.cpp` and its tests in `tests/`.
 
 ## Configuration and compatibility
 
 - Keep existing ECB/CBC settings, wire formats, and defaults. A nonempty `aead_key` in the explicit network/contact section of `blow.ini` selects AEAD for that conversation. It is exactly 64 hexadecimal characters encoding an independently generated 32-byte random key. An all-zero key is rejected. `/FiSH.genaeadkey <target>` generates a key with the OpenSSL CSPRNG, stores it for the target on the current network, and displays it once locally for distribution. Use the same key across participants in one conversation and a different key for every other conversation. Provision it over a separate authenticated channel and rotate it when membership or trust changes.
 - Targets containing a square bracket or tilde use a separate INI section whose target is hex-encoded. Reprovision these targets with the AEAD key command after upgrading from the initial v1 implementation. Old entries containing a tilde may represent multiple targets and block sending until a new exact key is configured. Remove the old ambiguous entry manually only after reviewing every affected target.
 - AEAD keys are direct and network-scoped. Legacy aliases and DH1080 do not import or derive them. The mIRC script's NickTracker copies a contact's AEAD key to the contact's new nickname unless that nickname already has one. Removing the AEAD key restores the conversation's configured legacy behavior. FiSH stores new AEAD keys as `+OK ` followed by the key wrapped with the blow.ini key, like legacy keys, and still reads raw 64-character hexadecimal entries. With the built-in blow.ini key this is obfuscation only. Protect the INI and backups as they contain the AEAD key in recoverable form.
-- For configured targets, regular outgoing `PRIVMSG` uses AEAD, including text beginning with the legacy plaintext prefix. Invalid keys, unavailable crypto, disabled outgoing encryption, a missing or mismatched network identity or target spelling for a known AEAD target, and failures to format or encrypt block the send and report a local error. There is no automatic fallback. CTCP and `CPRIVMSG` to these targets are blocked in v1. The mIRC script rejects `/me`, `/action` and `/describe` to these targets before mIRC shows the action locally. `NOTICE` and `TOPIC` retain their existing settings and are not AEAD-protected. Sending a `NOTICE` to an AEAD target reports a local warning.
+- For configured targets, regular outgoing `PRIVMSG` uses AEAD, including text beginning with the legacy plaintext prefix. Invalid keys, unavailable crypto, disabled outgoing encryption, a missing or mismatched network identity or target spelling for a known AEAD target, and failures to format or encrypt block the send and report a local error. There is no automatic fallback. CTCP requests other than `ACTION`, and `CPRIVMSG`, to these targets are blocked. [Actions](#actions) are always sealed, and [notices](#notices) are sealed by default. ReefCrypt before 1.3 refuses actions and sends notices with their legacy settings. `TOPIC` retains its existing settings and is not AEAD-protected.
 - FiSH uses the mIRC-compatible normalized `NETWORK` value for lookup. A known AEAD target without a resolvable key on the current network is blocked even when its spelling matches another configured network or is an IRC case-equivalent. This prevents a server from using a changed `NETWORK` token to make a configured target leak plaintext. Use a distinct target or remove the AEAD configuration explicitly when intentionally sending in legacy mode to an identically named target elsewhere.
-- A v1 receiver only opens v1 ciphertext in an AEAD-configured conversation. Unsupported versions, malformed frames, failed authentication, and replays remain opaque. ECB/CBC ciphertext for a regular `PRIVMSG` in an AEAD conversation remains opaque. FiSH prefixes every authenticated and decrypted line with a configurable mark (`aead_mark`, default `[AEAD]`) followed by a space. The mark cannot be disabled. In a conversation whose AEAD key resolves on the current network, every other incoming `PRIVMSG` or action, whether ordinary plaintext, legacy ciphertext, or a rejected frame, is prefixed with `aead_unauthenticated_mark` (default `[UNAUTHENTICATED]`), or dropped when `aead_drop_plaintext` is set. Other CTCP requests, `NOTICE`, and `TOPIC` are not marked. Such text carries no authentication. A valid tag proves possession of the shared conversation key. Each holder can create a message attributed by IRC to any nickname, so AEAD establishes no individual identity.
+- A v1 receiver only opens v1 ciphertext in an AEAD-configured conversation. Unsupported versions, malformed frames, failed authentication, and replays remain opaque. ECB/CBC ciphertext for a regular `PRIVMSG` in an AEAD conversation remains opaque. FiSH prefixes every authenticated and decrypted line with a configurable mark (`aead_mark`, default `[AEAD]`) followed by a space. The mark cannot be disabled. In a conversation whose AEAD key resolves on the current network, every other incoming `PRIVMSG` or action, whether ordinary plaintext, legacy ciphertext, or a rejected frame, is prefixed with `aead_unauthenticated_mark` (default `[UNAUTHENTICATED]`), or dropped when `aead_drop_plaintext` is set. Every other incoming `NOTICE` gets the same mark, apart from the exceptions listed under [Notices](#notices), and is never dropped. This includes lines with extra spaces, a missing colon, or a sender without `user@host`, which IRC clients also display. Other CTCP requests and `TOPIC` are not marked. Such text carries no authentication. A valid tag proves possession of the shared conversation key. Each holder can create a message attributed by IRC to any nickname, so AEAD establishes no individual identity.
 
 ## Wire encoding and cryptography
 
@@ -26,8 +26,46 @@ Base64url uses the RFC 4648 URL-safe alphabet with zero unused bits, no padding,
 
 - Traffic key: HKDF-SHA-256 extract-and-expand, 32-byte output, IKM equal to the conversation key, salt equal to the session ID, info equal to `"FiSH-AEAD1 traffic"`.
 - Nonce: four zero bytes followed by the counter as encoded on the wire. AAD: `"+FISH-AEAD1 "` including its trailing space, followed by the raw 30-byte header (session ID, timestamp, and counter as encoded on the wire). The distinct conversation key binds scope. The wire format does not depend on nickname spelling, server prefixes, or IRCv3 tags.
-- Plaintext: nonempty message bytes as supplied by the IRC client, preserving significant spaces. NUL, CR, and LF are invalid. CTCP-framed text is outside v1. Verify the full tag before releasing any plaintext to mIRC.
+- Plaintext: nonempty message bytes as supplied by the IRC client, preserving significant spaces. NUL, CR, and LF are invalid. CTCP-framed text is never sealed. Verify the full tag before releasing any plaintext to mIRC.
 - The non-tag part of an IRC line has a 512-byte v1 budget including CRLF. The sender budgets the command, target, separator, wire marker, exact Base64url expansion, and CRLF, and reserves 128 bytes for the relay prefix. IRCv3 tags use their separate allowance. A sender splits a longer text into consecutive messages, each a complete and independent frame with its own counter, or blocks it entirely. It never truncates. The receiver does not reassemble the parts and shows each one as a message. The split should fall after a space, and must not fall inside a UTF-8 character or directly before a CTCP delimiter (0x01). All parts are sealed before the first is sent. ReefCrypt before 1.2.0 blocks instead of splitting. Multi-target messages that the existing socket layer can split are evaluated per recipient. A list that cannot be split is blocked if it contains an AEAD target.
+
+## Actions
+
+An action (`/me`) is an ordinary v1 `PRIVMSG` frame. Its plaintext starts with an invisible marker:
+
+```text
+action plaintext = 0x02 0x02 "* " || action text
+```
+
+- A receiver that knows this rule shows a message as an action if its plaintext starts with these four bytes, followed by at least one byte, and contains no 0x01. Any other plaintext is an ordinary message.
+- Bold on and bold off print nothing, so ReefCrypt 1.1 and 1.2 show `[AEAD] * waves`. A CTCP `ACTION` inside or outside the frame would show them ciphertext, and outside the frame it would also tell the server that the line is an action.
+- The sender accepts exactly `0x01 "ACTION " text 0x01` with a nonempty text without 0x01. A long text is split like a message, and every part gets the marker.
+- A user can type the marker. The message is then shown as an action, which any holder of the key can send anyway.
+
+## Notices
+
+A `NOTICE` has its own frame:
+
+```text
+"+FISH-AEAD1N " || base64url(header || ciphertext || tag)
+```
+
+Everything is as for `PRIVMSG`, except that the HKDF info is `"FiSH-AEAD1 notice"` and that the AAD starts with `"+FISH-AEAD1N "`. The session and counter are those that the sender uses for `PRIVMSG` under the same key, and the receiver keeps one replay window for both. A receiver opens `+FISH-AEAD1N` only in a `NOTICE` and `+FISH-AEAD1` only in a `PRIVMSG`, so a server cannot turn one into the other.
+
+ReefCrypt 1.3 applies these rules, in this order, to a `NOTICE` for an AEAD target:
+
+1. Key exchange lines are public and pass unchanged: a token `DHAEAD1_*` or `DHAEAD2_*` in uppercase letters, one space and only Base64url characters; `+FISH-AEAD1K`, one space and only Base64url characters (reserved for sharing keys); or text that starts with `DH1080_`.
+2. Text that starts with 0x01 is a CTCP reply. It is not encrypted, because the other client has to parse it. A local warning is shown.
+3. If the target also has a legacy key and `encrypt_notice` is 1, the notice is encrypted with the legacy key, with a local warning. A notice that the legacy settings would send in plaintext, for example because of the plaintext prefix, is sealed instead.
+4. Everything else is sealed. If that fails, the notice is dropped with a local error.
+
+With `aead_notice=0`, notices follow the legacy settings, as before 1.3.
+
+A target list that the socket layer cannot split is blocked if it contains an AEAD target. `CNOTICE`, `WALLCHOPS`, `WALLHOPS` and `WALLVOICES` to an AEAD target are blocked, like `CPRIVMSG`. Rules 1 to 3 also apply to `CNOTICE`, which mIRC uses by itself for `/notice` and for key exchanges when it is an operator on a server that offers it.
+
+On receipt, a notice in an AEAD conversation that is not an authenticated frame gets `aead_unauthenticated_mark`, except the lines of rules 1 and 2. Legacy ciphertext is first decrypted as usual.
+
+ReefCrypt 1.1 and 1.2 show `+FISH-AEAD1N ...` as ciphertext. The sender is told so the first time for each contact and connection.
 
 ## Session and replay rules
 
@@ -58,6 +96,15 @@ plaintext         466953482041454144207631
 ciphertext        221f9345955182bb82ec7c1d
 tag               333f8f0e475ec96db40600b32f9cd7f2
 wire              +FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqIh-TRZVRgruC7HwdMz-PDkdeyW20BgCzL5zX8g
+```
+
+The same key, session, timestamp and counter give these frames for the action `waves` and for a notice with the text `FiSH AEAD v1`:
+
+```text
+action plaintext    02022a207761766573
+action wire         +FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqZnTqLcJxsZ-1Q39ROqr_aYypboMoAz74IA
+notice traffic key  a47917316bfa9ca3d323d2fed26c20b470f279ad29295c3dc5d89502eac2ee69
+notice wire         +FISH-AEAD1N AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqtJVX4CW1lTYzNjOTHsQFXwPnb8fl_hhNz2VqOw
 ```
 
 ## Implementation acceptance

@@ -80,7 +80,8 @@ This is an incomplete list of steps that raise the level of security:
   and the [specification](../fish-aead-v1.md).
 - **Fail-closed sending.** A configured key that cannot be used blocks the message. It is not
   sent in plain text.
-- **Unauthenticated marks** in AEAD conversations, and an option to drop such messages.
+- **Unauthenticated marks** on messages, actions and notices in AEAD conversations, and an option
+  to drop such messages.
 
 AEAD still has limits: it authenticates possession of the shared key, not an individual, and
 all holders of the key can create messages as any nick.
