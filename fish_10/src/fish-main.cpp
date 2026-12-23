@@ -41,7 +41,7 @@ struct Welcome
 static std::map<HANDLE, Welcome> s_welcomeMap;
 constexpr DWORD s_welcomeMs = 10000;
 // Nicks that a contact with a key changed to, and the kinds of these keys. Text for such a nick needs a
-// key or the permission of the user. A server can send nick changes, so nothing it does removes one.
+// key or the permission of the user. A new key for the nick, or the user who removes one, ends this.
 enum KeyKind { KEY_BLOWFISH = 1, KEY_AEAD = 2 };
 static std::map<std::wstring, int> s_renamed;
 static bool s_renamedFull = false; // Too many. Counts as every nick.
@@ -354,6 +354,16 @@ static int RenamedKeys(const std::string& a_target)
 	const int l_keys = l_entry != s_renamed.end() ? l_entry->second : s_renamedFull ? KEY_BLOWFISH | KEY_AEAD : 0;
 	::LeaveCriticalSection(&s_socketMapLock);
 	return l_keys;
+}
+
+
+// The nick got a key, which protects it from then on, or the user removed its key.
+static void ForgetRenamed(const std::string& a_nick, int a_kinds = KEY_BLOWFISH | KEY_AEAD)
+{
+	::EnterCriticalSection(&s_socketMapLock);
+	if(const auto l_entry = s_renamed.find(FoldNick(a_nick)); l_entry != s_renamed.end() && !(l_entry->second &= ~a_kinds))
+		s_renamed.erase(l_entry);
+	::LeaveCriticalSection(&s_socketMapLock);
 }
 
 
@@ -1532,6 +1542,8 @@ MIRC_DLL_EXPORT(FiSH_WriteAeadKey10)
 	OPENSSL_cleanse(data, strnlen(data, s_maxMircReturnBytes));
 	const bool l_success = s_engineRegistered.load() && l_args.size() == 3
 		&& GetBlowIni()->SetAeadKey(AeadNetworkName(l_args[0]), l_args[1], l_args[2]);
+	if(l_success)
+		ForgetRenamed(l_args[1]);
 	WipeArgs(l_args);
 	strcpy_s(data, s_maxMircReturnBytes, l_success ? "ok" : "error");
 	return MIRC_RET_DATA_RETURN;
@@ -1547,6 +1559,8 @@ MIRC_DLL_EXPORT(FiSH_GenAeadKey10)
 	std::string l_hex;
 	const bool l_success = s_engineRegistered.load() && l_args.size() == 2 && fish_aead::GenerateKeyHex(l_hex)
 		&& GetBlowIni()->SetAeadKey(AeadNetworkName(l_args[0]), l_args[1], l_hex);
+	if(l_success)
+		ForgetRenamed(l_args[1]);
 	strcpy_s(data, s_maxMircReturnBytes, l_success ? l_hex.c_str() : "error");
 	if(!l_hex.empty())
 		OPENSSL_cleanse(l_hex.data(), l_hex.size());
@@ -1559,7 +1573,11 @@ MIRC_DLL_EXPORT(FiSH_DelAeadKey10)
 	if(!data || !*data)
 		return MIRC_RET_HALT;
 	const auto l_args = SplitString(data, " ");
+	std::string l_old = l_args.size() == 2 ? GetBlowIni()->GetAeadKey(AeadNetworkName(l_args[0]), l_args[1]) : std::string();
 	const bool l_success = l_args.size() == 2 && GetBlowIni()->SetAeadKey(AeadNetworkName(l_args[0]), l_args[1], {});
+	if(l_success && !l_old.empty())
+		ForgetRenamed(l_args[1], KEY_AEAD);
+	OPENSSL_cleanse(l_old.data(), l_old.size());
 	strcpy_s(data, s_maxMircReturnBytes, l_success ? "ok" : "error");
 	return MIRC_RET_DATA_RETURN;
 }
@@ -1599,6 +1617,7 @@ MIRC_DLL_EXPORT(FiSH_CopyAeadKey10)
 		else if(l_ini->SetAeadKey(l_network, l_args[1], l_key))
 		{
 			l_status = "ok";
+			ForgetRenamed(l_args[1], KEY_AEAD);
 			// The verified mark follows the key when it still matches it.
 			std::string l_tag;
 			if(fish_aead_kx::VerifiedTag(l_key, l_tag) && l_ini->GetAeadVerified(l_network, l_args[2]) == l_tag)
@@ -1647,7 +1666,10 @@ public:
 
 	bool InstallAeadKey(const std::string& a_network, const std::string& a_nick, const std::string& a_hex) override
 	{
-		return s_engineRegistered.load() && GetBlowIni()->SetAeadKey(a_network, a_nick, a_hex);
+		const bool l_success = s_engineRegistered.load() && GetBlowIni()->SetAeadKey(a_network, a_nick, a_hex);
+		if(l_success)
+			ForgetRenamed(a_nick);
+		return l_success;
 	}
 };
 }
@@ -1875,6 +1897,7 @@ MIRC_DLL_EXPORT(FiSH_WriteKey10)
 
 			if(l_ini->WriteBlowKey(l_data[1], l_data[2], l_data[3]))
 			{
+				ForgetRenamed(l_data[2]);
 				strcpy_s(data, s_maxMircReturnBytes, "ok");
 
 				return MIRC_RET_DATA_RETURN;
@@ -2002,7 +2025,10 @@ MIRC_DLL_EXPORT(FiSH_DelKey10)
 
 		if(l_data.size() >= 2)
 		{
-			GetBlowIni()->DeleteBlowKey(l_data[0], l_data[1]);
+			// Without a key there is nothing to remove, and a changed nick stays blocked.
+			const bool l_hadKey = FindTargetKey(*GetBlowIni(), l_data[0], l_data[1]).Exists();
+			if(GetBlowIni()->DeleteBlowKey(l_data[0], l_data[1]) && l_hadKey)
+				ForgetRenamed(l_data[1], KEY_BLOWFISH);
 		}
 	}
 
@@ -2446,6 +2472,8 @@ MIRC_DLL_EXPORT(FiSH_WriteAlias10)
 	const auto l_result = (l_args.size() == 3 || l_trackNick)
 		? GetBlowIni()->WriteBlowAlias(l_args[0], l_args[1], l_args[2], l_trackNick)
 		: CBlowIni::AliasWriteResult::Error;
+	if(l_result == CBlowIni::AliasWriteResult::Ok)
+		ForgetRenamed(l_args[1], l_trackNick ? KEY_BLOWFISH : KEY_BLOWFISH | KEY_AEAD);
 	if(l_trackNick)
 		return MIRC_RET_CONTINUE;
 

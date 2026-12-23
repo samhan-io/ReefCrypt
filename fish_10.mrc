@@ -351,7 +351,6 @@ alias -l fish10.dh.ask {
   .timerfish10dhask. $+ $replace(%item,:,.) 1 110 fish10.dh.ask.expire %item
 }
 
-; $1 nick, $2 cbc
 ; $1 cbc, $2 public key, $3 address, $4 nick
 alias -l fish10.dh.question {
   var %state = $fish10.key.state($4), %name = $gettok(%state,2,32), %scope = $gettok(%state,3,32)

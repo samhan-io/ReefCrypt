@@ -650,11 +650,43 @@ static void TestNickChanges()
 		// NickTracker copies the key: nothing is blocked.
 		Connection l_net(92);
 		l_net.Receive(":gone!u@h NICK here");
-		Check(GetBlowIni()->WriteBlowAlias("Net", "here", "gone", true) == CBlowIni::AliasWriteResult::Ok, "copy the key");
+		Check(RenamedKeys("here") == KEY_BLOWFISH, "the new nick is stored first");
+		char l_copy[MIRC_PARAM_DATA_LENGTH_LOW] = "Net here gone nick";
+		FiSH_WriteAlias10(nullptr, nullptr, l_copy, nullptr, FALSE, FALSE);
 		CheckSent(l_net, "PRIVMSG here :secret", "PRIVMSG here :", "k", false);
 		l_net.Receive(":alice!u@h NICK alice3");
-		Check(GetBlowIni()->SetAeadKey("Net", "alice3", l_key) && Contains(l_net.Send("PRIVMSG alice3 :secret"), ":+FISH-AEAD1 "), l_mode + ": the AEAD key was copied");
-		Check(KeyState("Net here") != "renamed", l_mode + ": the key was copied");
+		s_engineRegistered = true;
+		strcpy_s(l_copy, "Net alice3 alice");
+		FiSH_CopyAeadKey10(nullptr, nullptr, l_copy, nullptr, FALSE, FALSE);
+		Check(Contains(l_net.Send("PRIVMSG alice3 :secret"), ":+FISH-AEAD1 "), l_mode + ": the AEAD key was copied");
+		// A copied key counts like a key that the user set, and the user can remove it.
+		l_net.Receive(l_rename);
+		// Without no_legacy=1 the copy is also the global key.
+		Check((l_mode == "no_legacy=1" ? Blocked(l_net, "PRIVMSG here :secret") : Contains(l_net.Send("PRIVMSG here :secret"), "PRIVMSG here :+OK "))
+			&& l_net.Send("PRIVMSG alice3 :secret").empty(), l_mode + ": a copied key is a key on another network");
+		l_net.Receive(":srv 005 me NETWORK=Net :are supported");
+		Check(!RenamedKeys("here") && !RenamedKeys("alice3") && GetBlowIni()->DeleteBlowKey("Net", "here") && Unchanged(l_net, "PRIVMSG here :text"), l_mode + ": the user removes a copied key");
+
+		// A contact returns to a nick that has a key. The user can still remove this key, but not the block
+		// of a nick without a key.
+		Check(GetBlowIni()->WriteBlowKey("Net", "gone", std::string("k")), "store the key again");
+		l_net.Receive(":alice3!u@h NICK alice");
+		l_net.Receive(":gone!u@h NICK gone2");
+		l_net.Receive(":gone2!u@h NICK gone");
+		Check(RenamedKeys("gone") && RenamedKeys("alice") && RenamedKeys("gone2"), l_mode + ": the contact is back");
+		for(const char* const l_nick : {"gone", "gone2"})
+		{
+			strcpy_s(l_copy, ("Net "s + l_nick).c_str());
+			FiSH_DelKey10(nullptr, nullptr, l_copy, nullptr, FALSE, FALSE);
+		}
+		Check(Unchanged(l_net, "PRIVMSG gone :text") && Blocked(l_net, "PRIVMSG gone2 :secret"), l_mode + ": only a removed key ends the block");
+		for(const char* const l_nick : {"alice", "alice2"})
+		{
+			strcpy_s(l_copy, ("Net "s + l_nick).c_str());
+			FiSH_DelAeadKey10(nullptr, nullptr, l_copy, nullptr, FALSE, FALSE);
+		}
+		Check(!RenamedKeys("alice") && RenamedKeys("alice2"), l_mode + ": AEAD: only a removed key ends the block");
+		Check(GetBlowIni()->SetAeadKey("Net", "alice", l_key), "store the AEAD key again");
 
 		// The list has a limit. After that, every nick without a key needs a decision.
 		Check(Unchanged(l_net, "PRIVMSG stranger :text"), "a stranger");
