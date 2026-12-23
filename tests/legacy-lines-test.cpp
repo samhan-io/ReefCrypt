@@ -247,6 +247,9 @@ static void TestLineForms()
 			Check(Unchanged(l_irc, l_before + l_cmd + "#open  two words"), "a target without a key is unchanged");
 			Check(Unchanged(l_irc, l_before + l_cmd + "#ecb"), "a line without text is unchanged");
 		}
+		for(const std::string l_action : {"\x01""action secret\x01", "\x01""Action secret"})
+			Check(l_irc.Send(l_before + "PRIVMSG #ecb :" + l_action) == l_before + "PRIVMSG #ecb :\x01""ACTION " + Encrypted("secret", "ecb-key", false) + "\x01\n", "an action in small letters");
+		Check(l_irc.Receive(":bob!b@h PRIVMSG #ecb :\x01""action " + Encrypted("waves", "ecb-key", false) + "\x01").starts_with(":bob!b@h PRIVMSG #ecb :\x01""ACTION waves"), "an incoming action in small letters");
 		Check(l_irc.Send(l_before + "PRIVMSG  #ecb  :\x01""ACTION secret\x01")
 			== l_before + "PRIVMSG  #ecb  :\x01""ACTION " + Encrypted("secret", "ecb-key", false) + "\x01\n", "an action after extra spaces");
 		CheckSent(l_irc, l_before + "TOPIC  #ecb  :secret", l_before + "TOPIC  #ecb  :", "ecb-key", false);

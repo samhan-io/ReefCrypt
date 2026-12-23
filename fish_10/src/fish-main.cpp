@@ -863,7 +863,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 			return nullptr;
 	}
 
-	if(l_cmd_type == CMD_PRIVMSG && l_message.find("\x01""ACTION ") == 0)
+	if(l_cmd_type == CMD_PRIVMSG && !_strnicmp(l_message.c_str(), "\x01""ACTION ", 8))
 	{
 		l_message.erase(0, 8);
 		if(l_message.size() > 0 && l_message[l_message.size() - 1] == 0x01) l_message.erase(l_message.size() - 1);
@@ -927,7 +927,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		// compatibility fix
 		// (we only encode the actual MSG part of CTCP ACTIONs, but the old FiSH.dll and some scripts etc.
 		// encode the whole thing including \x01 and so on)
-		if(l_cmd_type == CMD_PRIVMSG && l_newMsg.compare(0, 8, "\x01""ACTION ") == 0)
+		if(l_cmd_type == CMD_PRIVMSG && !_strnicmp(l_newMsg.c_str(), "\x01""ACTION ", 8))
 		{
 			l_newMsg.erase(0, 8);
 			if(l_newMsg.size() > 0 && l_newMsg[l_newMsg.size() - 1] == 0x01) l_newMsg.erase(l_newMsg.size() - 1);
@@ -1360,13 +1360,16 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	// check for CTCPs:
 	if(l_message[0] == 0x01)
 	{
-		if(l_message.compare(0, 8, "\x01""ACTION ") != 0 || !l_ini->GetBool(L"encrypt_action", false))
+		// Clients also show "action".
+		if(_strnicmp(l_message.c_str(), "\x01""ACTION ", 8) || !l_ini->GetBool(L"encrypt_action", false))
 		{
 			return nullptr;
 		}
 		else
 		{
-			l_message = l_message.substr(8, l_message.size() - 8 - 1); // strip trailing \x01 too
+			l_message.erase(0, 8);
+			if(l_message.ends_with('\x01'))
+				l_message.pop_back();
 			l_cmd_type = CMD_ACTION;
 		}
 	}
