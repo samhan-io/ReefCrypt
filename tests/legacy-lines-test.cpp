@@ -224,6 +224,23 @@ static bool Blocked(Connection& a_irc, const std::string& a_line)
 }
 
 
+// Another mIRC uses the same name for the memory in which a message is handed over.
+static void TestMessageNameInUse()
+{
+	Connection l_irc(3100);
+	const HANDLE l_other = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, L"mIRC81");
+	bool l_shown = l_other != nullptr;
+	for(int i = 0; i < 40; ++i)
+		l_shown = Blocked(l_irc, "PRIVMSG #ecb two secret") && l_shown;
+	Check(l_shown, "every message is shown while a name is in use");
+	::CloseHandle(l_other);
+	const HANDLE l_left = ::OpenFileMappingW(FILE_MAP_READ, FALSE, L"mIRC81");
+	Check(!l_left, "a name that was in use is free again");
+	if(l_left)
+		::CloseHandle(l_left);
+}
+
+
 static void TestLineForms()
 {
 	Connection l_irc(6);
@@ -1152,6 +1169,7 @@ int wmain(int argc, wchar_t** argv)
 	TestKeyExchangeNotices();
 	TestPlainPrefix();
 	TestLineForms();
+	TestMessageNameInUse();
 	TestTargetNames();
 	TestAeadTargets();
 	TestOtherNetwork();
