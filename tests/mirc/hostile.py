@@ -15,11 +15,13 @@ more words joined by "+":
   ping       sends PING, like an HTTP request and with NUL, as soon as the connection is open
   early      sends a message with a false mark as soon as the connection is open
   half       sends half a line as soon as the connection is open, and the rest after the first data
+  other      the network is called OtherNet
+  unnamed    the server sends no network name
   echo       not IRC: returns every byte
   web        not IRC: answers every HTTP request with the file --body
 
-The rest is a small IRC server that announces the network TestNet, lets everybody join and answers
-nobody. Every line that a client sends is written to the log as "NAME >> line".
+The rest is a small IRC server that announces the network TestNet, or what NAME says, lets everybody
+join and answers nobody. Every line that a client sends is written to the log as "NAME >> line".
 
 Usage: python hostile.py LOG [--cert PEM] [--body FILE] --serve NAME:PORT ...
 """
@@ -275,7 +277,8 @@ def serve(sock, name):
                 if user and nick != "*" and not registered:
                     registered = True
                     reply(f":{SRV} 001 {nick} :Welcome")
-                    reply(f":{SRV} 005 {nick} NETWORK=TestNet CHANTYPES=# :are supported by this server")
+                    network = "" if "unnamed" in words else "NETWORK=OtherNet " if "other" in words else "NETWORK=TestNet "
+                    reply(f":{SRV} 005 {nick} {network}CHANTYPES=# :are supported by this server")
                     reply(f":{SRV} 422 {nick} :MOTD File is missing")
     except (OSError, ssl.SSLError, IndexError, KeyError) as e:
         log(name, "--", f"closed: {e!r}")

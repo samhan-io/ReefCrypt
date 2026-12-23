@@ -30,6 +30,8 @@ static std::shared_ptr<CBlowIni> GetBlowIni()
 
 
 std::map<HANDLE, std::string> s_socketMap;
+// The address that the user connected to, as reported by the script on the connection itself.
+static std::map<HANDLE, std::string> s_serverMap;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
 static HWND s_mircWindow = nullptr;
@@ -41,6 +43,16 @@ static std::string SocketNetwork(HANDLE a_socket)
 	::EnterCriticalSection(&s_socketMapLock);
 	const auto l_network = s_socketMap.find(a_socket);
 	const std::string l_name = l_network != s_socketMap.end() ? l_network->second : std::string();
+	::LeaveCriticalSection(&s_socketMapLock);
+	return l_name;
+}
+
+
+static std::string SocketServer(HANDLE a_socket)
+{
+	::EnterCriticalSection(&s_socketMapLock);
+	const auto l_server = s_serverMap.find(a_socket);
+	const std::string l_name = l_server != s_serverMap.end() ? l_server->second : std::string();
 	::LeaveCriticalSection(&s_socketMapLock);
 	return l_name;
 }
@@ -220,6 +232,42 @@ static TargetKey FindTargetKey(const CBlowIni& a_ini, const std::string& a_netwo
 			break;
 	}
 	return l_result;
+}
+
+
+// The user allowed plain text for this contact on this network and server. A server chooses its
+// NETWORK name, so the name alone must not be enough.
+static bool PlainTextAllowed(const CBlowIni& a_ini, HANDLE a_socket, const std::string& a_target)
+{
+	const std::string l_server = SocketServer(a_socket);
+	if(l_server.empty())
+		return false;
+	const std::string l_network = SocketNetwork(a_socket);
+	for(const auto& l_name : KeyNames(a_target))
+	{
+		if(a_ini.HasNetworkKey(l_network, l_name))
+			return false;
+		if(!_stricmp(a_ini.GetPlainTextServer(l_network, l_name).c_str(), l_server.c_str()))
+			return true;
+	}
+	return false;
+}
+
+
+// Another network, or a similar spelling of the name, has a key. NETWORK is supplied by the server,
+// so a missing or different name must not make a contact with a key silently switch to plain text.
+static bool HasKeyElsewhere(const CBlowIni& a_ini, const std::string& a_target, bool a_topics = false)
+{
+	const auto l_names = KeyNames(a_target);
+	return std::any_of(l_names.begin(), l_names.end(), [&](const auto& a_name) { return a_ini.HasBlowKeyForTarget(a_name, a_topics); });
+}
+
+
+// Text for this target must not leave unencrypted.
+static bool NeedsEncryption(const CBlowIni& a_ini, HANDLE a_socket, const std::string& a_target)
+{
+	return !PlainTextAllowed(a_ini, a_socket, a_target)
+		&& (FindTargetKey(a_ini, SocketNetwork(a_socket), a_target).Exists() || HasKeyElsewhere(a_ini, a_target));
 }
 
 
@@ -843,14 +891,19 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 }
 
 
+// Names from IRC go into an mIRC command: keep a safe subset only.
+static std::string SafeName(std::string_view a_name)
+{
+	std::string l_name;
+	for(const char c : a_name)
+		l_name += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
+	return l_name;
+}
+
+
 static char* SuppressFailedEncryption(const std::string& a_target, const std::string& a_reason)
 {
-	// The target is attacker-influenced text going into an mIRC command: keep a safe subset only.
-	std::string l_safeTarget;
-	for(const char c : a_target)
-		l_safeTarget += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
-
-	const std::string l_msg = "*** ReefCrypt: message to " + l_safeTarget + " NOT sent: " + a_reason;
+	const std::string l_msg = "*** ReefCrypt: message to " + SafeName(a_target) + " NOT sent: " + a_reason;
 	::OutputDebugStringA(("ReefCrypt: " + l_msg + "\n").c_str());
 	EchoToMirc(l_msg);
 	// An empty replacement tells the injector to drop the line.
@@ -893,7 +946,7 @@ static char* OnOutgoingWallchops(HANDLE a_socket, std::string_view a_line, const
 		if(l_name.empty())
 			continue;
 		if(a_ini.GetBool(L"process_outgoing", true) && a_ini.GetBool(L"encrypt_notice", false)
-			&& FindTargetKey(a_ini, SocketNetwork(a_socket), l_name).Exists())
+			&& NeedsEncryption(a_ini, a_socket, l_name))
 			return SuppressFailedEncryption(l_target, l_cmd + " cannot be encrypted. Use /notice @#channel instead");
 		if(a_ini.HasAeadKeyForTarget(std::string(AeadTarget(l_name))))
 			EchoToMirc("*** ReefCrypt AEAD: warning, " + l_cmd + " is not protected by AEAD.");
@@ -907,6 +960,16 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
 	if(!a_socket || !a_line || a_len < 1)
 		return nullptr;
+
+	// Only for this DLL: the script reports the address that the user connected to.
+	constexpr std::string_view ServerReport = "REEFCRYPT-SERVER ";
+	if(const auto l_line = WithoutIrcTerminator(std::string_view(a_line, a_len)); l_line.starts_with(ServerReport))
+	{
+		::EnterCriticalSection(&s_socketMapLock);
+		s_serverMap[a_socket] = l_line.substr(ServerReport.size());
+		::LeaveCriticalSection(&s_socketMapLock);
+		return CopyIrcLine({});
+	}
 
 	const auto l_ini = GetBlowIni();
 
@@ -1001,7 +1064,13 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 	// check topic encryption setting:
 	if(l_cmd_type == CMD_TOPIC && !l_ini->GetSectionBool(l_networkName, l_target, L"encrypt_topic", false))
-		return nullptr;
+	{
+		// Without a key on this network, the setting that belongs to the key of another one counts.
+		const bool l_turnedOff = !l_ini->GetSectionBool(l_networkName, l_target, L"encrypt_topic", true);
+		if(l_ini->HasNetworkKey(l_networkName, l_target) || (l_turnedOff && FindTargetKey(*l_ini, l_networkName, l_target).Exists())
+			|| !HasKeyElsewhere(*l_ini, l_target, true))
+			return nullptr;
+	}
 
 	// don't encrypt key exchanges:
 	if((l_cmd_type == CMD_NOTICE || l_cmd_type == CMD_CNOTICE) && IsKeyExchangeNotice(l_message))
@@ -1029,18 +1098,30 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		{
 			l_comma = l_target.find(',', l_start);
 			const std::string l_name = l_target.substr(l_start, l_comma - l_start);
-			if(!l_name.empty() && FindTargetKey(*l_ini, l_networkName, l_name).Exists())
+			if(!l_name.empty() && NeedsEncryption(*l_ini, a_socket, l_name))
 				return SuppressFailedEncryption(l_target, "this command cannot be encrypted for several targets");
 		}
 		return nullptr;
 	}
+	if(PlainTextAllowed(*l_ini, a_socket, l_target))
+		return nullptr;
 	const auto [l_blowKey, l_cbc, l_keyUnreadable, l_aliasBroken] = FindTargetKey(*l_ini, l_networkName, l_target);
+	const std::string l_plainPrefix = PlainPrefix(*l_ini);
+	const bool l_plain = !l_plainPrefix.empty() && l_message.starts_with(l_plainPrefix);
 
 	// Fail closed: a contact that should be encrypted is never sent plaintext.
 	if(l_aliasBroken)
 		return SuppressFailedEncryption(l_target, "its Alias= entry resolves to no key");
+	if(l_keyUnreadable)
+		return SuppressFailedEncryption(l_target, "stored key could not be read");
 	if(l_blowKey.empty())
-		return l_keyUnreadable ? SuppressFailedEncryption(l_target, "stored key could not be read") : nullptr;
+	{
+		if(!HasKeyElsewhere(*l_ini, l_target))
+			return nullptr;
+		if(!l_plain)
+			return SuppressFailedEncryption(l_target, std::string(l_networkName.empty() ? "this server sent no network name" : "it has no key on this network")
+				+ ", but there is a key for this name, or a similar one, elsewhere. To allow plain text here, type /FiSH.allowplain " + SafeName(KeyNames(l_target).back()));
+	}
 
 	if(!l_hasColon && l_message.find(' ') != std::string::npos)
 		return SuppressFailedEncryption(l_target, "text of several words needs a colon in front");
@@ -1048,9 +1129,7 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	// put together new message:
 	std::string l_newMsg;
 
-	// check for plain prefix...
-	const std::string l_plainPrefix = PlainPrefix(*l_ini);
-	if(!l_plainPrefix.empty() && l_message.find(l_plainPrefix) == 0)
+	if(l_plain)
 	{
 		l_newMsg = l_tag + l_head + l_message.substr(l_plainPrefix.size()) + "\n";
 	}
@@ -1083,6 +1162,7 @@ void _OnSocketClosed(HANDLE a_socket)
 {
 	::EnterCriticalSection(&s_socketMapLock);
 	s_socketMap.erase(a_socket);
+	s_serverMap.erase(a_socket);
 	::LeaveCriticalSection(&s_socketMapLock);
 }
 
@@ -1564,6 +1644,42 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 	}
 
 	return MIRC_RET_CONTINUE;
+}
+
+
+// Plain text for a contact that has a key on another network.
+// in: "<status|on|off> <contact> <server> [<network>]". The network is left out if the server did not send one.
+// out: "none" (no key elsewhere), "blocked" or "allowed". For on also "has_key", "aead" or "error".
+MIRC_DLL_EXPORT(FiSH_AllowPlain10)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	std::string l_result = "error";
+	if(l_args.size() == 3 || l_args.size() == 4)
+	{
+		const auto l_ini = GetBlowIni();
+		const std::string l_network = l_args.size() == 4 ? l_args[3] : std::string();
+		const bool l_on = l_args[0] == "on";
+		bool l_success = true;
+		if(l_ini->HasNetworkKey(l_network, l_args[1]))
+			l_result = l_on ? "has_key" : "none";
+		else if(l_on && l_ini->HasAeadKeyForTarget(std::string(AeadTarget(l_args[1]))))
+			l_result = "aead";
+		else
+		{
+			if(l_on || l_args[0] == "off")
+				l_success = l_ini->SetPlainTextServer(l_network, l_args[1], l_on ? l_args[2] : std::string());
+			if(!l_success)
+				l_result = "error";
+			else if(!_stricmp(l_ini->GetPlainTextServer(l_network, l_args[1]).c_str(), l_args[2].c_str()))
+				l_result = "allowed";
+			else
+				l_result = HasKeyElsewhere(*l_ini, l_args[1]) ? "blocked" : "none";
+		}
+	}
+	strcpy_s(data, s_maxMircReturnBytes, l_result.c_str());
+	return MIRC_RET_DATA_RETURN;
 }
 
 

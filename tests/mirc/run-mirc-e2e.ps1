@@ -874,7 +874,7 @@ try {
         @('a script that sends lines before the registration', 'script1', '', '', 'lines'),
         @('a script that registers in lower case', 'script2', '', '', 'register')
     )
-    $others = 'web', 'tls+web', 'echo', 'tls+echo'
+    $others = 'web', 'tls+web', 'echo', 'tls+echo', 'plain', 'other', 'unnamed'
     $names = @($servers | ForEach-Object { $_[1] }) + $others
     $script:HostPort = @{}
     foreach ($n in $names) { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $HostPort[$n] = $l.LocalEndpoint.Port; $l.Stop() }
@@ -882,6 +882,61 @@ try {
     $hostile = Start-Process -FilePath $py -ArgumentList (@('-u', "`"$(Join-Path $PSScriptRoot 'hostile.py')`"", "`"$HostLog`"", '--cert', "`"$CertFile.key`"", '--body', "`"$DataFile`"") `
         + @($names | ForEach-Object { '--serve', "$($_):$($HostPort[$_])" })) -WindowStyle Hidden -PassThru
     [void](Wait-Until { @(Read-Lines $HostLog).Count -gt 0 } 10)
+
+    # ---- 39
+    Scenario 'S39 a contact whose key belongs to another network' {
+        if (-not (Test-Export $Build 'FiSH_AllowPlain10')) { Report SKIP 'alice build does not look at other networks'; return }
+        $lines = { param($Name) @(Read-Lines $HostLog | Where-Object { $_ -match "^$Name >> (PRIVMSG|NOTICE|TOPIC|REEFCRYPT)" }) }
+        # Sends a message of each kind and returns what reached the server.
+        $say = {
+            param($Name, $Text)
+            $n = @(& $lines $Name).Count
+            foreach ($c in "/msg #netkey $Text", "/msg @#netkey $Text", "/notice #netkey $Text", "/describe #netkey $Text", "/topic #netkey $Text", "/msg Carl[1] $Text", '/msg #open last') { [void](Invoke-Mc $A $c) }
+            [void](Wait-Until { (& $lines $Name)[-1] -match ' #open :last$' } 10)
+            @(& $lines $Name | Select-Object -Skip $n | Where-Object { $_ -notmatch ' #open :last$' })
+        }
+        $connect = {
+            param($Address, $Name)
+            [void](Invoke-Mc $A '/disconnect')
+            [void](Invoke-Mc $A "/server $Address $($HostPort[$Name])")
+            $network = @{ plain = 'TestNet'; other = 'OtherNet'; unnamed = '' }[$Name]
+            if (-not (Wait-Until { (Invoke-Mc $A '$status' -Eval) -eq 'connected' -and (-not $network -or (Invoke-Mc $A '$network' -Eval) -eq $network) } 30)) { Report FAIL "no connection to $Name"; return $false }
+            [void](Invoke-Mc $A '/join #netkey')
+            [void](Wait-Until { (Invoke-Mc $A '$chan(#netkey)' -Eval) -eq '#netkey' } 5)
+            return $true
+        }
+        $shown = { Invoke-Mc $A '$strip($line($active,$line($active,0)))' -Eval }
+        foreach ($t in '#netkey', 'Carl[1]') { if (-not (Set-LegacyKey $A $t 'cbc:netkeytest')) { Report FAIL "alice stored the key for $t"; return } }
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,INI_SetSectionBool,' + "$Net #netkey encrypt_topic 1" + ')') -Eval)
+
+        if (-not (& $connect '127.0.0.1' 'plain')) { return }
+        $m = New-Marker 'samenet'; $got = @(& $say 'plain' $m)
+        if ($got.Count -eq 6 -and -not ($got | Where-Object { $_ -notmatch ':(\x01ACTION )?\+OK ' })) { Report PASS 'the same network name: everything is encrypted' } else { Report FAIL "the same network name: $($got -join ' / ')" }
+        foreach ($n in 'other', 'unnamed') {
+            if (-not (& $connect '127.0.0.1' $n)) { continue }
+            $m = New-Marker $n; $got = @(& $say $n $m)
+            if ($got.Count -eq 0) { Report PASS "$n network name: message, notice, action and topic are not sent" } else { Report FAIL "$n network name: $($got -join ' / ')" }
+            if ((Invoke-Mc $A '$fline(#netkey,*#netkey NOT sent*/FiSH.allowplain #netkey*,0)' -Eval) -match '^[1-9]') { Report PASS "$n network name: the user is told what to do" } else { Report FAIL "$n network name: the user sees '$(& $shown)'" }
+        }
+
+        # The user allows plain text on OtherNet, which is "localhost" here.
+        if (-not (& $connect 'localhost' 'other')) { return }
+        [void](Invoke-Mc $A '/FiSH.allowplain #netkey')
+        $s = & $shown; if ($s -match 'sends plain text to #netkey on this network when you connect to localhost') { Report PASS 'plain text is allowed' } else { Report FAIL "allowplain: '$s'" }
+        $m = New-Marker 'allowed' -Plain; $got = @(& $say 'other' $m)
+        if ($got.Count -eq 5 -and -not ($got | Where-Object { -not $_.Contains($m) -or $_ -match 'Carl' })) { Report PASS 'the allowed contact gets plain text, the other one nothing' } else { Report FAIL "allowed: $($got -join ' / ')" }
+        if ((& $connect 'localhost' 'other') -and @(& $say 'other' $m).Count -eq 5) { Report PASS 'the permission holds for the next connection' } else { Report FAIL 'the permission was lost' }
+        # Another server that uses the name of this network.
+        if (-not (& $connect '127.0.0.1' 'other')) { return }
+        $m = New-Marker 'pretend'; $got = @(& $say 'other' $m)
+        if ($got.Count -eq 0) { Report PASS 'another server with the same network name gets nothing' } else { Report FAIL "another server: $($got -join ' / ')" }
+        if (-not (& $connect 'localhost' 'other')) { return }
+        [void](Invoke-Mc $A '/FiSH.allowplain #netkey off')
+        $m = New-Marker 'withdrawn'; $got = @(& $say 'other' $m)
+        if ($got.Count -eq 0) { Report PASS 'the permission can be withdrawn' } else { Report FAIL "withdrawn: $($got -join ' / ')" }
+        if (-not (Read-Lines $HostLog | Where-Object { $_ -match 'REEFCRYPT-SERVER' })) { Report PASS 'the report of the script never reaches a server' } else { Report FAIL 'the report of the script reached a server' }
+        [void](Invoke-Mc $A '/disconnect'); Connect-Inst $A
+    }
 
     # ---- 38
     Scenario 'S38 other connections are left alone' {

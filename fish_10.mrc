@@ -60,6 +60,14 @@ raw 005:*:{
   if ($len(%entry) > 8) hadd -m reefcrypt.fish.runtime $+(network.,$cid) $mid(%entry,9)
 }
 
+; The DLL allows plain text for a contact with a key elsewhere (/FiSH.allowplain) only on the server
+; where the user allowed it. It takes this line off the connection, so it never reaches the server.
+raw 001:*:fish10.report.server
+
+alias -l fish10.report.server {
+  if ($hget(reefcrypt.fish.runtime,initialized)) && ($servertarget != $null) .raw -q REEFCRYPT-SERVER $servertarget
+}
+
 on *:DISCONNECT:{
   if ($hget(reefcrypt.fish.runtime,initialized)) .dll %FiSH_dll FiSH_AeadKx_Reset $cid
   .timerfish10aeadkx. $+ $cid $+ .* off
@@ -143,8 +151,32 @@ alias FiSH.removekey {
   if (!$fish10.contact.key(%target)) {
     if ($window(@FiSH-Key)) window -c @FiSH-Key
     echo -a ReefCrypt has no key for %target $+ .
+    if ($fish10.plain.state(%target) == blocked) echo -a There is still a key for %target on another network, so messages here are not sent. To allow plain text here $+ $chr(44) type /FiSH.allowplain %target
   }
   else echo -a ReefCrypt could not remove the key for %target $+ .
+}
+
+; $1 contact, $2 on, off or nothing. Uses the NETWORK token of the server like the DLL does, if there is one.
+alias -l fish10.plain.state {
+  if (!$fish10.target.valid($1)) || (!$hget(reefcrypt.fish.runtime,initialized)) || ($servertarget == $null) return
+  return $dll(%FiSH_dll,FiSH_AllowPlain10,$iif($2 != $null,$2,status) $1 $servertarget $hget(reefcrypt.fish.runtime,$+(network.,$cid)))
+}
+
+; Plain text for a contact that has a key on another network, for example the same channel name.
+alias FiSH.allowplain {
+  var %off = $iif($1 == off || $2 == off,1,0)
+  var %target = $fish10.context($iif($1 != off,$1))
+  if ($status != connected) || (!$fish10.target.valid(%target)) {
+    echo -a Usage $+ $chr(58) /FiSH.allowplain <target> [off] $+ $chr(44) while connected to the network
+    return
+  }
+  if (!$hget(reefcrypt.fish.runtime,initialized)) return
+  var %result = $fish10.plain.state(%target,$iif(%off,off,on))
+  if (%result == allowed) echo -a ReefCrypt sends plain text to %target on this network when you connect to $servertarget $+ . To block it again $+ $chr(44) type /FiSH.allowplain %target off
+  elseif (%result == has_key) echo -a ReefCrypt has a key for %target on this network. Remove it first with /FiSH.removekey %target
+  elseif (%result == aead) echo -a ReefCrypt has an AEAD key for %target $+ . Plain text cannot be allowed for this name.
+  elseif (%off) && ($istok(none blocked,%result,32)) echo -a ReefCrypt no longer sends plain text to %target on this network if there is a key for it elsewhere.
+  else echo -a ReefCrypt could not change this for %target $+ . Check that blow.ini is writable.
 }
 
 alias FiSH.usechankey {
@@ -902,6 +934,7 @@ menu status,channel,query,nicklist {
   .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Remove the key):FiSH.removekey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Use another contact's key):fish10.menu.alias $fish10.menu.target($1)
+  .$iif($istok(blocked allowed,$fish10.plain.state($fish10.menu.target($1)),32),Allow plain text here $iif($fish10.plain.state($fish10.menu.target($1)) == allowed,[On],[Off])):FiSH.allowplain $fish10.menu.target($1) $iif($fish10.plain.state($fish10.menu.target($1)) == allowed,off)
   .$iif($fish10.menu.target($1),AEAD)
   ..Set AEAD key:FiSH.setaeadkey $fish10.menu.target($1)
   ..Generate AEAD key:FiSH.genaeadkey $fish10.menu.target($1)

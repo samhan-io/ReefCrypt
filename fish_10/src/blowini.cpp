@@ -7,6 +7,8 @@
 #define INI_SECTION L"FiSH"
 
 static constexpr wchar_t ALIAS_ITEM[] = L"Alias";
+// Older versions ignore this one.
+static constexpr wchar_t PLAIN_SERVER_ITEM[] = L"allow_plain";
 static constexpr wchar_t AEAD_KEY_ITEM[] = L"aead_key";
 // Fingerprint of the AEAD key whose verification code the user confirmed. Older versions
 // ignore it, and it stops matching as soon as the key changes.
@@ -101,7 +103,7 @@ static std::wstring AeadSectionContact(std::wstring_view section, UINT codePage)
 }
 
 
-static std::wstring FoldAeadTarget(std::wstring a_target)
+static std::wstring FoldTargetName(std::wstring a_target)
 {
 	// For fail-closed detection, cover the legacy INI aliases as well as
 	// RFC 1459 equivalences. A match here never selects a key for encryption.
@@ -426,7 +428,7 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_network, const std::string& a_
 	{
 		// Legacy removal must preserve the independently provisioned AEAD key.
 		l_result = true;
-		for(const wchar_t* l_item : {L"key", L"cbc", L"date", ALIAS_ITEM})
+		for(const wchar_t* l_item : {L"key", L"cbc", L"date", ALIAS_ITEM, PLAIN_SERVER_ITEM})
 			l_result = SetSectionValue(l_section, l_item, nullptr) && l_result;
 	}
 
@@ -463,17 +465,15 @@ std::string CBlowIni::GetAeadKey(const std::string& a_network, const std::string
 }
 
 
-bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
+// Returns false if the list is incomplete, so that it cannot rule out a contact.
+bool CBlowIni::ReadSectionNames(std::vector<wchar_t>& ar_names) const
 {
-	if(!IsAeadName(a_contact))
-		return false;
-	const std::wstring l_target = FoldAeadTarget(UnicodeFromCp(m_noLegacy ? CP_UTF8 : CP_ACP, a_contact));
 	constexpr DWORD l_maxSize = 1024 * 1024;
-	std::vector<wchar_t> l_names(4096);
+	ar_names.assign(4096, L'\0');
 	for(;;)
 	{
-		const DWORD l_size = static_cast<DWORD>(l_names.size());
-		const DWORD l_length = ::GetPrivateProfileSectionNamesW(l_names.data(), l_size, m_iniPath.c_str());
+		const DWORD l_size = static_cast<DWORD>(ar_names.size());
+		const DWORD l_length = ::GetPrivateProfileSectionNamesW(ar_names.data(), l_size, m_iniPath.c_str());
 		if(l_length == 0 && !m_iniPath.empty())
 		{
 			// A temporarily unreadable profile is not evidence that a target is unprotected.
@@ -481,19 +481,89 @@ bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
 				FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 				FILE_ATTRIBUTE_NORMAL, nullptr);
 			if(l_file == INVALID_HANDLE_VALUE)
-				return true;
+				return false;
 			::CloseHandle(l_file);
 		}
 		if(l_length < l_size - 2)
-			break;
+			return true;
 		if(l_size == l_maxSize)
-			return true; // Incomplete enumeration cannot rule out an AEAD contact.
-		l_names.resize(l_size * 2);
+			return false;
+		ar_names.resize(l_size * 2);
 	}
+}
+
+
+std::wstring CBlowIni::FoldTarget(const std::string& a_contact) const
+{
+	return FoldTargetName(UnicodeFromCp(m_noLegacy ? CP_UTF8 : CP_ACP, a_contact));
+}
+
+
+bool CBlowIni::HasNetworkKey(const std::string& a_network, const std::string& a_contact) const
+{
+	const std::string l_section = a_network + ":" + a_contact;
+	return !GetSectionValue(l_section, L"key").empty() || !GetSectionValue(l_section, ALIAS_ITEM).empty();
+}
+
+
+bool CBlowIni::HasBlowKeyForTarget(const std::string& a_contact, bool a_topics) const
+{
+	if(a_contact.empty())
+		return false;
+	std::vector<wchar_t> l_names;
+	if(!ReadSectionNames(l_names))
+		return true;
+	const std::wstring l_target = FoldTarget(a_contact);
+	const auto l_firstChar = [this](const wchar_t* a_section, const wchar_t* a_item) {
+		wchar_t l_value[2] = {};
+		::GetPrivateProfileStringW(a_section, a_item, L"", l_value, _countof(l_value), m_iniPath.c_str());
+		return l_value[0];
+	};
 
 	for(const wchar_t* l_section = l_names.data(); *l_section; l_section += std::wcslen(l_section) + 1)
 	{
-		const auto l_contact = FoldAeadTarget(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP));
+		// [contact] or [network:contact]. Compare the end, because a network name can contain a colon.
+		const std::wstring l_name = FoldTargetName(l_section);
+		if(l_name.size() < l_target.size())
+			continue;
+		const size_t l_start = l_name.size() - l_target.size();
+		if((l_start > 0 && l_name[l_start - 1] != L':')
+			|| ::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_name.c_str() + l_start, -1, l_target.c_str(), -1) != CSTR_EQUAL)
+			continue;
+		if(!l_firstChar(l_section, L"key") && !l_firstChar(l_section, ALIAS_ITEM))
+			continue;
+		if(!a_topics || !std::wcschr(L"0nN", l_firstChar(l_section, L"encrypt_topic"))) // Also finds an empty value.
+			return true;
+	}
+	return false;
+}
+
+
+std::string CBlowIni::GetPlainTextServer(const std::string& a_network, const std::string& a_contact) const
+{
+	return UnicodeToCp(CP_UTF8, GetSectionValue(a_network + ":" + a_contact, PLAIN_SERVER_ITEM));
+}
+
+
+bool CBlowIni::SetPlainTextServer(const std::string& a_network, const std::string& a_contact, const std::string& a_server) const
+{
+	const std::wstring l_server = UnicodeFromCp(CP_UTF8, a_server);
+	return SetSectionValue(a_network + ":" + a_contact, PLAIN_SERVER_ITEM, a_server.empty() ? nullptr : l_server.c_str());
+}
+
+
+bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
+{
+	if(!IsAeadName(a_contact))
+		return false;
+	std::vector<wchar_t> l_names;
+	if(!ReadSectionNames(l_names))
+		return true;
+	const std::wstring l_target = FoldTarget(a_contact);
+
+	for(const wchar_t* l_section = l_names.data(); *l_section; l_section += std::wcslen(l_section) + 1)
+	{
+		const auto l_contact = FoldTargetName(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP));
 		if(::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_contact.c_str(), -1,
 			l_target.c_str(), -1) != CSTR_EQUAL)
 			continue;

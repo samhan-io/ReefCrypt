@@ -43,12 +43,13 @@ static LRESULT CALLBACK MircWindow(HWND a_window, UINT a_message, WPARAM a_wPara
 class Connection
 {
 public:
-	explicit Connection(SOCKET a_socket) : m_engines(std::make_shared<CInjectEngines>()), m_id(a_socket), m_socket(a_socket, m_engines)
+	explicit Connection(SOCKET a_socket, const std::string& a_names = ":srv 005 me NETWORK=Net :are supported by this server") : m_engines(std::make_shared<CInjectEngines>()), m_id(a_socket), m_socket(a_socket, m_engines)
 	{
 		m_engines->Register(nullptr, &g_engine_export);
 		m_socket.OnSending(false, "CAP LS\r\n", 8);
 		m_socket.GetSendBuffer();
-		Receive(":srv 005 me NETWORK=Net :are supported by this server");
+		if(!a_names.empty())
+			Receive(a_names);
 	}
 	~Connection() { m_engines->OnSocketClosed(m_id); }
 
@@ -362,6 +363,105 @@ static void TestAeadTargets()
 }
 
 
+static std::string AllowPlain(const std::string& a_args)
+{
+	char l_data[MIRC_PARAM_DATA_LENGTH_LOW];
+	strcpy_s(l_data, a_args.c_str());
+	return FiSH_AllowPlain10(nullptr, nullptr, l_data, nullptr, FALSE, FALSE) == MIRC_RET_DATA_RETURN ? l_data : "halt";
+}
+
+
+static void WriteIni(const char* a_text)
+{
+	FILE* l_file = nullptr;
+	if(_wfopen_s(&l_file, s_iniPath, L"wb"))
+		return Check(false, "create the test profile");
+	std::fputs(a_text, l_file);
+	std::fclose(l_file);
+	GetBlowIni()->SetIniPath(s_iniPath);
+}
+
+
+// A server chooses its NETWORK name, and must not switch a contact with a key to plain text with it.
+static void TestOtherNetwork()
+{
+	const std::string l_rename = ":srv 005 me NETWORK=Other :are supported by this server";
+	for(const bool l_noLegacy : {true, false})
+	{
+		// With no_legacy=0 these keys come from an older no_legacy=1 profile, or the global one was removed.
+		WriteIni((std::string("[FiSH]\r\nencrypt_notice=1\r\nencrypt_action=1\r\nplain_prefix=\"+p \"\r\nno_legacy=") + (l_noLegacy ? "1" : "0")
+			+ "\r\n[Net:#key]\r\nkey=secretkey\r\ncbc=1\r\nencrypt_topic=1\r\n[Net:Bob~1~]\r\nkey=bobkey\r\n[Net:#quiet]\r\nkey=k\r\n"
+			"[Net:#link]\r\nAlias=#key\r\n[A:B:#colon]\r\nkey=k\r\n[Net:#own]\r\nkey=k\r\nencrypt_topic=1\r\n[Other:#own]\r\nkey=ownkey\r\n").c_str());
+		const std::string l_mode = l_noLegacy ? "no_legacy=1: " : "no_legacy=0: ";
+		Connection l_irc(20);
+		CheckSent(l_irc, "PRIVMSG #key :secret", "PRIVMSG #key :", "secretkey", true);
+		for(const bool l_named : {true, false})
+		{
+			Connection l_other(21, !l_named ? "" : l_rename);
+			for(const std::string l_line : {"PRIVMSG #key :secret", "PRIVMSG #KEY :secret", "NOTICE #key :secret", "PRIVMSG #key :\x01""ACTION secret\x01", "TOPIC #key :secret",
+				"PRIVMSG @#key :secret", "PRIVMSG Bob[1] :secret", "PRIVMSG bob{1} :secret", "PRIVMSG bob[1]@srv :secret", "PRIVMSG #link :secret", "PRIVMSG #colon :secret",
+				"CNOTICE bob[1],Al #open :secret", "WALLCHOPS #key :secret"})
+				Check(Blocked(l_other, l_line), l_mode + "blocked on another network: " + l_line);
+			for(const std::string l_line : {"PRIVMSG #open :text", "PRIVMSG ey :text", "PRIVMSG #ke :text", "PRIVMSG Net :text", "TOPIC #quiet :text", "TOPIC #key", "TOPIC #key :", "NOTICE #key :DH1080_INIT abc", "PRIVMSG #key :\x01VERSION\x01"})
+				Check(Unchanged(l_other, l_line), l_mode + "unchanged on another network: " + l_line);
+			Check(l_other.Send("PRIVMSG #key :+p text") == "PRIVMSG #key :text\n", l_mode + "the plaintext prefix still works");
+			if(l_named)
+			{
+				CheckSent(l_other, "PRIVMSG #own :secret", "PRIVMSG #own :", "ownkey", false);
+				Check(Unchanged(l_other, "TOPIC #own :text"), l_mode + "a key on this network has its own topic setting");
+			}
+		}
+
+		// The user allows plain text for one contact, on one network and server.
+		Check(AllowPlain("status #open irc.other.net Other") == "none" && AllowPlain("status #key irc.other.net Other") == "blocked"
+			&& AllowPlain("on #key irc.other.net Other") == "allowed" && AllowPlain("status #key irc.other.net Other") == "allowed"
+			&& AllowPlain("status #key irc.net.org Other") == "blocked" && AllowPlain("on #key irc.other.net Net") == "has_key"
+			&& AllowPlain("on #key") == "error", l_mode + "plain text is allowed for a network and server");
+		Connection l_other(22, l_rename);
+		Check(Blocked(l_other, "PRIVMSG #key :secret"), l_mode + "blocked while the server is unknown");
+		Check(l_other.Send("REEFCRYPT-SERVER IRC.other.net").empty(), l_mode + "the report of the script does not reach the server");
+		for(const std::string l_line : {"PRIVMSG #key :text", "PRIVMSG @#key :text", "NOTICE #key :text", "TOPIC #key :text", "PRIVMSG #key :\x01""ACTION text\x01"})
+			Check(Unchanged(l_other, l_line), l_mode + "allowed: " + l_line);
+		Check(Blocked(l_other, "PRIVMSG bob[1] :secret"), l_mode + "other contacts stay blocked");
+		// The server of Net uses the name of the network where plain text is allowed.
+		Connection l_fake(23, l_rename);
+		l_fake.Send("REEFCRYPT-SERVER irc.net.org");
+		Check(Blocked(l_fake, "PRIVMSG #key :secret") && Blocked(l_fake, "TOPIC #key :secret"), l_mode + "a server cannot use the permission of another network");
+		Connection l_net(24);
+		l_net.Send("REEFCRYPT-SERVER irc.other.net");
+		CheckSent(l_net, "PRIVMSG #key :secret", "PRIVMSG #key :", "secretkey", true);
+		l_net.Receive(l_rename);
+		Check(Unchanged(l_net, "PRIVMSG #key :text"), l_mode + "allowed after the name of the network arrived");
+		{
+			Connection l_unnamed(25, "");
+			l_unnamed.Send("REEFCRYPT-SERVER irc.small.net");
+			Check(Blocked(l_unnamed, "PRIVMSG #key :secret") && AllowPlain("on #key irc.small.net") == "allowed" && Unchanged(l_unnamed, "PRIVMSG #key :text"),
+				l_mode + "a server without a network name");
+		}
+		Connection l_reused(25, "");
+		Check(Blocked(l_reused, "PRIVMSG #key :secret"), l_mode + "a new connection has to report its server");
+		Check(AllowPlain("off #key irc.other.net Other") == "blocked" && Blocked(l_other, "PRIVMSG #key :secret"), l_mode + "the permission can be withdrawn");
+		Check(GetBlowIni()->SetAeadKey("Net", "#sealed", std::string(64, 'a')) && AllowPlain("on #sealed irc.other.net Other") == "aead"
+			&& l_other.Send("PRIVMSG #sealed :secret").empty(), l_mode + "AEAD contacts have no such permission");
+
+		// A key here ends the permission, and removing it does not bring it back.
+		Check(AllowPlain("on #key irc.other.net Other") == "allowed" && GetBlowIni()->WriteBlowKey("Other", "#key", std::string("newkey")), l_mode + "set a key");
+		CheckSent(l_other, "PRIVMSG #key :secret", "PRIVMSG #key :", "newkey", false);
+		Check(GetBlowIni()->DeleteBlowKey("Other", "#key") && Blocked(l_other, "PRIVMSG #key :secret"), l_mode + "removing the key does not switch to plain text");
+	}
+
+	// The default profile writes every key for all networks too, so it is used on the other one.
+	WriteIni("[FiSH]\r\nno_legacy=0\r\n");
+	SetKey("#both", "bothkey");
+	Connection l_other(26, l_rename);
+	l_other.Send("REEFCRYPT-SERVER irc.other.net");
+	CheckSent(l_other, "PRIVMSG #both :secret", "PRIVMSG #both :", "bothkey", false);
+	Check(AllowPlain("on #both irc.other.net Other") == "allowed" && Unchanged(l_other, "PRIVMSG #both :text"), "no_legacy=0: plain text can be allowed on one network");
+	Check(AllowPlain("off #both irc.other.net Other") == "blocked", "no_legacy=0: withdraw the permission");
+	CheckSent(l_other, "PRIVMSG #both :secret", "PRIVMSG #both :", "bothkey", false);
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -391,6 +491,7 @@ int wmain(int argc, wchar_t** argv)
 	TestLineForms();
 	TestTargetNames();
 	TestAeadTargets();
+	TestOtherNetwork();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");
