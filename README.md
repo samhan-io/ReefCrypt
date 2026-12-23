@@ -145,6 +145,8 @@ New in version 1.3:
   also resists quantum computers. With 1.2 clients, it works as before.
   See [docs/fish-aead-keyx-v2.md](docs/fish-aead-keyx-v2.md).
 * `aead_show_old=1` shows the messages that a bouncer plays back, with their date.
+* On a server with a WebSocket address (`ws:` or `wss:`), which ReefCrypt does not support,
+  messages for a contact with a key are not sent, instead of being sent in plain text.
 
 See [AEAD channels and queries](docs/usage/aead.md) for details and limits.
 
