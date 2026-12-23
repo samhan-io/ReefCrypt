@@ -462,6 +462,31 @@ static void TestOtherNetwork()
 }
 
 
+static std::string KeyState(const std::string& a_args)
+{
+	char l_data[MIRC_PARAM_DATA_LENGTH_LOW];
+	strcpy_s(l_data, a_args.c_str());
+	return FiSH_KeyState10(nullptr, nullptr, l_data, nullptr, FALSE, FALSE) == MIRC_RET_DATA_RETURN ? l_data : "halt";
+}
+
+
+// What the script shows before a key exchange replaces a key.
+static void TestKeyState()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:~bob~]\r\nkey=k\r\ncbc=1\r\n[Net:carl]\r\nkey=k\r\n[Net:dave]\r\nkey=cbc:k\r\n"
+		"[Net:broken]\r\nkey=+OK x\r\n[Net:link]\r\nAlias=~bob~\r\n[Net:lost]\r\nAlias=nobody\r\n[Net:empty]\r\ncbc=1\r\n[olga]\r\nkey=k\r\n");
+	for(const auto& [l_args, l_state] : std::initializer_list<std::pair<std::string, std::string>>{
+		{"Net [bob]", "cbc ~bob~ network"}, {"Net ]bob[", "cbc ~bob~ network"}, {"Net CARL", "ecb CARL network"}, {"Net dave", "cbc dave network"},
+		{"Net broken", "unreadable broken network"}, {"Net link", "cbc link network"}, {"Net lost", "unreadable lost network"}, {"Net empty", "none"},
+		{"Net nobody", "none"}, {"Other carl", "other"}, {"Net {bob}", "other"}, {"Net olga", "other"}, {"Net", "halt"}})
+		Check(KeyState(l_args) == l_state, "no_legacy=1: key state of " + l_args + ": " + KeyState(l_args));
+	WriteIni("[FiSH]\r\nno_legacy=0\r\n[Net:both]\r\nkey=cbc:k\r\n[both]\r\nkey=k\r\n[Other:split]\r\nkey=k\r\n");
+	for(const auto& [l_args, l_state] : std::initializer_list<std::pair<std::string, std::string>>{
+		{"Net both", "cbc both network"}, {"Other both", "ecb both global"}, {"Net split", "other"}, {"Net nobody", "none"}})
+		Check(KeyState(l_args) == l_state, "no_legacy=0: key state of " + l_args + ": " + KeyState(l_args));
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -492,6 +517,7 @@ int wmain(int argc, wchar_t** argv)
 	TestTargetNames();
 	TestAeadTargets();
 	TestOtherNetwork();
+	TestKeyState();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");

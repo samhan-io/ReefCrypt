@@ -280,6 +280,17 @@ function Test-Export([string]$Dir, [string]$Name) {
 function Get-Code($Inst, [string]$Target) { Invoke-Mc $Inst ('$dll(%FiSH_dll,FiSH_AeadVerify,' + "$Net $Target" + ')') -Eval }
 # Rules for ircd.py, for example 'drop DHAEAD1_REPLY'. No argument: deliver everything.
 function Set-Filter([string]$Rule = '') { [IO.File]::WriteAllText("$WireLog.filter", $Rule, [Text.Encoding]::ASCII) }
+function Send-Raw([string[]]$Lines) {
+    # The server sends these lines to Alice as they are.
+    [IO.File]::WriteAllText("$WireLog.tmp", (($Lines | ForEach-Object { "Alice $_`n" }) -join ''), [Text.Encoding]::Latin1)
+    [IO.File]::Move("$WireLog.tmp", "$WireLog.play", $true)
+}
+function Expect-Raw([string]$Label, [string]$Line, [string]$Match) {
+    $from = @(Get-Events $script:A).Count
+    Send-Raw $Line
+    if (Wait-Event $script:A $from "$Match$") { Report PASS $Label; return }
+    Report FAIL "$Label (wanted '$Match', got '$(@(Get-Events $script:A | Select-Object -Skip $from) -join ' / ')')"
+}
 function Clear-QueryKeys {
     foreach ($pair in @(@($script:A, $script:B.Nick), @($script:B, 'Alice'))) {
         $inst = $pair[0]; $peer = $pair[1]
@@ -910,6 +921,92 @@ try {
         Start-Sleep -Milliseconds 800
         $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (PRIVMSG|C?NOTICE|WALLCHOPS) ' })
         if (-not $w) { Report PASS 'lines that cannot be encrypted are not sent' } else { Report FAIL "on the wire: $($w -join ' / ')" }
+    }
+
+    # ---- 41
+    Scenario 'S41 a key exchange that would replace a key' {
+        if (-not (Test-Export $Build 'FiSH_KeyState10')) { Report SKIP 'alice build replaces keys without a question'; return }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        $said = { param($Text) [int](Invoke-Mc $A ('$fline(Status Window,*' + $Text + '*,0)') -Eval) }
+        $public = { (Invoke-Mc $A '$dll(%FiSH_dll,DH1080_gen,$null)' -Eval).Split(' ')[1] }
+        $init = { param($Nick, $Mode = '') ":${Nick}!u@127.0.0.1 NOTICE Alice :DH1080_INIT $(& $public)$Mode" }
+        $check = { param($Label, [bool]$Ok) if ($Ok) { Report PASS $Label } else { Report FAIL "$Label (last line: '$(Invoke-Mc $A '$strip($line(Status Window,$line(Status Window,0)))' -Eval)')" } }
+        $question = 'wants to replace a Blowfish key'
+
+        # A contact without a key needs no question, also with an old version.
+        if (-not (Clear-QueryKeys)) { Report FAIL 'the old keys were removed'; return }
+        [void](Invoke-Mc $B '/keyx Alice')
+        & $check 'the first exchange needs no question' ((Wait-Key $A $B.Nick) -and (Wait-Key $B 'Alice') -and (& $said $question) -eq 0)
+        # The user starts one: as before on this side. The peer asks if it is this version too.
+        $old = Get-KeyValue $A $B.Nick; $peerAsks = Test-Export $PeerBuild 'FiSH_KeyState10'
+        [void](Invoke-Mc $A "/keyx $($B.Nick)")
+        if ($peerAsks) { Start-Sleep -Milliseconds 1500; [void](Invoke-Mc $B '/FiSH.dhaccept Alice') }
+        & $check 'an exchange that the user started needs no question' ((Wait-Key $A $B.Nick $old) -and (& $said $question) -eq 0)
+        $m = New-Marker 'own'; [void](Send-Expect 'both sides use the new key' $A "/msg $($B.Nick) hello $m" $B "TEXT Alice query .*$m")
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        # The peer starts one.
+        $old = Get-KeyValue $A $B.Nick
+        [void](Invoke-Mc $B '/keyx Alice')
+        & $check 'the user is asked before the key is replaced' ((Wait-Until { (& $said "$($B.Nick) $question") -eq 1 } 8) -and (Get-KeyValue $A $B.Nick) -eq $old)
+        [void](Invoke-Mc $A "/FiSH.dhaccept $($B.Nick)")
+        & $check 'the key is replaced after the user accepts' (Wait-Key $A $B.Nick $old)
+        $m = New-Marker 'accepted'; [void](Send-Expect 'messages after the accepted exchange' $B "/msg Alice hello $m" $A "TEXT $($B.Nick) query .*$m")
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+
+        # Lines of a server that plays the contacts.
+        $nicks = 'Carl', '|x', '[bob]', 'Dave', '{', 'Frank', 'Gina', 'Hugo'
+        foreach ($n in $nicks) { if (-not (Set-LegacyKey $A $n "cbc:old$($n.Length)")) { Report FAIL "alice stored the key for $n"; return } }
+        $keys = { ($nicks | ForEach-Object { Get-KeyValue $A $_ }) -join ' ' }
+        $before = & $keys
+        Send-Raw (& $init 'Dave' ' CBC'); $sent = [Diagnostics.Stopwatch]::StartNew()
+        & $check 'a request that waits' (Wait-Until { (& $said "Dave $question") -eq 1 } 5)
+
+        Send-Raw (& $init 'Carl')
+        & $check 'the question names a change from CBC to ECB' (Wait-Until { (& $said 'The new key would use ECB. Your current key uses CBC') -eq 1 } 5)
+        Send-Raw @(1..20 | ForEach-Object { & $init 'Carl' ' CBC' })
+        Start-Sleep -Seconds 2
+        & $check 'twenty more requests show no other question' ((& $said "Carl $question") -eq 1 -and (& $keys) -eq $before)
+        [void](Invoke-Mc $A '/FiSH.dhaccept Carl')
+        & $check 'a request that changed is shown again' ((& $said "Carl $question") -eq 2 -and (& $keys) -eq $before)
+        $w0 = @(Read-Lines $WireLog).Count
+        [void](Invoke-Mc $A '/FiSH.dhaccept Carl')
+        & $check 'the changed request can be accepted' ((Wait-Key $A 'Carl' 'cbc:old4') -and [bool](Wait-Until { Read-Lines $WireLog | Select-Object -Skip $w0 | Where-Object { $_ -match 'NOTICE Carl :DH1080_FINISH \S+ CBC$' } } 5))
+        $before = & $keys
+
+        Send-Raw (& $init '|x' ' CBC'); [void](Wait-Until { (& $said "|x $question") -eq 1 } 5)
+        [void](Invoke-Mc $A '/FiSH.dhdecline |x')
+        & $check 'the user can decline' ((& $said 'declined the DH1080 key exchange with |x') -eq 1 -and (& $keys) -eq $before)
+        [void](Invoke-Mc $A '/FiSH.dhaccept |x')
+        & $check 'a declined request is gone' ((& $said 'No DH1080 key exchange request from |x') -eq 1 -and (& $keys) -eq $before)
+
+        Send-Raw (& $init ']bob[' ' CBC')
+        & $check 'another spelling: the question names the stored contact' (Wait-Until { (& $said 'key stored for ~bob~ on') -eq 1 -and (& $said 'may belong to somebody else') -eq 1 } 5)
+        Send-Raw ':]bob[!u@127.0.0.1 NICK :zed'
+        & $check 'a request ends with a nick change' (Wait-Until { (& $said 'request from ]bob?*expired') -eq 1 } 5)
+        [void](Invoke-Mc $A '/FiSH.dhaccept ]bob[')
+        & $check 'the key of the other spelling stays' ((& $keys) -eq $before)
+
+        # A key that only exists for another network.
+        [void](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes OtherNet Olga cbc:olga)' -Eval)
+        [void](Invoke-Mc $A '/writeini -n "$mircdirblow.ini" FiSH no_legacy 1')
+        Send-Raw (& $init 'Olga' ' CBC')
+        & $check 'a key on another network leads to a question' (Wait-Until { (& $said 'Olga wants to set up a Blowfish key') + (& $said "Olga $question") -eq 1 } 5)
+
+        # Nicks that mean something in a script, and more contacts than questions.
+        Send-Raw @('{', '$me', '%x', '$chr(65)', 'Frank', 'Gina', 'Hugo' | ForEach-Object { & $init $_ ' CBC' })
+        Start-Sleep -Seconds 3
+        $all = (& $said $question) + (& $said 'wants to set up a Blowfish key')
+        # Bob and Carl were accepted, which makes room for others: Dave, |x, ]bob[, Olga and one more.
+        & $check "no more than five questions for contacts that wait ($all in all)" ($all -eq 8 -and (& $keys) -eq $before)
+        [void](Invoke-Mc $A '/FiSH.dhaccept Hugo')
+        & $check 'a request without a question is shown before it is accepted' ((& $said "Hugo $question") -eq 1 -and (& $keys) -eq $before)
+
+        [void](Wait-Until { $sent.Elapsed.TotalSeconds -gt 113 } 115)
+        & $check 'a request expires' ((& $said 'request from Dave expired') -eq 1)
+        [void](Invoke-Mc $A '/FiSH.dhaccept Dave')
+        & $check 'an expired request cannot be accepted' ((& $said 'No DH1080 key exchange request from Dave') -eq 1 -and (& $keys) -eq $before)
+        & $check 'no script error' ((& $said 'fish_10.mrc)') -eq 0)
+        foreach ($n in $nicks) { [void](Invoke-Mc $A "/FiSH.removekey $n") }
     }
 
     # ---- 39

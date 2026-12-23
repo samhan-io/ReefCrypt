@@ -506,6 +506,19 @@ bool CBlowIni::HasNetworkKey(const std::string& a_network, const std::string& a_
 }
 
 
+std::string CBlowIni::GetKeyState(const std::string& a_network, const std::string& a_contact) const
+{
+	const bool l_network = HasNetworkKey(a_network, a_contact);
+	if(!l_network && (m_noLegacy
+		|| (GetSectionValue(a_contact, L"key").empty() && GetSectionValue(a_contact, ALIAS_ITEM).empty())))
+		return HasBlowKeyForTarget(a_contact) ? "other" : "none";
+	bool l_cbc = false;
+	const std::string l_key = GetBlowKey(a_network, a_contact, l_cbc);
+	return std::string(l_key.empty() ? "unreadable" : l_cbc ? "cbc" : "ecb")
+		+ " " + FixContactName(a_contact) + (l_network ? " network" : " global");
+}
+
+
 bool CBlowIni::HasBlowKeyForTarget(const std::string& a_contact, bool a_topics) const
 {
 	if(a_contact.empty())

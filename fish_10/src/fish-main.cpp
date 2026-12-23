@@ -1647,6 +1647,19 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 }
 
 
+// in: "<network> <contact>". out: see CBlowIni::GetKeyState. Never returns the key.
+MIRC_DLL_EXPORT(FiSH_KeyState10)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	if(l_args.size() != 2)
+		return MIRC_RET_HALT;
+	strcpy_s(data, s_maxMircReturnBytes, GetBlowIni()->GetKeyState(l_args[0], l_args[1]).c_str());
+	return MIRC_RET_DATA_RETURN;
+}
+
+
 // Plain text for a contact that has a key on another network.
 // in: "<status|on|off> <contact> <server> [<network>]". The network is left out if the server did not send one.
 // out: "none" (no key elsewhere), "blocked" or "allowed". For on also "has_key", "aead" or "error".
