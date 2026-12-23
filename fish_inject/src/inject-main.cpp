@@ -15,10 +15,10 @@
  The next step is to figure out whether a connection (identified by its
  SOCKET/fd) is an IRC client connection or something else (DCC, script, ident).
  To do that, we only look at connections that are established using connect
- (and not accept or something). We look at the first bytes that mIRC sends.
- Those are always "CAP LS" if it's a connection like we are looking for. We
- also have to keep track of whether a SOCKET is using SSL or not and we need
- to skip the SSL handshake in send (when firstly invoked from libssl).
+ (and not accept or something). We look at the first lines that mIRC sends,
+ see CSocketInfo::Identify. What the server sends never counts. We also have
+ to keep track of whether a SOCKET is using SSL or not and we need to skip
+ the SSL handshake in send (when firstly invoked from libssl).
  Sounds a bit messy, but gets us a nice list of all SOCKETs that are IRC
  client connections. Using that, we can do our thing in send/SSL_write and
  recv/SSL_read.
@@ -180,18 +180,13 @@ static int my_recv_actual(SOCKET s, char FAR* buf, int len, int flags, recv_proc
 
 			l_sock->Unlock();
 
-			std::vector<char> l_localBuf;
-			l_localBuf.resize(len, 0);
-
-			int l_ret = a_lpfn_recv(s, l_localBuf.data(), len, flags);
+			const int l_ret = a_lpfn_recv(s, buf, len, flags);
 
 			if (l_ret > 0)
 			{
 				l_sock->Lock();
-				l_sock->OnReceiving(false, l_localBuf.data(), l_ret);
+				l_sock->OnPassedThrough(buf[l_ret - 1]);
 				l_sock->Unlock();
-
-				memcpy_s(buf, len, l_localBuf.data(), l_ret);
 			}
 
 			return l_ret;
@@ -370,18 +365,13 @@ int __cdecl my_SSL_read(void* ssl, void* buf, int num)
 
 			l_sock->Unlock();
 
-			std::vector<char> l_localBuf;
-			l_localBuf.resize(num, 0);
-
-			int l_ret = s_lpfn_SSL_read(ssl, l_localBuf.data(), num);
+			const int l_ret = s_lpfn_SSL_read(ssl, buf, num);
 
 			if (l_ret > 0)
 			{
 				l_sock->Lock();
-				l_sock->OnReceiving(true, l_localBuf.data(), l_ret);
+				l_sock->OnPassedThrough(static_cast<const char*>(buf)[l_ret - 1]);
 				l_sock->Unlock();
-
-				memcpy_s(buf, num, l_localBuf.data(), l_ret);
 			}
 
 			return l_ret;
