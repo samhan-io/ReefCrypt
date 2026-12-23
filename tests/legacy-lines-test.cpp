@@ -143,6 +143,46 @@ static void TestNoticeTargets()
 }
 
 
+static bool Unchanged(Connection& a_irc, const std::string& a_line)
+{
+	return a_irc.Send(a_line) == a_line + "\r\n";
+}
+
+
+// Sends a line that must leave as a_head + "+OK ..." for the given key.
+static void CheckSent(Connection& a_irc, const std::string& a_line, const std::string& a_head, const std::string& a_key, bool a_cbc,
+	const std::string& a_text = "secret")
+{
+	const auto l_wire = a_irc.Send(a_line);
+	const std::string l_before = a_head + (a_cbc ? "+OK *" : "+OK ");
+	std::string l_plain;
+	Check(l_wire.starts_with(l_before) && l_wire.ends_with("\n")
+		&& blowfish_decrypt_auto(a_cbc, l_wire.substr(l_before.size(), l_wire.size() - l_before.size() - 1), l_plain, a_key) == 0
+		&& l_plain == a_text, "encrypted: " + a_line + " -> " + l_wire);
+}
+
+
+static std::string Encrypted(const std::string& a_text, const std::string& a_key, bool a_cbc)
+{
+	std::string l_cipher;
+	blowfish_encrypt_auto(a_cbc, a_text, l_cipher, a_key);
+	return (a_cbc ? "+OK *" : "+OK ") + l_cipher;
+}
+
+
+static void TestKeyExchangeNotices()
+{
+	Connection l_irc(7);
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+	for(const std::string l_text : {"DHL parcel secret", "DHL_parcel", "DH secret", "DH1080_INIT", "DH1080 _INIT secret", "DH-X_Y secret", "DH1080_INIT  secret",
+		"dh1080_INIT secret", "DH\xC9_X secret", "XDH1080_INIT secret"})
+		CheckSent(l_irc, "NOTICE #ecb :" + l_text, "NOTICE #ecb :", "ecb-key", false, l_text);
+	for(const std::string l_text : {"DH1080_INIT abc CBC", "DH1080_INIT_cbc abc", "DHAEAD1_REVEAL abc", "DHx_ abc", "DH_KX abc"})
+		Check(Unchanged(l_irc, "NOTICE #ecb :" + l_text), l_text + " is a key exchange");
+	CheckSent(l_irc, "PRIVMSG #ecb :DH1080_INIT secret", "PRIVMSG #ecb :", "ecb-key", false, "DH1080_INIT secret");
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -168,6 +208,7 @@ int wmain(int argc, wchar_t** argv)
 	SetKey("#cbc", "cbc:cbc-key");
 
 	TestNoticeTargets();
+	TestKeyExchangeNotices();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");
