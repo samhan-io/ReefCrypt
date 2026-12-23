@@ -820,6 +820,11 @@ void GenerateIni(Writer& a_writer, const std::string& a_ini)
 		{
 			a_writer.Self(Returned("FiSH_WriteAeadKey10", std::string(entry.network) + " " + entry.contact + " " + entry.value) == "ok",
 				entry.contact, "FiSH_WriteAeadKey10 failed");
+			// Marked as verified, so that every release reads a key next to the marks of a later one.
+			const std::string target = std::string(entry.network) + " " + entry.contact;
+			if(HasExport("FiSH_AeadVerifyMark"))
+				a_writer.Self(Returned("FiSH_AeadVerifyMark", target + " " + Split(Returned("FiSH_AeadVerify", target), ' ')[0]) == "ok",
+					entry.contact, "FiSH_AeadVerifyMark failed");
 			// A frame sealed by this DLL under the stored key. A checker opens it with the key it
 			// reads from this blow.ini (a process never accepts frames of its own sessions).
 			const std::string out = EngineLine(true, Socket(entry.network), std::string("PRIVMSG ") + entry.contact + " :" + IniCheckText + "\r\n");
