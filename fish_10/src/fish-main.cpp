@@ -148,6 +148,18 @@ static void EchoToMirc(const std::string& a_text)
 }
 
 
+// A key or setting was not saved. One line for all writes of one command.
+static void ReportBlockedWrite()
+{
+	using Clock = std::chrono::steady_clock;
+	static std::atomic<Clock::rep> ls_next{0};
+	if(Clock::now().time_since_epoch().count() < ls_next)
+		return;
+	EchoToMirc("*** ReefCrypt: blow.ini was NOT changed, because another mIRC is writing to it. Try again.");
+	ls_next = (Clock::now().time_since_epoch() + std::chrono::seconds(2)).count();
+}
+
+
 // Names from IRC go into an mIRC command: keep a safe subset only.
 static std::string SafeName(std::string_view a_name)
 {
@@ -380,6 +392,11 @@ struct TargetKey
 {
 	std::string key;
 	bool cbc = false, unreadable = false, aliasBroken = false;
+	~TargetKey()
+	{
+		if(!key.empty())
+			OPENSSL_cleanse(key.data(), key.size());
+	}
 	// Text for this target must not leave unencrypted.
 	bool Exists() const { return !key.empty() || unreadable || aliasBroken; }
 };
@@ -398,13 +415,15 @@ static TargetKey FindTargetKey(const CBlowIni& a_ini, const std::string& a_netwo
 }
 
 
-// Why stored keys cannot be used, with what the user can do. Only for a locked blow.ini.
+// Why stored keys cannot be used, with what the user can do. Only if IsKeyLocked is true.
 static const char* LockedReason(const CBlowIni& a_ini)
 {
 	switch(a_ini.GetMasterState())
 	{
 	case CBlowIni::MasterState::Damaged:
-		return "blow.ini cannot be read, or its master line is missing or damaged. Restore that line from a backup.";
+		return "blow.ini cannot be read, or its master line is damaged. Restore that line from a backup.";
+	case CBlowIni::MasterState::Orphaned:
+		return "the key is protected, but blow.ini has no master line. Restore that line from a backup, or remove this key and set a new one.";
 	case CBlowIni::MasterState::Unavailable:
 		return "the keys are locked, and the OpenSSL library loaded by mIRC has no Argon2id (3.2 or later) to unlock them.";
 	default:
@@ -445,9 +464,9 @@ static char* OnIncomingLocked(const CBlowIni& a_ini, const std::string& a_networ
 	// mIRC also shows "action".
 	const auto l_action = !_strnicmp(std::string(a_message.substr(0, ActionStart.size())).c_str(), ActionStart.data(), ActionStart.size()) ? ActionStart : std::string_view();
 	a_message.remove_prefix(l_action.size());
-	if(!IsCiphertext(a_message.substr(0, a_message.find('\x01'))) || !a_ini.IsLocked()
+	if(!IsCiphertext(a_message.substr(0, a_message.find('\x01')))
 		|| std::none_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
-			return !l_contact.empty() && a_ini.HasStoredKey(a_network, l_contact); }))
+			return !l_contact.empty() && a_ini.IsKeyLocked(a_network, l_contact); }))
 		return nullptr;
 	return CopyIrcLine(a_head + std::string(l_action) + "[LOCKED] " + std::string(a_message) + "\n");
 }
@@ -1073,6 +1092,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		l_message.erase(0, 1);
 
 	int l_decryptionResult = blowfish_decrypt_auto(l_cbc, l_message, l_newMsg, l_blowKey);
+	OPENSSL_cleanse(l_blowKey.data(), l_blowKey.size());
 
 	if(l_weakerMode && l_decryptionResult >= 0 && (l_cmd_type == CMD_PRIVMSG || l_cmd_type == CMD_ACTION || l_cmd_type == CMD_NOTICE))
 		WarnEcbFromCbcContact(a_socket, l_contact, std::string_view(l_line).substr(1, l_line.find_first_of("! ") - 1));
@@ -1326,7 +1346,8 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 	size_t l_targetEnd = a_line.find(' ', l_targetStart);
 	const auto l_targets = a_line.substr(l_targetStart, l_targetEnd - l_targetStart);
 	std::string l_keyHex;
-	if(!FindAeadTarget(a_ini, AeadNetworkName(SocketNetwork(a_socket)), l_targets, l_keyHex))
+	// The server rejects ":#chan", but it would still read the text.
+	if(!FindAeadTarget(a_ini, AeadNetworkName(SocketNetwork(a_socket)), l_targets.substr(l_targets.starts_with(':')), l_keyHex))
 		return nullptr;
 	const auto l_reject = [&l_keyHex](const std::string& a_reason) {
 		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
@@ -1366,7 +1387,7 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 		EchoToMirc(LegacyWarning);
 		return nullptr;
 	}
-	if(l_targets.find(',') != std::string_view::npos || (!l_hasColon && l_text.find(' ') != std::string_view::npos))
+	if(l_targets.starts_with(':') || l_targets.find(',') != std::string_view::npos || (!l_hasColon && l_text.find(' ') != std::string_view::npos))
 		return l_reject("notice not sent: unsupported IRC message format.");
 
 	if(l_plainNotice || l_cnotice)
@@ -1449,7 +1470,8 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	std::string l_keyHex;
 	// Normally the socket layer has already split multi-target PRIVMSG lines.
 	// If it could not split this variant, suppress the entire list if any target uses AEAD.
-	if(!FindAeadTarget(a_ini, AeadNetworkName(SocketNetwork(a_socket)), l_targets, l_keyHex))
+	// The server rejects ":#chan", but it would still read the text.
+	if(!FindAeadTarget(a_ini, AeadNetworkName(SocketNetwork(a_socket)), l_targets.substr(l_targets.starts_with(':')), l_keyHex))
 		return nullptr;
 	// NETWORK is supplied by the server. A mismatched or missing token must
 	// not make a known protected target silently switch to a weaker mode.
@@ -1463,7 +1485,7 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(!a_ini.GetBool(L"process_outgoing", true))
 		return l_reject("message blocked because outgoing encryption is disabled.");
 	const size_t l_bodyStart = l_line.find_first_not_of(' ', l_targetEnd);
-	if(!l_privmsg || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
+	if(!l_privmsg || l_targets.starts_with(':') || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
 		return l_reject("unsupported IRC message format.");
 	const bool l_hasColon = l_line[l_bodyStart] == ':';
 	auto l_plaintext = l_line.substr(l_bodyStart + l_hasColon);
@@ -1524,7 +1546,7 @@ static char* OnOutgoingWallchops(HANDLE a_socket, std::string_view a_line, const
 	const std::string l_cmd(a_line.substr(l_cmdStart, l_cmdEnd - l_cmdStart));
 	if(_stricmp(l_cmd.c_str(), "WALLCHOPS") && _stricmp(l_cmd.c_str(), "WALLHOPS") && _stricmp(l_cmd.c_str(), "WALLVOICES"))
 		return nullptr;
-	const size_t l_targetStart = a_line.find_first_not_of(' ', l_cmdEnd);
+	const size_t l_targetStart = a_line.find_first_not_of(" :", l_cmdEnd);
 	if(l_targetStart == std::string_view::npos)
 		return nullptr;
 	const std::string l_target(a_line.substr(l_targetStart, a_line.find_first_of(" \r\n", l_targetStart) - l_targetStart));
@@ -1593,7 +1615,7 @@ static char* OnOutgoingLegacy(HANDLE a_socket, const char* a_line, size_t a_len)
 		l_cmd_type = CMD_NOTICE;
 	else if(!_strnicmp(l_afterTag, "CNOTICE ", 8))
 		l_cmd_type = CMD_CNOTICE;
-	else if(!_strnicmp(l_afterTag, "TOPIC ", 6))
+	else if(!_strnicmp(l_afterTag, "TOPIC ", 6) || !_strnicmp(l_afterTag, "SATOPIC ", 8))
 		l_cmd_type = CMD_TOPIC;
 	else
 		return nullptr;
@@ -1631,7 +1653,12 @@ static char* OnOutgoingLegacy(HANDLE a_socket, const char* a_line, size_t a_len)
 		return nullptr;
 
 	// check topic encryption setting:
-	if(l_cmd_type == CMD_TOPIC && !l_ini->GetSectionBool(l_networkName, l_target, L"encrypt_topic", false))
+	const auto l_encrypts = [&](const std::string& a_name) {
+		return l_cmd_type != CMD_TOPIC || l_ini->GetSectionBool(l_networkName, a_name, L"encrypt_topic", false);
+	};
+	// "#chan," and ":#chan" are not names with a key, but the server would still read the text.
+	const bool l_isList = l_target.find(',') != std::string::npos || l_target[0] == ':';
+	if(!l_isList && !l_encrypts(l_target))
 		return nullptr;
 
 	// don't encrypt key exchanges:
@@ -1653,15 +1680,16 @@ static char* OnOutgoingLegacy(HANDLE a_socket, const char* a_line, size_t a_len)
 	}
 
 	// get blowfish key...
-	if(l_cmd_type != CMD_TOPIC && l_target.find(',') != std::string::npos)
+	if(l_isList)
 	{
 		// The injector splits lists for PRIVMSG and NOTICE only.
-		for(size_t l_start = 0, l_comma = 0; l_comma != std::string::npos; l_start = l_comma + 1)
+		for(size_t l_start = l_target.find_first_not_of(':'), l_comma = 0; l_start != std::string::npos && l_comma != std::string::npos; l_start = l_comma + 1)
 		{
 			l_comma = l_target.find(',', l_start);
 			const std::string l_name = l_target.substr(l_start, l_comma - l_start);
-			if(!l_name.empty() && FindTargetKey(*l_ini, l_networkName, l_name).Exists())
-				return SuppressFailedEncryption(l_target, "this command cannot be encrypted for several targets");
+			if(!l_name.empty() && l_encrypts(l_name) && FindTargetKey(*l_ini, l_networkName, l_name).Exists())
+				return SuppressFailedEncryption(l_target, l_target.find(',') != std::string::npos
+					? "this command cannot be encrypted for several targets" : "unsupported IRC message format");
 		}
 		return nullptr;
 	}
@@ -1722,7 +1750,7 @@ static char* OnOutgoingLegacy(HANDLE a_socket, const char* a_line, size_t a_len)
 // settings or the plaintext prefix. Returns nullptr when the usual rules decide.
 static char* OnOutgoingLocked(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
 {
-	if(!a_ini.IsLocked())
+	if(a_ini.CanStoreKeys()) // Off or unlocked.
 		return nullptr;
 	const auto l_line = WithoutIrcTerminator(a_line);
 	const size_t l_cmdStart = FindCommand(l_line);
@@ -1744,11 +1772,15 @@ static char* OnOutgoingLocked(HANDLE a_socket, std::string_view a_line, const CB
 
 	const std::string l_targets(l_line.substr(l_targetStart, l_targetEnd - l_targetStart));
 	const std::string l_network = SocketNetwork(a_socket);
-	for(const auto& l_target : SplitString(l_targets, ","))
+	for(size_t l_start = 0, l_comma = 0; l_comma != std::string::npos; l_start = l_comma + 1)
 	{
+		l_comma = l_targets.find(',', l_start);
+		const std::string l_target = l_targets.substr(l_start, l_comma - l_start);
+		if(l_target.empty())
+			continue;
 		auto l_names = KeyNames(l_target);
 		l_names.emplace_back(AeadTarget(l_target));
-		if(std::none_of(l_names.begin(), l_names.end(), [&](const auto& l_name) { return !l_name.empty() && a_ini.HasStoredKey(l_network, l_name); }))
+		if(std::none_of(l_names.begin(), l_names.end(), [&](const auto& l_name) { return !l_name.empty() && a_ini.IsKeyLocked(l_network, l_name); }))
 			continue;
 		if(!_stricmp(l_cmd.c_str(), "NOTICE") && l_line.substr(l_textStart).starts_with(":\x01"))
 		{
@@ -1956,9 +1988,14 @@ MIRC_DLL_EXPORT(FiSH_CopyAeadKey10)
 	{
 		const auto l_ini = GetBlowIni();
 		const std::string l_network = AeadNetworkName(l_args[0]);
+		// Another mIRC must not store a key for the target between the check and the copy.
+		CBlowIni::WriteLock l_write;
+		l_ini->LockForWriting(l_write);
 		std::string l_target = l_ini->GetAeadKey(l_network, l_args[1]);
 		std::string l_key = l_ini->GetAeadKey(l_network, l_args[2]);
-		if(l_ini->IsLocked())
+		if(!l_write)
+			l_status = "error";
+		else if(!l_ini->CanStoreKeys())
 		{
 			const auto l_result = l_ini->CopyStoredAeadKey(l_network, l_args[1], l_args[2]);
 			l_status = l_result == CBlowIni::AliasWriteResult::Ok ? "ok" : l_result == CBlowIni::AliasWriteResult::NoKey ? "no_key" : "error";
@@ -2067,7 +2104,7 @@ MIRC_DLL_EXPORT(FiSH_AeadKx_Start)
 		return ReturnKeyExchange(data, "error engine");
 	if(l_args.size() != 4 || (l_args[3] != "0" && l_args[3] != "1"))
 		return ReturnKeyExchange(data, "error invalid");
-	if(GetBlowIni()->IsLocked())
+	if(!GetBlowIni()->CanStoreKeys())
 		return ReturnKeyExchange(data, "error locked");
 	return ReturnKeyExchange(data, KeyExchange().Start(l_args[0], AeadNetworkName(l_args[1]), l_args[2],
 		l_args[3] == "1", KeyExchangeConfig()).Format());
@@ -2083,7 +2120,7 @@ MIRC_DLL_EXPORT(FiSH_AeadKx_Receive)
 	if(!s_engineRegistered.load() || l_args.size() != 5)
 		return ReturnKeyExchange(data, "ignore -");
 	// The key could not be stored, and whether one exists could not be compared.
-	if(GetBlowIni()->IsLocked())
+	if(!GetBlowIni()->CanStoreKeys())
 		return ReturnKeyExchange(data, "locked -");
 	return ReturnKeyExchange(data, KeyExchange().Receive(l_args[0], AeadNetworkName(l_args[1]), l_args[2], l_args[3],
 		l_args[4], KeyExchangeConfig()).Format());
@@ -2100,7 +2137,7 @@ MIRC_DLL_EXPORT(FiSH_AeadKx_Accept)
 		return ReturnKeyExchange(data, "error engine");
 	if(l_args.size() != 2)
 		return ReturnKeyExchange(data, "error none");
-	if(GetBlowIni()->IsLocked())
+	if(!GetBlowIni()->CanStoreKeys())
 		return ReturnKeyExchange(data, "error locked");
 	return ReturnKeyExchange(data, KeyExchange().Accept(l_args[0], l_args[1]).Format());
 }
@@ -2294,18 +2331,28 @@ MIRC_DLL_EXPORT(FiSH_ListKeys10)
 /* Master password (docs/design/reefcrypt-1.3.md). The password is typed in a dialog of this DLL. It is
    never a parameter or a result of these functions. */
 
-// in: nothing, out: "off", "locked", "unlocked", "damaged" or "unavailable" (locked, and OpenSSL has no Argon2id)
+// in: nothing, out: "off", "locked", "unlocked", "damaged", "unavailable" (locked, and OpenSSL has no Argon2id)
+// or "orphaned" (protected keys, but no master line)
+// in: "blocked <network> <contact>", "-" for an unknown network, out: "1" if the state of the file blocks
+// every message to the contact, otherwise "0"
 // in: "argon2id", out: "available" or "unavailable"
 MIRC_DLL_EXPORT(FiSH_Master_Status)
 {
 	if(data && !strcmp(data, "argon2id"))
 		return ReturnKeyExchange(data, fish_master::Argon2Available() ? "available" : "unavailable");
+	if(data && !strncmp(data, "blocked ", 8))
+	{
+		const auto l_args = SplitString(data, " ");
+		return ReturnKeyExchange(data, l_args.size() == 3
+			&& GetBlowIni()->IsKeyLocked(l_args[1] == "-" ? std::string() : l_args[1], l_args[2]) ? "1" : "0");
+	}
 	switch(GetBlowIni()->GetMasterState())
 	{
 	case CBlowIni::MasterState::Off: return ReturnKeyExchange(data, "off");
 	case CBlowIni::MasterState::Locked: return ReturnKeyExchange(data, "locked");
 	case CBlowIni::MasterState::Unlocked: return ReturnKeyExchange(data, "unlocked");
 	case CBlowIni::MasterState::Unavailable: return ReturnKeyExchange(data, "unavailable");
+	case CBlowIni::MasterState::Orphaned: return ReturnKeyExchange(data, "orphaned");
 	default: return ReturnKeyExchange(data, "damaged");
 	}
 }
@@ -2339,6 +2386,7 @@ MIRC_DLL_EXPORT(FiSH_Master_Lock)
 	GetBlowIni()->LockMaster();
 	if(GetBlowIni()->IsLocked())
 		KeyExchange().ResetAll();
+	WipeStack();
 	return ReturnKeyExchange(data, "ok");
 }
 
@@ -2381,7 +2429,11 @@ MIRC_DLL_EXPORT(FiSH_WriteKey10)
 				return MIRC_RET_DATA_COMMAND;
 			}
 
-			if(l_ini->WriteBlowKey(l_data[1], l_data[2], l_data[3]))
+			// mIRC passes the key in its data buffer. Overwrite it before returning.
+			OPENSSL_cleanse(data, strnlen(data, s_maxMircReturnBytes));
+			const bool l_stored = l_ini->WriteBlowKey(l_data[1], l_data[2], l_data[3]);
+			WipeArgs(l_data);
+			if(l_stored)
 			{
 				strcpy_s(data, s_maxMircReturnBytes, "ok");
 
@@ -2424,6 +2476,8 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 				l_key.insert(0, "cbc:");
 
 			strcpy_s(data, s_maxMircReturnBytes, l_key.c_str());
+			if(!l_key.empty())
+				OPENSSL_cleanse(l_key.data(), l_key.size());
 
 			return MIRC_RET_DATA_RETURN;
 		}
@@ -2821,6 +2875,7 @@ MIRC_EXPORT_SIG(void) LoadDll(LOADINFO* info)
 {
 	info->mKeep = TRUE;
 	s_mircWindow = info->mHwnd;
+	CBlowIni::OnWriteBlocked = &ReportBlockedWrite;
 	info->mUnicode = FALSE; // no point in converting back&forth with sockets
 	s_maxMircReturnBytes = info->mBytes;
 
@@ -2851,7 +2906,10 @@ MIRC_EXPORT_SIG(int) UnloadDll(int mTimeout)
 		s_engineRegistered.store(false);
 		reg.reset();
 		KeyExchange().ResetAll();
+		// A password dialog runs its own message loop in this DLL, which mIRC removes from memory next.
+		fish_master::CloseDialogForUnload();
 		GetBlowIni()->LockMaster();
+		WipeStack();
 
 		return 0;
 	}
