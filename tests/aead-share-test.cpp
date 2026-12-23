@@ -94,7 +94,8 @@ const std::string Marker = "+FISH-AEAD1K ";
 struct MemoryStore : Store
 {
 	std::map<std::string, std::string> keys; // "network name"
-	std::set<std::string> unverified, legacy;
+	std::set<std::string> unverified, unconfirmed, legacy;
+	std::string otherNick, lost; // Another nick with the same key, and a name that the file cannot hold.
 	bool canStore = true, canSend = true, reused = false, failWrite = false;
 	std::string changeBeforeWrite; // What another mIRC stores in between.
 	int writes = 0;
@@ -110,7 +111,16 @@ struct MemoryStore : Store
 	{
 		return !unverified.contains(network + " " + fish_aead_kx::FoldNick(contact));
 	}
-	bool IsReused(const std::string&, const std::string&) override { return reused; }
+	bool IsConfirmed(const std::string& network, const std::string& nick, const std::string&) override
+	{
+		return !unconfirmed.contains(network + " " + fish_aead_kx::FoldNick(nick));
+	}
+	bool IsReused(const std::string&, const std::string&, const std::string&, std::string& other) override
+	{
+		other = otherNick;
+		return reused;
+	}
+	bool KeepsName(const std::string&, const std::string& contact) override { return lost.empty() || contact != lost; }
 	bool HasLegacyKey(const std::string& network, const std::string& channel) override
 	{
 		return legacy.contains(network + " " + fish_aead_kx::FoldNick(channel));
@@ -252,8 +262,16 @@ void TestParser()
 	const std::string longest = "#" + std::string(127, 'x');
 	Require(parse(offer(longest)) == protocol::Parsed::Ok && parse(offer("&local")) == protocol::Parsed::Ok && parse(offer("#")) == protocol::Parsed::Ok
 		&& parse(offer("#\xc3\xa9t\xc3\xa9")) == protocol::Parsed::Ok, "channel names");
-	for (const std::string& name : std::vector<std::string>{ "", "Alice", "+chan", "!chan", "@#chan", "#a b", "#a,b", "#a:b", "#a\x07", std::string("#a\0", 3), "#a\r", "#a\n", "#a\x7f", "#a\xb\x3", longest + "x" })
+	for (const std::string& name : std::vector<std::string>{ "", "Alice", "+chan", "!chan", "@#chan", "#a b", "#a,b", "#a:b", "#a\x07", std::string("#a\0", 3), "#a\r", "#a\n", "#a\x7f", "#a\xb\x3", longest + "x",
+		// Invisible, spaces, direction, private use, no characters.
+		"#a\xc2\x85", "#a\xc2\xa0", "#a\xc2\xad", "#a\xd8\x9c", "#a\xe1\x85\xa0", "#a\xe2\x80\x8b", "#a\xe2\x80\x8d", "#a\xe2\x80\x8f",
+		"#a\xe2\x80\xa8", "#\xe2\x80\xae" "a", "#a\xe2\x81\xa0", "#a\xe2\x81\xa9", "#a\xe3\x80\x80", "#a\xe3\x85\xa4", "#a\xef\xb8\x8f", "#a\xef\xbb\xbf",
+		"#a\xef\xbf\xbd", "#a\xee\x80\x80", "#a\xf0\x9f\xbf\xbf", "#a\xf3\xa0\x81\x81",
+		// Not UTF-8: bytes alone, cut, too long, a surrogate, too large.
+		"#\xe9t\xe9", "#a\x80", "#a\xc3", "#a\xe2\x82", "#a\xc0\xa3", "#a\xc1\x81", "#a\xe0\x80\xaf", "#a\xf0\x80\x80\xaf", "#a\xed\xa0\x80", "#a\xf4\x90\x80\x80", "#a\xff" })
 		Require(parse(offer(name)) == protocol::Parsed::Channel, "a name that is no channel: " + name);
+	for (const std::string& name : std::vector<std::string>{ "#\xe2\x82\xac", "#\xd0\x9c\xd0\xb8\xd1\x80", "#\xe6\x97\xa5\xe6\x9c\xac", "#\xf0\x9f\x90\x9f", "#\xef\xbd\x92op" })
+		Require(parse(offer(name)) == protocol::Parsed::Ok, "a name in another script: " + name);
 
 	const std::string good = offer("#chan");
 	for (std::size_t length = 1; length < good.size(); ++length)
@@ -420,6 +438,7 @@ void TestIdentity()
 	Equal(q.ToBob(frame, "Mallory"), "error invalid", "from a nick with another key");
 	Equal(q.bob->Receive("2", "Other", "Alice", frame), "error none", "on another network, where Alice has no key");
 	Equal(q.alice->Receive("1", "Net", "Bob", frame), "error invalid", "our own offer comes back");
+	Advance(61); // Few lines about strangers fit in a minute.
 	for (const std::string text : { Marker, Marker + "abc", std::string("+FISH-AEAD1 abc"), std::string("hello") })
 		Require(q.ToBob(text, "Bob" + std::to_string(text.size())).starts_with("error none"), "no key, no work");
 	Require(StartsWith(q.ToBob(frame), "offered "), "the frame was not used up");
@@ -473,6 +492,9 @@ void TestTrust()
 		{ "unreadable", [](MemoryStore& store, const std::string& nick) { store.Set(nick, "invalid"); } },
 		{ "unverified", [](MemoryStore& store, const std::string& nick) { store.unverified.insert("Net " + fish_aead_kx::FoldNick(nick)); } },
 		{ "reused", [](MemoryStore& store, const std::string&) { store.reused = true; } },
+		{ "unconfirmed", [](MemoryStore& store, const std::string& nick) { store.unconfirmed.insert("Net " + fish_aead_kx::FoldNick(nick)); } },
+		{ "unconfirmed Rob", [](MemoryStore& store, const std::string& nick) { store.unconfirmed.insert("Net " + fish_aead_kx::FoldNick(nick)); store.otherNick = "Rob"; } },
+		{ "unverified Rob", [](MemoryStore& store, const std::string& nick) { store.unverified.insert("Net " + fish_aead_kx::FoldNick(nick)); store.otherNick = "Rob"; } },
 	};
 	for (const auto& test : cases)
 	{
@@ -488,7 +510,7 @@ void TestTrust()
 		Require(p.bob.store.writes == 0, "nothing stored");
 	}
 	// The same after the question. Whatever changed, the key is not stored.
-	const char* const after[] = { "locked", "", "replaced", "unreadable", "unverified", "reused" };
+	const char* const after[] = { "locked", "", "replaced", "unreadable", "unverified", "reused", "unconfirmed", "unconfirmed Rob", "unverified Rob" };
 	for (std::size_t i = 0; i < std::size(after); ++i)
 	{
 		if (!*after[i])
@@ -499,6 +521,25 @@ void TestTrust()
 		Equal(p.Accept(true), std::string("error ") + after[i], "accept after a change");
 		Require(p.bob.store.writes == 0, "nothing stored after a change");
 	}
+	Pair two;
+	two.alice.store.otherNick = two.bob.store.otherNick = "Rob";
+	Equal(two.ToBob(two.Offer()).substr(0, 8), "offered ", "a second nick that was confirmed is no obstacle");
+
+	// blow.ini would use the key of another name.
+	Pair lost;
+	const auto sentBefore = lost.Offer();
+	lost.alice.store.lost = lost.bob.store.lost = "#reefcrypt";
+	Equal(lost.ToBob(sentBefore), "error channel", "receive for a name that the file cannot hold");
+	Equal(lost.alice->Offer("1", "Net", "Bob", "#reefcrypt", Code(Channel)), "error channel", "offer");
+	Equal(lost.alice->Rekey("1", "Net", "#reefcrypt", Code(Channel), 1), "error channel", "rekey");
+	lost.bob.store.lost = "";
+	Equal(lost.ToBob([&] { lost.alice.store.lost = ""; return lost.Offer(); }()).substr(0, 8), "offered ", "offer again");
+	lost.bob.store.lost = "#reefcrypt";
+	Equal(lost.Accept(true), "error channel", "another file since the question");
+	Require(lost.bob.store.writes == 0 && lost.alice.store.writes == 0, "nothing is stored");
+	lost.alice.store.lost = "Bob";
+	Equal(lost.alice->Check("Net", "Bob"), "error none", "the key of another nick");
+
 	Pair p;
 	p.ToBob(p.Offer());
 	p.bob.store.Set("Alice", std::string(64, '4'));
@@ -560,7 +601,43 @@ void TestLimits()
 	int errors = 0;
 	for (int i = 0; i < 100; ++i)
 		errors += q.ToBob(Marker + "x", "stranger" + std::to_string(i)) != "ignore";
-	Require(errors <= 8, "lines about strangers");
+	Require(errors == 4, "lines about strangers");
+
+	// Strangers do not hide what happens with contacts, nor do forged frames in their names.
+	Pair s;
+	for (int i = 0; i < 100; ++i)
+		s.ToBob(Marker + "x", "stranger" + std::to_string(i));
+	Equal(s.ToBob(Marker + "x"), "error invalid", "a contact after many strangers");
+	for (int i = 0; i < 20; ++i)
+	{
+		s.bob.store.Set("known" + std::to_string(i), std::string(64, '7'));
+		s.ToBob(Marker + "x", "known" + std::to_string(i));
+	}
+	s.bob.store.unverified.insert("Net alice");
+	Equal(s.ToBob(s.Offer()), "error unverified", "an authentic frame after many forged ones");
+	s.bob.store.canStore = false;
+	Equal(s.ToBob(Marker + "x", "stranger"), "ignore", "a stranger while locked");
+
+	// The limit belongs to the contact, whatever nick the server shows and on every connection.
+	Pair t;
+	for (int i = 0; i < 6; ++i)
+	{
+		const std::string nick = "alias" + std::to_string(i);
+		t.bob.store.Set(nick, Private);
+		t.alice.store.Set("#c" + std::to_string(i), std::string(64, static_cast<char>('1' + i)));
+		const auto frame = t.Offer("#c" + std::to_string(i));
+		const auto got = t.bob->Receive(std::to_string(i), "Net", nick, frame);
+		Equal(got.substr(0, got.find(' ', 8)), i < 4 ? "offered new" : "error full", "offers under many nicks");
+	}
+
+	// The next call wipes what has expired, and the timer of the script knows when.
+	Pair u;
+	u.ToBob(u.Offer());
+	Equal(u.bob->Unanswered("2"), "wait 600", "when the offer expires");
+	Equal(u.bob->Unanswered("3"), "none", "nothing on another connection");
+	Advance(600);
+	Equal(u.bob->Unanswered("2"), "none", "wiped");
+	Equal(u.alice->Unanswered("1"), "wait 30", "the sender waits a little longer");
 
 	Pair r;
 	int sent = 0;
@@ -570,6 +647,18 @@ void TestLimits()
 		sent += StartsWith(r.alice->Offer("1", "Net", "n" + std::to_string(i), "#reefcrypt", Code(Channel)), "offer ");
 	}
 	Require(sent == 64, "sent offers that are remembered");
+	r.alice.store.Set("#other", std::string(64, '6'));
+	Equal(r.alice->Room("1", "Net", "#other", 1), "error full", "no room for another channel");
+	Equal(r.alice->Rekey("1", "Net", "#other", Code(std::string(64, '6')), 1), "error full", "no new key without room for its offers");
+	Require(r.alice.store.writes == 0, "the key is unchanged");
+	Equal(r.alice->Room("2", "Net", "#other", 64), "ok", "another connection has its own room");
+	Equal(r.alice->Room("1", "Net", "#ReefCrypt", 64), "ok", "offers of the old key make room");
+	Equal(r.alice->Room("1", "Net", "#reefcrypt", 65), "error full", "too many");
+	Equal(r.alice->Room("1", "Net", "#reefcrypt", 0), "error full", "nobody");
+	const auto rekeyed = r.alice->Rekey("1", "Net", "#reefcrypt", Code(Channel), 64);
+	Require(StartsWith(rekeyed, "ok "), "rekey with 64 old offers");
+	for (int i = 0; i < 64; ++i)
+		Require(StartsWith(r.alice->Offer("1", "Net", "n" + std::to_string(i), "#reefcrypt", LastWord(rekeyed)), "offer "), "every offer of the new key");
 }
 
 void TestNicksAndAnswers()
@@ -610,7 +699,7 @@ void TestNicksAndAnswers()
 	p.Offer();
 	p.alice->Reset("1");
 	Equal(p.alice->Unanswered("1"), "none", "a disconnect forgets sent offers");
-	const auto rekeyed = p.alice->Rekey("Net", "#reefcrypt", Code(Channel));
+	const auto rekeyed = p.alice->Rekey("1", "Net", "#reefcrypt", Code(Channel), 1);
 	Require(StartsWith(rekeyed, "ok "), "rekey: " + rekeyed);
 	Equal(p.alice->Left("Net", "Bob", "#reefcrypt"), "0", "Bob does not have the new key");
 
@@ -628,21 +717,21 @@ void TestNicksAndAnswers()
 void TestRekey()
 {
 	Pair p;
-	Equal(p.alice->Rekey("Net", "#reefcrypt", "none"), "error changed", "rekey: there is a key");
-	Equal(p.alice->Rekey("Net", "#new", Code(Channel)), "error changed", "rekey: there is no key");
-	Equal(p.alice->Rekey("Net", "Bob", Code(Private)), "error channel", "rekey a nick");
+	Equal(p.alice->Rekey("1", "Net", "#reefcrypt", "none", 1), "error changed", "rekey: there is a key");
+	Equal(p.alice->Rekey("1", "Net", "#new", Code(Channel), 1), "error changed", "rekey: there is no key");
+	Equal(p.alice->Rekey("1", "Net", "Bob", Code(Private), 1), "error channel", "rekey a nick");
 	p.alice.store.changeBeforeWrite = std::string(64, 'f');
-	Equal(p.alice->Rekey("Net", "#reefcrypt", Code(Channel)), "error changed", "another mIRC was faster");
+	Equal(p.alice->Rekey("1", "Net", "#reefcrypt", Code(Channel), 1), "error changed", "another mIRC was faster");
 	p.alice.store.canStore = false;
-	Equal(p.alice->Rekey("Net", "#reefcrypt", Code(std::string(64, 'f'))), "error locked", "locked");
+	Equal(p.alice->Rekey("1", "Net", "#reefcrypt", Code(std::string(64, 'f')), 1), "error locked", "locked");
 	p.alice.store.canStore = true;
 	p.alice.store.canSend = false;
-	Equal(p.alice->Rekey("Net", "#reefcrypt", Code(std::string(64, 'f'))), "error connection", "no encryption");
+	Equal(p.alice->Rekey("1", "Net", "#reefcrypt", Code(std::string(64, 'f')), 1), "error connection", "no encryption");
 	p.alice.store.canSend = true;
 	Require(p.alice.store.writes == 0, "nothing was stored");
-	const auto result = p.alice->Rekey("Net", "#new", "none");
+	const auto result = p.alice->Rekey("1", "Net", "#new", "none", 1);
 	Equal(result, "ok " + Code(p.alice.store.ReadKey("Net", "#new")), "a first key");
-	const auto again = p.alice->Rekey("Net", "#new", LastWord(result));
+	const auto again = p.alice->Rekey("1", "Net", "#new", LastWord(result), 1);
 	Require(StartsWith(again, "ok ") && again != result, "another key");
 	Require(StartsWith(p.ToBob(p.Offer("#new")), "offered new first " + LastWord(again) + " #new"), "the new key is offered");
 }

@@ -141,6 +141,43 @@ bool SameChannel(const std::string& a, const std::string& b)
 	return std::equal(a.begin(), a.end(), b.begin(), b.end(), [&](char x, char y) { return lower(x) == lower(y); });
 }
 
+// Characters that nobody can see, that look like a space, that change the direction of the text, or
+// that every computer may show differently. Two names could then look the same.
+bool Invisible(char32_t c)
+{
+	constexpr std::pair<char32_t, char32_t> Ranges[] = {
+		{ 0x00, 0x20 }, { 0x7F, 0xA0 }, { 0xAD, 0xAD }, { 0x34F, 0x34F }, { 0x61C, 0x61C }, { 0x115F, 0x1160 },
+		{ 0x1680, 0x1680 }, { 0x17B4, 0x17B5 }, { 0x180B, 0x180F }, { 0x2000, 0x200F }, { 0x2028, 0x202F },
+		{ 0x205F, 0x206F }, { 0x2800, 0x2800 }, { 0x3000, 0x3000 }, { 0x3164, 0x3164 }, { 0xE000, 0xF8FF },
+		{ 0xFDD0, 0xFDEF }, { 0xFE00, 0xFE0F }, { 0xFEFF, 0xFEFF }, { 0xFFA0, 0xFFA0 }, { 0xFFF0, 0xFFFF },
+		{ 0x13430, 0x1345F }, { 0x1BCA0, 0x1BCA3 }, { 0x1D173, 0x1D17A }, { 0xE0000, 0x10FFFF },
+	};
+	return (c & 0xFFFE) == 0xFFFE || std::any_of(std::begin(Ranges), std::end(Ranges), [c](const auto& range) {
+		return c >= range.first && c <= range.second; });
+}
+
+// Reads one character of UTF-8 at the start of text. Returns its length, or 0 if it is not valid.
+std::size_t Utf8Character(std::string_view text, char32_t& character)
+{
+	const auto first = static_cast<unsigned char>(text[0]);
+	const std::size_t length = first < 0x80 ? 1 : first >= 0xC2 && first < 0xE0 ? 2 : (first & 0xF0) == 0xE0 ? 3 : first >= 0xF0 && first < 0xF5 ? 4 : 0;
+	if (length == 0 || text.size() < length)
+		return 0;
+	character = length == 1 ? first : first & (0x7Fu >> length);
+	for (std::size_t i = 1; i < length; ++i)
+	{
+		const auto next = static_cast<unsigned char>(text[i]);
+		if ((next & 0xC0) != 0x80)
+			return 0;
+		character = (character << 6) | (next & 0x3F);
+	}
+	const bool shortest = length < 3 || character >= (length == 3 ? 0x800u : 0x10000u);
+	return shortest && character <= 0x10FFFF && (character < 0xD800 || character > 0xDFFF) ? length : 0;
+}
+
+// Who caused a problem. Each has its own limit for lines.
+enum class Cause : char { Stranger = '0', Claimed = '1', Authentic = '2' };
+
 // One offer that waits for the user.
 struct Offered
 {
@@ -191,9 +228,17 @@ Message::~Message()
 
 bool ValidChannel(std::string_view channel)
 {
-	return !channel.empty() && channel.size() <= MaxChannelLength && (channel[0] == '#' || channel[0] == '&')
-		&& std::none_of(channel.begin(), channel.end(), [](unsigned char c) {
-			return c <= ' ' || c == 127 || c == ',' || c == ':'; });
+	if (channel.empty() || channel.size() > MaxChannelLength || (channel[0] != '#' && channel[0] != '&'))
+		return false;
+	while (!channel.empty())
+	{
+		char32_t character = 0;
+		const auto length = Utf8Character(channel, character);
+		if (length == 0 || character == U',' || character == U':' || Invisible(character))
+			return false;
+		channel.remove_prefix(length);
+	}
+	return true;
 }
 
 std::string Encode(Type type, std::string_view shareId, std::string_view key, std::string_view channel)
@@ -286,20 +331,22 @@ struct Engine::Impl
 		}
 	}
 
-	// Anybody can cause these errors: one line a minute for each nick and reason, and a few in total.
-	std::string Report(const std::string& nick, const char* reason, std::uint64_t now)
+	// One line a minute for each nick and reason, and a few in total for those that anybody can cause.
+	std::string Report(Cause cause, const std::string& nick, const std::string& reason, std::uint64_t now)
 	{
-		const std::string item = std::string(reason) + " " + Fold(nick);
-		if (reported.size() >= MaxReportsPerMinute || !reported.emplace(item, now).second)
+		const auto same = std::count_if(reported.begin(), reported.end(), [cause](const auto& item) { return item.first[0] == static_cast<char>(cause); });
+		const std::size_t limit = cause == Cause::Stranger ? MaxStrangerReportsPerMinute : MaxReportsPerMinute;
+		if ((cause != Cause::Authentic && static_cast<std::size_t>(same) >= limit)
+			|| !reported.emplace(static_cast<char>(cause) + reason + " " + Fold(nick), now).second)
 			return "ignore";
-		return Error(reason);
+		return Error(reason.c_str());
 	}
 
 	// The AEAD key of a private conversation. Returns the reason if it cannot be used.
 	const char* PrivateKey(const std::string& network, const std::string& nick, PrivateKeyInfo& info)
 	{
 		const Secret hex(store.ReadKey(network, nick));
-		if (hex.value.empty())
+		if (hex.value.empty() || !store.KeepsName(network, nick))
 			return "none";
 		if (!fish_aead::ParseKey(hex.value, info.key.bytes))
 			return "unreadable";
@@ -312,12 +359,30 @@ struct Engine::Impl
 		return nullptr;
 	}
 
-	// Why no channel key may be exchanged under the key of this contact, or nullptr. This reads all
+	// Why no channel key may be exchanged under the key of this contact, or nothing. This reads all
 	// of blow.ini, so an incoming frame has to be authentic first.
-	const char* Distrust(const std::string& network, const std::string& nick, const PrivateKeyInfo& info)
+	std::string Distrust(const std::string& network, const std::string& nick, const PrivateKeyInfo& info)
 	{
 		const Secret hex(HexOf(View(info.key)));
-		return !store.IsVerified(network, nick, hex.value) ? "unverified" : store.IsReused(network, hex.value) ? "reused" : nullptr;
+		std::string otherNick;
+		const bool reused = store.IsReused(network, nick, hex.value, otherNick);
+		const std::string named = otherNick.empty() ? "" : " " + otherNick;
+		if (!store.IsVerified(network, nick, hex.value))
+			return "unverified" + named;
+		if (reused)
+			return "reused";
+		return store.IsConfirmed(network, nick, hex.value) ? "" : "unconfirmed" + named;
+	}
+
+	// Why this many offers for a channel cannot be sent now, or nullptr.
+	const char* NoRoom(const std::string& cid, const std::string& network, const std::string& channel, std::size_t count)
+	{
+		if (!protocol::ValidChannel(channel) || !store.KeepsName(network, channel))
+			return "channel";
+		if (const char* const reason = Unavailable(network))
+			return reason;
+		const auto others = std::count_if(sent.begin(), sent.end(), [&](const Sent& item) { return item.cid == cid && !SameChannel(item.channel, channel); });
+		return count == 0 || count > MaxSent || static_cast<std::size_t>(others) + count > MaxSent ? "full" : nullptr;
 	}
 
 	const char* Unavailable(const std::string& network)
@@ -368,6 +433,8 @@ struct Engine::Impl
 	std::string ReceiveOffer(const std::string& cid, const std::string& network, const std::string& nick,
 		const PrivateKeyInfo& sender, protocol::Message& message, std::uint64_t now)
 	{
+		if (!store.KeepsName(network, message.channel))
+			return Report(Cause::Authentic, nick, "channel", now);
 		auto offer = std::make_unique<Offered>();
 		offer->cid = cid;
 		offer->network = network;
@@ -403,9 +470,9 @@ struct Engine::Impl
 			offers.erase(old);
 		}
 		const auto waiting = std::count_if(offers.begin(), offers.end(), [&](const auto& item) {
-			return item->cid == cid && Fold(item->nick) == Fold(nick); });
-		if (offers.size() >= MaxOffers || waiting >= static_cast<std::ptrdiff_t>(MaxOffersPerNick))
-			return Report(nick, "full", now);
+			return item->contact == offer->contact; });
+		if (offers.size() >= MaxOffers || waiting >= static_cast<std::ptrdiff_t>(MaxOffersPerContact))
+			return Report(Cause::Authentic, nick, "full", now);
 		const std::string result = "offered " + kind + " " + relation + " " + offer->code + " " + offer->channel;
 		offers.push_back(std::move(offer));
 		return result;
@@ -419,6 +486,7 @@ Engine::~Engine() = default;
 std::string Engine::Check(const std::string& network, const std::string& nick)
 {
 	const std::lock_guard lock(m_impl->mutex);
+	m_impl->Expire(NowMilliseconds());
 	if (!ValidNetwork(network) || !ValidNick(nick))
 		return Error("invalid");
 	if (const char* const reason = m_impl->Unavailable(network))
@@ -426,8 +494,8 @@ std::string Engine::Check(const std::string& network, const std::string& nick)
 	PrivateKeyInfo contact;
 	if (const char* const reason = m_impl->PrivateKey(network, nick, contact))
 		return Error(reason);
-	const char* const distrust = m_impl->Distrust(network, nick, contact);
-	return distrust ? Error(distrust) : "ok";
+	const std::string distrust = m_impl->Distrust(network, nick, contact);
+	return distrust.empty() ? "ok" : Error(distrust.c_str());
 }
 
 std::string Engine::Offer(const std::string& cid, const std::string& network, const std::string& nick,
@@ -435,17 +503,18 @@ std::string Engine::Offer(const std::string& cid, const std::string& network, co
 {
 	const std::lock_guard lock(m_impl->mutex);
 	const auto now = NowMilliseconds();
+	m_impl->Expire(now);
 	if (!ValidCid(cid) || !ValidNetwork(network) || !ValidNick(nick))
 		return Error("invalid");
-	if (!protocol::ValidChannel(channel))
+	if (!protocol::ValidChannel(channel) || !m_impl->store.KeepsName(network, channel))
 		return Error("channel");
 	if (const char* const reason = m_impl->Unavailable(network))
 		return Error(reason);
 	PrivateKeyInfo contact;
 	if (const char* const reason = m_impl->PrivateKey(network, nick, contact))
 		return Error(reason);
-	if (const char* const reason = m_impl->Distrust(network, nick, contact))
-		return Error(reason);
+	if (const std::string reason = m_impl->Distrust(network, nick, contact); !reason.empty())
+		return Error(reason.c_str());
 
 	const Secret hex(m_impl->store.ReadKey(network, channel));
 	SecretKey channelKey;
@@ -460,7 +529,7 @@ std::string Engine::Offer(const std::string& cid, const std::string& network, co
 	// An offer to the same nick for the same channel takes the place of the old one.
 	auto& sent = m_impl->sent;
 	std::erase_if(sent, [&](const Sent& item) { return item.cid == cid && Fold(item.nick) == Fold(nick) && SameChannel(item.channel, channel); });
-	if (sent.size() >= MaxSent)
+	if (std::count_if(sent.begin(), sent.end(), [&](const Sent& item) { return item.cid == cid; }) >= static_cast<std::ptrdiff_t>(MaxSent))
 		return Error("full");
 	Sent entry{ cid, nick, channel, std::string(protocol::ShareIdSize, '\0'), contact.contact, now + AnswerSeconds * 1000ull };
 	const bool marked = ERR_set_mark() == 1;
@@ -489,30 +558,33 @@ std::string Engine::Receive(const std::string& cid, const std::string& network, 
 	m_impl->Expire(now);
 	if (!ValidCid(cid) || !ValidNetwork(network) || !ValidNick(nick))
 		return "ignore";
-	if (const char* const reason = m_impl->Unavailable(network))
-		return m_impl->Report(nick, reason, now);
 	PrivateKeyInfo sender;
-	if (const char* const reason = m_impl->PrivateKey(network, nick, sender))
-		return m_impl->Report(nick, reason, now);
+	const char* const unusable = m_impl->PrivateKey(network, nick, sender);
+	if (unusable && !std::strcmp(unusable, "none"))
+		return m_impl->Report(Cause::Stranger, nick, unusable, now);
+	if (const char* const reason = m_impl->Unavailable(network))
+		return m_impl->Report(Cause::Claimed, nick, reason, now);
+	if (unusable)
+		return m_impl->Report(Cause::Claimed, nick, unusable, now);
 	Secret plaintext;
 	fish_aead::FrameInfo info;
 	if (!fish_aead::Open(Kind::KeyShare, sender.key.bytes, text, plaintext.value, &info))
-		return m_impl->Report(nick, "invalid", now);
+		return m_impl->Report(Cause::Claimed, nick, "invalid", now);
 
 	// From here on the frame comes from somebody who has the private key, and is new.
 	auto& contact = m_impl->contacts[sender.contact];
 	if (contact.frames.size() >= MaxFramesPerMinute)
 		return std::exchange(contact.floodTold, true) ? "ignore" : Error("flood");
 	contact.frames.push_back(now);
-	if (const char* const reason = m_impl->Distrust(network, nick, sender))
-		return m_impl->Report(nick, reason, now);
+	if (const std::string reason = m_impl->Distrust(network, nick, sender); !reason.empty())
+		return m_impl->Report(Cause::Authentic, nick, reason, now);
 
 	protocol::Message message;
 	switch (protocol::Parse(plaintext.value, message))
 	{
-	case protocol::Parsed::Invalid: return m_impl->Report(nick, "invalid", now);
-	case protocol::Parsed::Version: return m_impl->Report(nick, "version", now);
-	case protocol::Parsed::Channel: return m_impl->Report(nick, "channel", now);
+	case protocol::Parsed::Invalid: return m_impl->Report(Cause::Authentic, nick, "invalid", now);
+	case protocol::Parsed::Version: return m_impl->Report(Cause::Authentic, nick, "version", now);
+	case protocol::Parsed::Channel: return m_impl->Report(Cause::Authentic, nick, "channel", now);
 	default: break;
 	}
 	if (message.type == protocol::OfferType)
@@ -521,7 +593,7 @@ std::string Engine::Receive(const std::string& cid, const std::string& network, 
 		const auto& newest = contact.newest;
 		if (info.timestamp < m_impl->started || (contact.hasNewest && (info.timestamp < newest.timestamp
 			|| (info.session == newest.session && info.counter < newest.counter))))
-			return m_impl->Report(nick, "old", now);
+			return m_impl->Report(Cause::Authentic, nick, "old", now);
 		contact.hasNewest = true;
 		contact.newest = info;
 		contact.newestAt = now;
@@ -581,13 +653,17 @@ std::string Engine::Accept(const std::string& cid, const std::string& network, c
 		return Error("changed"); // The user saw another offer.
 	// The user may have removed or replaced the private key since then, because of a doubt.
 	PrivateKeyInfo sender;
-	const char* reason = m_impl->PrivateKey(network, nick, sender);
-	if (!reason)
+	std::string reason;
+	if (const char* const unusable = m_impl->PrivateKey(network, nick, sender))
+		reason = std::strcmp(unusable, "none") ? unusable : "replaced";
+	else
 		reason = sender.contact != offer.contact ? "replaced" : m_impl->Distrust(network, nick, sender);
-	if (reason)
+	if (reason.empty() && !m_impl->store.KeepsName(network, offer.channel))
+		reason = "channel"; // blow.ini may be another file now.
+	if (!reason.empty())
 	{
 		m_impl->offers.erase(found);
-		return Error(!std::strcmp(reason, "none") ? "replaced" : reason);
+		return Error(reason.c_str());
 	}
 	KeyState state;
 	{
@@ -626,14 +702,23 @@ std::string Engine::Decline(const std::string& cid, const std::string& network, 
 	return frame.empty() ? "ok" : "ok " + frame;
 }
 
-std::string Engine::Rekey(const std::string& network, const std::string& channel, const std::string& code)
+std::string Engine::Room(const std::string& cid, const std::string& network, const std::string& channel, std::size_t offers)
 {
 	const std::lock_guard lock(m_impl->mutex);
-	if (!ValidNetwork(network))
+	m_impl->Expire(NowMilliseconds());
+	if (!ValidCid(cid) || !ValidNetwork(network))
 		return Error("invalid");
-	if (!protocol::ValidChannel(channel))
-		return Error("channel");
-	if (const char* const reason = m_impl->Unavailable(network))
+	const char* const reason = m_impl->NoRoom(cid, network, channel, offers);
+	return reason ? Error(reason) : "ok";
+}
+
+std::string Engine::Rekey(const std::string& cid, const std::string& network, const std::string& channel, const std::string& code, std::size_t offers)
+{
+	const std::lock_guard lock(m_impl->mutex);
+	m_impl->Expire(NowMilliseconds());
+	if (!ValidCid(cid) || !ValidNetwork(network))
+		return Error("invalid");
+	if (const char* const reason = m_impl->NoRoom(cid, network, channel, offers))
 		return Error(reason);
 	KeyState state;
 	{
@@ -654,21 +739,34 @@ std::string Engine::Rekey(const std::string& network, const std::string& channel
 	{
 	case Store::Written::Conflict: return Error("changed");
 	case Store::Written::Failed: return Error("store");
-	default: return "ok " + newCode;
+	default: break;
 	}
+	// An answer to an offer of the old key says nothing about the new one.
+	std::erase_if(m_impl->sent, [&](const Sent& item) { return item.cid == cid && SameChannel(item.channel, channel); });
+	return "ok " + newCode;
 }
 
 std::string Engine::Unanswered(const std::string& cid)
 {
 	const std::lock_guard lock(m_impl->mutex);
 	const auto now = NowMilliseconds();
+	m_impl->Expire(now);
+	std::uint64_t deadline = 0;
+	for (const auto& offer : m_impl->offers)
+	{
+		if (offer->cid == cid && (deadline == 0 || offer->deadline < deadline))
+			deadline = offer->deadline;
+	}
 	auto& sent = m_impl->sent;
 	const auto next = std::min_element(sent.begin(), sent.end(), [&cid](const Sent& a, const Sent& b) {
 		return std::pair(a.cid != cid, a.deadline) < std::pair(b.cid != cid, b.deadline); });
-	if (next == sent.end() || next->cid != cid)
-		return "none";
-	if (now < next->deadline)
-		return "wait " + std::to_string((next->deadline - now + 999) / 1000);
+	const bool waiting = next != sent.end() && next->cid == cid;
+	if (!waiting || now < next->deadline)
+	{
+		if (waiting && (deadline == 0 || next->deadline < deadline))
+			deadline = next->deadline;
+		return deadline == 0 ? "none" : "wait " + std::to_string((deadline - now + 999) / 1000);
+	}
 	const std::string result = "late " + next->nick + " " + next->channel;
 	sent.erase(next);
 	return result;
@@ -677,6 +775,7 @@ std::string Engine::Unanswered(const std::string& cid)
 std::string Engine::Nick(const std::string& cid, const std::string& network, const std::string& from, const std::string& to)
 {
 	const std::lock_guard lock(m_impl->mutex);
+	m_impl->Expire(NowMilliseconds());
 	if (!ValidNick(from) || !ValidNick(to) || Fold(from) == Fold(to))
 		return "ok";
 	for (auto& item : m_impl->sent)
@@ -699,6 +798,7 @@ std::string Engine::Nick(const std::string& cid, const std::string& network, con
 std::string Engine::Left(const std::string& network, const std::string& nick, const std::string& channel)
 {
 	const std::lock_guard lock(m_impl->mutex);
+	m_impl->Expire(NowMilliseconds());
 	for (auto& holder : m_impl->holders)
 	{
 		if (holder.told || holder.network != network || Fold(holder.nick) != Fold(nick) || !SameChannel(holder.channel, channel))

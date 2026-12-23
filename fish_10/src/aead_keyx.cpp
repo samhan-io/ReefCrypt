@@ -57,6 +57,7 @@ constexpr std::string_view HybridInitiatorLabel = "FiSH-AEAD-KX2 initiator confi
 constexpr std::string_view HybridResponderLabel = "FiSH-AEAD-KX2 responder confirmation";
 constexpr std::string_view CodeLabel = "FiSH-AEAD1 key verification";
 constexpr std::string_view VerifiedLabel = "FiSH-AEAD1 verified";
+constexpr std::string_view VerifiedNickLabel = "FiSH-AEAD1 verified nick ";
 // Expired exchanges are kept without key material until the script collects them.
 constexpr std::uint64_t TombstoneMilliseconds = 120000;
 constexpr std::uint64_t NoticeIntervalMilliseconds = 60000;
@@ -791,15 +792,29 @@ bool VerificationCode(std::string_view keyHex, std::string& digits)
 	return true;
 }
 
-bool VerifiedTag(std::string_view keyHex, std::string& tag)
+static bool KeyTag(std::string_view keyHex, std::string_view label, std::string& tag)
 {
 	const ErrorQueueScope errors;
 	Secret<32> key;
 	std::array<unsigned char, 8> bytes{};
-	if (!ParseHexKey(keyHex, key.bytes) || !HkdfNoSalt(key.bytes, VerifiedLabel, bytes.data(), bytes.size()))
+	if (!ParseHexKey(keyHex, key.bytes) || !HkdfNoSalt(key.bytes, label, bytes.data(), bytes.size()))
 		return false;
 	HexEncode(bytes.data(), bytes.size(), tag);
 	return true;
+}
+
+bool VerifiedTag(std::string_view keyHex, std::string& tag)
+{
+	return KeyTag(keyHex, VerifiedLabel, tag);
+}
+
+bool VerifiedNickTag(std::string_view keyHex, std::string_view nick, std::string& tag)
+{
+	// Only the case of letters is ignored: on some servers, a[ and a{ are two people.
+	std::string label(VerifiedNickLabel);
+	for (const char c : nick)
+		label += c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+	return KeyTag(keyHex, label, tag);
 }
 
 // ---------------------------------------------------------------- state machine

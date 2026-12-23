@@ -2078,13 +2078,7 @@ MIRC_DLL_EXPORT(FiSH_CopyAeadKey10)
 		else if(l_key.empty())
 			l_status = "no_key";
 		else if(l_ini->SetAeadKey(l_network, l_args[1], l_key))
-		{
-			l_status = "ok";
-			// The verified mark follows the key when it still matches it.
-			std::string l_tag;
-			if(fish_aead_kx::VerifiedTag(l_key, l_tag) && l_ini->GetAeadVerified(l_network, l_args[2]) == l_tag)
-				l_ini->SetAeadVerified(l_network, l_args[1], l_tag);
-		}
+			l_status = "ok"; // Without the verified mark: a server can invent a nick change.
 		OPENSSL_cleanse(l_key.data(), l_key.size());
 		OPENSSL_cleanse(l_target.data(), l_target.size());
 	}
@@ -2356,14 +2350,15 @@ MIRC_DLL_EXPORT(FiSH_AeadVerifyMark)
 		const auto l_ini = GetBlowIni();
 		const std::string l_network = AeadNetworkName(l_args[0]);
 		std::string l_key = l_ini->GetAeadKey(l_network, l_args[1]);
-		std::string l_code, l_tag;
+		std::string l_code, l_tag, l_nickTag;
 		if(l_key.empty())
 			l_result = "none";
-		else if(fish_aead_kx::VerificationCode(l_key, l_code) && fish_aead_kx::VerifiedTag(l_key, l_tag))
+		else if(fish_aead_kx::VerificationCode(l_key, l_code) && fish_aead_kx::VerifiedTag(l_key, l_tag)
+			&& fish_aead_kx::VerifiedNickTag(l_key, l_args[1], l_nickTag))
 		{
 			if(l_code != l_args[2])
 				l_result = "mismatch";
-			else if(l_ini->SetAeadVerified(l_network, l_args[1], l_tag))
+			else if(l_ini->SetAeadVerified(l_network, l_args[1], l_tag) && l_ini->SetAeadVerified(l_network, l_args[1], l_nickTag, true))
 				l_result = "ok";
 		}
 		if(!l_key.empty())
@@ -2411,25 +2406,40 @@ public:
 		return fish_aead_kx::VerifiedTag(a_hex, l_tag) && GetBlowIni()->GetAeadVerified(a_network, a_contact) == l_tag;
 	}
 
-	bool IsReused(const std::string& a_network, const std::string& a_hex) override
+	bool IsConfirmed(const std::string& a_network, const std::string& a_nick, const std::string& a_hex) override
 	{
-		bool l_ok = false;
+		std::string l_tag;
+		return fish_aead_kx::VerifiedNickTag(a_hex, a_nick, l_tag) && GetBlowIni()->GetAeadVerified(a_network, a_nick, true) == l_tag;
+	}
+
+	bool KeepsName(const std::string& a_network, const std::string& a_contact) override
+	{
+		return GetBlowIni()->KeepsName(a_network, a_contact);
+	}
+
+	bool IsReused(const std::string& a_network, const std::string& a_nick, const std::string& a_hex, std::string& ar_otherNick) override
+	{
+		bool l_ok = false, l_reused = false;
 		const auto l_ini = GetBlowIni();
 		for(const auto& l_entry : l_ini->ListKeys(fish_aead_kx::VerifiedTag, l_ok))
 		{
 			const auto l_words = SplitString(l_entry, " ");
-			// Other nicks on this network are earlier or later nicks of the same person.
-			if(l_words.size() != 5 || l_words[3] == "-"
-				|| (!_stricmp(l_words[0].c_str(), a_network.c_str()) && l_words[1][0] != '#' && l_words[1][0] != '&'))
+			if(l_words.size() != 5 || l_words[3] == "-")
+				continue;
+			// Another nick on this network may be an earlier or later nick of the same person.
+			const bool l_nick = !_stricmp(l_words[0].c_str(), a_network.c_str()) && l_words[1][0] != '#' && l_words[1][0] != '&';
+			if(l_nick && !_stricmp(l_words[1].c_str(), a_nick.c_str()))
 				continue;
 			const bool l_noNetwork = l_words[0] == "*" || l_words[0] == "?";
 			std::string l_key = l_ini->GetAeadKey(l_noNetwork ? std::string() : l_words[0], l_words[1]);
 			const bool l_same = !_stricmp(l_key.c_str(), a_hex.c_str());
 			OPENSSL_cleanse(l_key.data(), l_key.size());
-			if(l_same)
-				return true;
+			if(l_same && l_nick)
+				ar_otherNick = l_words[1];
+			else if(l_same)
+				l_reused = true;
 		}
-		return !l_ok;
+		return l_reused || !l_ok;
 	}
 
 	bool HasLegacyKey(const std::string& a_network, const std::string& a_channel) override
@@ -2525,10 +2535,16 @@ MIRC_DLL_EXPORT(FiSH_AeadShare_Decline)
 	return ReturnKeyShare(data, 4, 1, [](const auto& a) { return KeyShare().Decline(a[0], a[1], a[2], a[3]); });
 }
 
-// in: "<network> <channel> <code of the current key or none>"
+// in: "<cid> <network> <channel> <number of offers>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Room)
+{
+	return ReturnKeyShare(data, 4, 1, [](const auto& a) { return KeyShare().Room(a[0], a[1], a[2], strtoul(a[3].c_str(), nullptr, 10)); });
+}
+
+// in: "<cid> <network> <channel> <code of the current key or none> <number of offers>"
 MIRC_DLL_EXPORT(FiSH_AeadShare_Rekey)
 {
-	return ReturnKeyShare(data, 3, 0, [](const auto& a) { return KeyShare().Rekey(a[0], a[1], a[2]); });
+	return ReturnKeyShare(data, 5, 1, [](const auto& a) { return KeyShare().Rekey(a[0], a[1], a[2], a[3], strtoul(a[4].c_str(), nullptr, 10)); });
 }
 
 // in: "<cid>"

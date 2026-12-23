@@ -1139,7 +1139,7 @@ static void TestStorage()
 		Check(l_ini.WriteBlowAlias("Net", "#cbc", "Both", true) == Alias::Error && l_ini.WriteBlowAlias("Net", "x", "nobody", true) == Alias::NoKey, "a key is never replaced");
 		Check(l_ini.CopyStoredAeadKey("Net", "nick1", "Both") == Alias::Ok && l_ini.CopyStoredAeadKey("Net", "nick3", "#aead") == Alias::Ok
 			&& l_ini.CopyStoredAeadKey("Net", "nick1", "Both") == Alias::Error && l_ini.CopyStoredAeadKey("Net", "x", "#ecb") == Alias::NoKey, "copy AEAD keys while locked");
-		CheckEqual(l_ini.GetAeadVerified("Net", "nick3"), "0123456789abcdef", "the verified mark is copied");
+		Check(l_ini.GetAeadVerified("Net", "nick3").empty() && l_ini.GetAeadVerified("Net", "#aead") == "0123456789abcdef", "the verified mark is not copied");
 		CheckEqual(l_ini.KeyState("Net", "nick1"), "both", "the new nick is known to have keys");
 		Check(l_ini.UnlockMaster(l_password).result == MasterResult::Ok, "unlock");
 		l_more.keys.insert(l_more.keys.end(), {{"Net", "nick1", "cbc:both secret", true, s_aeadHex}, {"Net", "nick2", "cbc secret", true, ""}, {"Net", "nick3", "", false, s_aeadHex}});
@@ -1227,7 +1227,7 @@ static void TestOrphaned()
 		Check(l_ini->GetMasterState() == State::Orphaned && !l_ini->IsLocked() && !l_ini->CanStoreKeys(), "state");
 		CheckEqual(Export(FiSH_Master_Status, ""), "orphaned", "status");
 		CheckEqual(Export(FiSH_AeadShare_Check, "Net openaead"), "error locked", "no key is shared");
-		CheckEqual(Export(FiSH_AeadShare_Rekey, "Net #new none"), "error locked", "no channel key is made");
+		CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #new none 1"), "error locked", "no channel key is made");
 
 		CheckKeys(*l_ini, {"", "", {{"Net", "open", "open secret", false, ""}, {"Net", "#open", "cbc secret", true, ""}, {"Net", "openaead", "", false, s_aeadHex}, {"Net", "openlink", "open secret", false, ""}, {"Other", "#ecb", "open secret", false, ""}}}, "open keys");
 		for(const std::string l_target : {"open", "#open", "openlink"})
@@ -1869,7 +1869,7 @@ static void TestLines()
 	CheckEqual(Export(FiSH_AeadShare_Offer, "1 Net Both #aead 000000000000"), "error locked", "offer a channel key");
 	CheckEqual(Export(FiSH_AeadShare_Receive, "1 Net Both +FISH-AEAD1K abc"), "error locked", "receive a channel key");
 	CheckEqual(Export(FiSH_AeadShare_Accept, "1 Net Both #aead 000000000000 1"), "error locked", "accept a channel key");
-	CheckEqual(Export(FiSH_AeadShare_Rekey, "Net #aead 000000000000"), "error locked", "rekey a channel");
+	CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #aead 000000000000 1"), "error locked", "rekey a channel");
 	CheckEqual(Receive(":Both!u@h NOTICE me :+FISH-AEAD1K abc"), ":Both!u@h NOTICE me :+FISH-AEAD1K abc\r\n", "the script gets the offer and explains the problem");
 	Check(ReadAll(l_path) == l_bytes, "the file is untouched");
 	CheckEqual(Export(FiSH_CopyAeadKey10, "Net newnick Both"), "ok", "nick change");
