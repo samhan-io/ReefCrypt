@@ -28,8 +28,10 @@ static char* Mark(const char* a_line, const char* a_mark)
 	const size_t l_text = l_pos == std::string::npos ? l_pos : l_line.find(" :", l_pos);
 	return l_text == std::string::npos ? nullptr : _strdup((l_line.substr(0, l_text + 2) + a_mark + l_line.substr(l_text + 2)).c_str());
 }
-static char* Incoming(HANDLE, const char* a_line, size_t) { return Mark(a_line, "<in>"); }
-static char* Outgoing(HANDLE, const char* a_line, size_t) { return Mark(a_line, "<out>"); }
+static std::vector<std::string> s_received;
+static char* Incoming(HANDLE, const char* a_line, size_t) { s_received.push_back(a_line); return Mark(a_line, "<in>"); }
+// Leaves #open alone, like a channel without a key.
+static char* Outgoing(HANDLE, const char* a_line, size_t) { return std::string(a_line).find("PRIVMSG #open ") == std::string::npos ? Mark(a_line, "<out>") : nullptr; }
 static void Closed(HANDLE) {}
 static void Free(const char* a_string) { std::free(const_cast<char*>(a_string)); }
 
@@ -55,7 +57,7 @@ public:
 	{
 		if(m_socket.GetState() != MSCK_IRC_IDENTIFIED)
 		{
-			m_socket.OnPassedThrough(a_data.back());
+			m_socket.OnPassedThrough(a_data.data(), a_data.size());
 			return a_data;
 		}
 		m_socket.OnReceiving(m_tls, a_data.data(), a_data.size());
@@ -72,6 +74,7 @@ public:
 
 	bool IsIrc() const { return m_socket.GetState() == MSCK_IRC_IDENTIFIED; }
 	bool IsOther() const { return m_socket.GetState() == MSCK_NOT_IRC; }
+	bool IsWebSocket() const { return m_socket.GetState() == MSCK_WEBSOCKET; }
 
 	void CheckEngine(const std::string& a_what)
 	{
@@ -241,6 +244,10 @@ static void TestOther()
 	const std::string l_text = "USER guide\nUSER bob\nNICK bob\nUser must log in first\nCAP and gown\nuser a is an admin\n" + l_message;
 	const std::pair<const char*, std::vector<std::string>> l_cases[] = {
 		{ "HTTP", { "GET /x HTTP/1.1\r\nHost: h\r\n\r\n", REGISTER, l_message } },
+		{ "HTTP with a long header", { "GET /x HTTP/1.1\r\n", "Cookie: " + std::string(70000, 'x'), "\r\n\r\n", REGISTER, l_message } },
+		{ "a WebSocket of a script", { "GET /chat HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Protocol: chat\r\nX: .ircv3.net\r\n\r\n", l_message, "\x82\x85" "abcdefghi" } },
+		{ "a WebSocket without a protocol", { "GET / HTTP/1.1\r\nUpgrade: websocket\r\n\r\n", l_message } },
+		{ "HTTP that names the protocol", { "GET / HTTP/1.1\r\nSec-WebSocket-Protocol: text.ircv3.net\r\n\r\n", l_message } },
 		{ "HTTP in one packet", { "POST /x HTTP/1.1\r\nHost: h\r\n\r\n" + REGISTER + l_message } },
 		{ "FTP", { "USER bob\r\n", "PASS x\r\n", "STOR x\r\n", l_message } },
 		{ "SMTP", { "EHLO me\r\n", "MAIL FROM:<a>\r\n", l_text } },
@@ -276,9 +283,113 @@ static void TestOther()
 	Check(l_text_file.Send(l_lines) == l_lines && l_text_file.IsOther(), "a longer text is ruled out");
 
 	Connection l_http, l_file;
-	l_http.Send("GET / HTTP/1.1\r\n");
+	l_http.Send("GET / HTTP/1.1\r\nHost: h\r\n\r\n");
 	l_file.Send(l_binary);
 	Check(l_http.IsOther() && l_file.IsOther(), "ruled out, so nothing more is collected");
+}
+
+
+// A frame. mIRC masks its frames, servers do not.
+static std::string Frame(const std::string& a_text, bool a_masked = true, int a_first = 0x82)
+{
+	std::string l_frame(1, static_cast<char>(a_first));
+	const char l_mask = a_masked ? '\x80' : '\0';
+	if(a_text.size() < 126)
+		l_frame += static_cast<char>(a_text.size() | l_mask);
+	else if(a_text.size() < 65536)
+		l_frame += static_cast<char>(126 | l_mask);
+	else
+		l_frame += static_cast<char>(127 | l_mask) + "\0\0\0\0\0"s + static_cast<char>(a_text.size() >> 16);
+	if(a_text.size() >= 126)
+		l_frame += { static_cast<char>(a_text.size() >> 8), static_cast<char>(a_text.size()) };
+	const std::string l_key = a_masked ? "\x9f\x00\x0a\xff"s : "\0\0\0\0"s;
+	if(a_masked)
+		l_frame += l_key;
+	for(size_t i = 0; i < a_text.size(); ++i)
+		l_frame += static_cast<char>(a_text[i] ^ l_key[i % 4]);
+	return l_frame;
+}
+
+// What mIRC 7.86 sends for ws://irc.example/chat, and an answer.
+static const std::string UPGRADE = "GET /chat HTTP/1.1\r\nHost: irc.example\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+	"Sec-WebSocket-Key: JDguff9Nc/Jap7Y8s7n2Qg==\r\nSec-WebSocket-Version: 13\r\n"
+	"Sec-WebSocket-Protocol: binary.ircv3.net,text.ircv3.net\r\nOrigin: *\r\n\r\n";
+static const std::string SWITCHING = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+static const std::string CLOSE = "\x88\x80\0\0\0\0"s;
+
+
+static void TestWebSocket()
+{
+	const std::string l_register = Frame("CAP LS 302") + Frame("NICK me") + Frame("USER me 0 * :me");
+	const std::string l_secret = Frame("PRIVMSG #c :secret"), l_open = Frame("PRIVMSG #open :text");
+	for(const bool l_tls : { false, true })
+		for(const size_t l_size : { 1, 7, 20, 100000 })
+		{
+			const std::string l_what = "WebSocket in packets of " + std::to_string(l_size) + (l_tls ? " (TLS)" : "");
+			Connection l_connection;
+			if(l_tls)
+				l_connection.Handshake();
+			const auto l_send = [&](const std::string& a_data) {
+				std::string l_sent;
+				for(size_t i = 0; i < a_data.size(); i += l_size)
+					l_sent += l_connection.Send(a_data.substr(i, l_size));
+				return l_sent;
+			};
+			const auto l_receive = [&](const std::string& a_data) {
+				for(size_t i = 0; i < a_data.size(); i += l_size)
+					Check(l_connection.Receive(a_data.substr(i, l_size)) == a_data.substr(i, l_size), l_what + ": received unchanged");
+			};
+			Check(l_send(UPGRADE) == UPGRADE && l_connection.IsWebSocket(), l_what + ": the request of mIRC");
+			s_received.clear();
+			l_receive(SWITCHING + Frame(":srv 001 me :Hi", false) + Frame(":a!b@c PRIVMSG me : 005 x", false) + Frame("hi", false, 0x89)
+				+ Frame("@t=1 :srv 005 me NETWORK=A", false, 0x01) + Frame("hi", false, 0x89) + Frame("BC :x\r\n:srv 005 me B=1 :y\r\n", false, 0x80)
+				+ Frame(":srv 005 me " + std::string(200, 'x'), false, 0x81));
+			Check(s_received == std::vector<std::string>{ "@t=1 :srv 005 me NETWORK=ABC :x\r\n", ":srv 005 me B=1 :y\r\n", ":srv 005 me " + std::string(200, 'x') + "\n" },
+				l_what + ": the engine learns the network");
+			Check(l_send(l_register) == l_register, l_what + ": the registration is unchanged");
+			Check(l_send(l_secret).empty(), l_what + ": a message with a key is not sent");
+			Check(l_send(l_open + l_secret + l_open) == l_open + l_open, l_what + ": the others are unchanged");
+			const std::string l_long = Frame("PRIVMSG #open :" + std::string(70000, 'x')) + Frame("", true, 0x8a);
+			Check(l_send(l_long) == l_long, l_what + ": a long message and a pong are unchanged");
+			for(const std::string l_text : { "PRIVMSG #open,#c :secret", "PRIVMSG #open :x\r\nPRIVMSG #c :secret", "PRIVMSG #open :x\rPRIVMSG #c :secret", "@a=b PRIVMSG #c :secret\r\n" })
+				Check(l_send(Frame(l_text)).empty(), l_what + ": not sent: " + l_text);
+
+			// In several frames, with a pong between them.
+			const std::string l_pong = Frame("x", true, 0x8a);
+			Check(l_send(Frame("PRIVMSG #", true, 0x02) + l_pong + Frame("c :secret", true, 0x80)) == l_pong, l_what + ": a message in several frames is not sent");
+			const std::string l_start = Frame("PRIVMSG #op", true, 0x02), l_end = Frame("en :x", true, 0x80);
+			Check(l_send(l_start + l_pong + l_end) == l_pong + l_start + l_end, l_what + ": other messages in several frames are unchanged");
+		}
+
+	// Whatever cannot be read ends the connection, and nothing follows.
+	for(const std::string l_bad : { "PRIVMSG #c :secret\r\n"s, Frame("x", true, 0xc2), Frame("x", true, 0x80), Frame("x", true, 0x83), Frame("x", true, 0x02) + Frame("x"),
+		"\x82\xff\0\0\0\0\0\x20\0\0"s, "\x82\xff\x7f\xff\xff\xff\xff\xff\xff\xff"s, Frame(std::string(126, 'x'), true, 0x89) })
+	{
+		Connection l_sent;
+		l_sent.Send(UPGRADE);
+		Check(l_sent.Send(l_open + l_bad) == l_open + CLOSE && l_sent.Send(l_open).empty(), "what mIRC sends cannot be read");
+
+		Connection l_received;
+		l_received.Send(UPGRADE);
+		Check(l_received.Receive(SWITCHING + l_bad) == SWITCHING + l_bad, "a wrong answer passes");
+		Check(l_received.Send(l_open) == CLOSE && l_received.Send(l_open).empty(), "what the server sends cannot be read");
+	}
+
+	// No answer of the server changes what this connection is.
+	for(const std::string l_answer : { "HTTP/1.1 400 x\r\n\r\n"s, "HTTP/1.1 101"s, FLOOD, std::string(70000, 'x') })
+	{
+		Connection l_connection;
+		l_connection.Send(UPGRADE.substr(0, 20));
+		l_connection.Receive(l_answer);
+		l_connection.Send(UPGRADE.substr(20));
+		l_connection.Receive(l_answer);
+		Check(l_connection.IsWebSocket() && l_connection.Send(l_secret).find(l_secret) == std::string::npos, "a message with a key after a false answer");
+	}
+
+	Connection l_proxy;
+	l_proxy.Send("CONNECT irc.example:80 HTTP/1.0\r\n\r\n");
+	l_proxy.Send(UPGRADE);
+	Check(l_proxy.IsWebSocket(), "WebSocket through a proxy");
 }
 
 
@@ -289,6 +400,7 @@ int main()
 	TestStartTls();
 	TestProxies();
 	TestOther();
+	TestWebSocket();
 	if(!s_failures)
 		std::puts("IRC detection tests passed");
 	return s_failures ? 1 : 0;

@@ -185,7 +185,7 @@ static int my_recv_actual(SOCKET s, char FAR* buf, int len, int flags, recv_proc
 			if (l_ret > 0)
 			{
 				l_sock->Lock();
-				l_sock->OnPassedThrough(buf[l_ret - 1]);
+				l_sock->OnPassedThrough(buf, l_ret);
 				l_sock->Unlock();
 			}
 
@@ -370,7 +370,7 @@ int __cdecl my_SSL_read(void* ssl, void* buf, int num)
 			if (l_ret > 0)
 			{
 				l_sock->Lock();
-				l_sock->OnPassedThrough(static_cast<const char*>(buf)[l_ret - 1]);
+				l_sock->OnPassedThrough(static_cast<const char*>(buf), l_ret);
 				l_sock->Unlock();
 			}
 
@@ -675,6 +675,19 @@ extern "C" int UnregisterEngine(const fish_inject_engine_t * pEngine)
 		return -1;
 
 	return (s_engines->Unregister(pEngine) ? 0 : 1);
+}
+
+/* for engines: nonzero if the lines of this connection cannot be replaced, see CSocketInfo::OnSending */
+extern "C" int IsWebSocketConnection(HANDLE a_socket)
+{
+	s_socketsAccess.EnterReader();
+
+	const auto it = s_sockets.find((SOCKET)a_socket);
+	const bool l_result = it != s_sockets.end() && it->second->GetState() == MSCK_WEBSOCKET;
+
+	s_socketsAccess.LeaveReader();
+
+	return l_result ? 1 : 0;
 }
 
 #define FISH_INJECT_VERSION "*** ReefCrypt *** based on FiSH 10.23.1 by [c&f]\xA0\xA0*** fish_inject.dll compiled " __DATE__ " " __TIME__ " ***"

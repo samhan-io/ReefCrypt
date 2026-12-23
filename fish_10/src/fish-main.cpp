@@ -1535,6 +1535,73 @@ static char* SuppressFailedEncryption(const std::string& a_target, const std::st
 }
 
 
+// Whether fish_inject cannot send anything in place of a line of this connection.
+static bool IsWebSocket(HANDLE a_socket)
+{
+	const HMODULE l_inject = ::GetModuleHandleA(FISH_INJECT_ENGINE_DLLNAME);
+	const auto l_function = l_inject ? reinterpret_cast<Is_WebSocket_Connection_Function>(::GetProcAddress(l_inject, FISH_INJECT_WEBSOCKET_FUNCTION)) : nullptr;
+	return l_function && l_function(a_socket);
+}
+
+
+// Nothing is encrypted on a WebSocket connection, so text for a target with a key is not sent at
+// all. This includes what the settings leave unencrypted elsewhere, such as notices and topics.
+static char* OnOutgoingWebSocket(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
+{
+	if(!IsWebSocket(a_socket))
+		return nullptr;
+	const auto l_line = WithoutIrcTerminator(a_line);
+	size_t l_pos = FindCommand(l_line);
+	const auto l_nextWord = [&] {
+		l_pos = std::min(l_pos, l_line.size());
+		const auto l_word = l_line.substr(l_pos, l_line.find(' ', l_pos) - l_pos);
+		l_pos = l_line.find_first_not_of(' ', l_pos + l_word.size());
+		return std::string(l_word);
+	};
+	const std::string l_cmd = l_nextWord();
+	const auto l_is = [&l_cmd](const char* a_name) { return !_stricmp(l_cmd.c_str(), a_name); };
+	const bool l_notice = l_is("NOTICE") || l_is("CNOTICE");
+	if(!l_notice && !l_is("PRIVMSG") && !l_is("CPRIVMSG") && !l_is("TOPIC") && !l_is("SATOPIC")
+		&& !l_is("WALLCHOPS") && !l_is("WALLHOPS") && !l_is("WALLVOICES"))
+		return nullptr;
+	std::string l_targets = l_nextWord();
+	l_targets.erase(0, l_targets.find_first_not_of(':')); // The server would still read the text.
+	auto l_text = l_line.substr(std::min(l_pos, l_line.size()));
+	if(l_text.starts_with(':'))
+		l_text.remove_prefix(1);
+	// Asking for a topic, removing it, and key exchanges need no key.
+	if(l_text.empty() || (l_notice && IsKeyNotice(l_text)))
+		return nullptr;
+
+	const std::string l_network = SocketNetwork(a_socket);
+	const bool l_legacy = a_ini.GetBool(L"process_outgoing", true);
+	for(size_t l_start = 0, l_comma = 0; l_comma != std::string::npos; l_start = l_comma + 1)
+	{
+		l_comma = l_targets.find(',', l_start);
+		const std::string l_name = l_targets.substr(l_start, l_comma - l_start);
+		if(l_name.empty())
+			continue;
+		std::string l_keyHex;
+		const bool l_aead = FindAeadTarget(a_ini, AeadNetworkName(l_network), l_name, l_keyHex);
+		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+		if(!l_aead && !(l_legacy && FindTargetKey(a_ini, l_network, l_name).Exists()))
+			continue;
+		if(l_notice && l_text.starts_with('\x01'))
+		{
+			// mIRC answers CTCP requests by itself, and anybody can send many of them.
+			using Clock = std::chrono::steady_clock;
+			static std::atomic<Clock::rep> ls_next{0};
+			const auto l_now = Clock::now().time_since_epoch();
+			if(l_now.count() < ls_next)
+				return CopyIrcLine({});
+			ls_next = (l_now + std::chrono::minutes(1)).count();
+		}
+		return SuppressFailedEncryption(l_targets, "ReefCrypt cannot encrypt on a WebSocket connection. Connect without ws: or wss:");
+	}
+	return nullptr;
+}
+
+
 // WALLCHOPS and its variants are notices to some members of a channel. Servers may add text in
 // front, so recipients could not decrypt them: refuse them where a notice would be encrypted.
 static char* OnOutgoingWallchops(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
@@ -1803,6 +1870,9 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
 	if(!a_socket || !a_line || a_len < 1)
 		return nullptr;
+
+	if(char* l_blocked = OnOutgoingWebSocket(a_socket, {a_line, a_len}, *GetBlowIni()))
+		return l_blocked;
 
 	const std::string_view l_line(a_line, a_len);
 	const auto l_ini = GetBlowIni();
