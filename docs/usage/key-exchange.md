@@ -26,6 +26,31 @@ answers in time, ReefCrypt reports that the exchange timed out.
 If both sides start an exchange at the same time, the attempt from the first nick in sorted
 order wins. Only one exchange per nick can be pending.
 
+## When you already have a key
+
+An exchange that somebody else starts does not replace a key without your permission (since 1.2.1).
+ReefCrypt shows who asks, the name under which your current key is stored, and whether the new key
+would use ECB instead of CBC:
+
+```text
+ReefCrypt: bob wants to replace a Blowfish key that you already have by DH1080 key exchange.
+This replaces the key stored for bob on EFNet.
+Type /FiSH.dhaccept bob to accept or /FiSH.dhdecline bob to decline. ...
+```
+
+- `/FiSH.dhaccept <nick>` replaces the key and sends the answer. `/FiSH.dhdecline <nick>` keeps the
+  old key. The menu has both entries while a request waits.
+- Anybody can use a free nick. Before you accept, ask your contact in another way.
+- A request ends after 110 seconds, or when the nick changes or you disconnect. The other client
+  gets no message about it and reports a timeout.
+- ReefCrypt also asks if the only key for this name belongs to another network.
+- If the request or your key changes while the question waits, `/FiSH.dhaccept` shows the question
+  again.
+- In ten minutes, ReefCrypt shows not more than one question for a contact and five on a connection.
+  You can still accept a request that was not shown: ReefCrypt then shows the question first.
+
+A contact without a key needs no question, and neither does an exchange that you start yourself.
+
 ## CBC and DH1080
 
 CBC is negotiated automatically when both clients support it. A few clients handle the
@@ -43,7 +68,7 @@ exchange. It is stored as `dh1080_cbc` in the contact's section of `blow.ini` (d
 ## Automatic key exchange
 
 Turn on *ReefCrypt > Preferences > Auto-KeyXchange*. When a query window opens with a nick
-that has no key yet, ReefCrypt starts an exchange by itself. The option is off by default.
+that has no key yet, also not on another network, ReefCrypt starts an exchange by itself. The option is off by default.
 It is stored in the mIRC variable `%autokeyx`; see [mIRC settings](../configuration/mirc-settings.md).
 
 !!! warning "DH1080 does not authenticate anyone"
@@ -57,5 +82,6 @@ It is stored in the mIRC variable `%autokeyx`; see [mIRC settings](../configurat
 - Only notices from a private nick are accepted. DH1080 from a channel name is ignored.
 - Public keys must be valid. Invalid ones are ignored and ReefCrypt tells you.
 - A `DH1080_FINISH` you did not ask for is ignored.
+- A `DH1080_INIT` replaces an existing key only after you accept it.
 - The exchange is for ECB or CBC keys. For an AEAD key, use
   [`/FiSH.aeadkeyx`](aead.md#exchange-a-key-in-a-private-chat) instead.

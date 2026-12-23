@@ -43,6 +43,11 @@ Keep your `blow.ini`. See [Manual installation](manual-installation.md).
   `blow.ini`. See [Keys and modes](../usage/keys-and-modes.md).
 - If your `mark_encrypted` uses a non-ANSI character such as the default middot, read the
   [Known issues](../troubleshooting/known-issues.md).
+- Since 1.2.1, a message is not sent if the contact only has a key on another network. If you want
+  plain text there, type `/FiSH.allowplain <target>` once. See
+  [Multi-network keys](../usage/multi-network.md#the-same-name-on-two-networks).
+- Since 1.2.1, ReefCrypt asks before a key exchange that somebody else starts replaces a key. See
+  [DH1080 key exchange](../usage/key-exchange.md#when-you-already-have-a-key).
 - Run `/fishdebug` to confirm that everything loaded.
 
 ## Verify your download

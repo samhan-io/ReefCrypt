@@ -58,7 +58,7 @@ This file explains all settings and their implications in blow.ini.
 	* Name: aead_unauthenticated_mark
 		Value: Mark string for unauthenticated messages in AEAD conversations
 		Default: [UNAUTHENTICATED]
-		In a conversation with an aead_key on the current network, FiSH puts this mark and a space
+		In a conversation with an aead_key, also if the key belongs to another network, FiSH puts this mark and a space
 		in front of every incoming PRIVMSG or action that is not an authenticated AEAD message:
 		ordinary plaintext, legacy ECB/CBC ciphertext (left encrypted), and AEAD frames that fail
 		authentication, freshness or replay checks (left encrypted). Anyone on IRC can send such
@@ -134,6 +134,13 @@ This file explains all settings and their implications in blow.ini.
 		followed (up to 8 hops). If an alias does not lead to a key, FiSH blocks outgoing messages
 		to that contact instead of sending them unencrypted. Setting a key explicitly replaces the alias.
 
+	* Name: allow_plain
+		Value: the address of an IRC server
+		Default: (no default)
+		Written by /FiSH.allowplain <contact> in a [network:contact] section without a key. Plain text to
+		this contact is allowed on this network and server, although another network has a key for the
+		same name. Without it, FiSH does not send messages to such a contact.
+
 	* Name: aead_key
 		Value: a securely generated 32-byte shared key encoded as exactly 64 hexadecimal characters
 		Default: (disabled)
@@ -149,7 +156,7 @@ This file explains all settings and their implications in blow.ini.
 		ciphertext and rejected frames are marked with aead_unauthenticated_mark, or dropped if
 		aead_drop_plaintext is 1. Senders and receivers need clocks within about 10 minutes of
 		each other, as older or newer messages are rejected.
-		AEAD v1 applies to regular PRIVMSG text. CTCP and CPRIVMSG to AEAD contacts are blocked.
+		AEAD v1 applies to regular PRIVMSG text. CTCP, CPRIVMSG and WALLCHOPS to AEAD contacts are blocked.
 		NOTICE and TOPIC retain their existing settings.
 		Use a native IRC TCP or TLS connection with FiSH loaded. If a configured target cannot be
 		matched to its network or spelling, FiSH blocks the send. See docs/fish-aead-v1.md.

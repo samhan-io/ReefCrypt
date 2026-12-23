@@ -116,7 +116,8 @@ Incoming lines carry a mark:
 
 To drop these unauthenticated messages instead of marking them, set `aead_drop_plaintext=1`.
 Other CTCP requests, `NOTICE` and `TOPIC` are not affected. The default marks are shown;
-change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
+change them in [blow.ini](../configuration/blow-ini.md). The mark also appears if the AEAD key for
+this name belongs to another network, because the server chooses the network name. The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
 
 ## What is refused instead of leaked
@@ -128,7 +129,8 @@ in plain text.
 | --- | --- |
 | `/me`, `/action` or `/describe` | Refused before mIRC shows it: `ReefCrypt AEAD: ... is not supported for <target>. The message was not sent.` |
 | `CPRIVMSG` or other CTCP | Blocked. |
-| Set a `TOPIC` | Dropped, unless the contact also has a legacy key with `encrypt_topic` on. Then it is sent with legacy encryption and a warning says that AEAD does not protect it. |
+| `WALLCHOPS`, `WALLHOPS` or `WALLVOICES` | Blocked (since 1.2.1). |
+| Set a `TOPIC` (or `SATOPIC`) | Dropped, unless the contact also has a legacy key with `encrypt_topic` on. Then it is sent with legacy encryption and a warning says that AEAD does not protect it. |
 | Send a `NOTICE` | Sent according to your NOTICE settings, with a local warning that NOTICE is not AEAD-protected. |
 | Send a message that is too long for one IRC line (about 200 characters) | Sent as several AEAD messages, cut at a space when possible. Nothing is lost. A line that would need more than four messages is blocked. |
 | Send with an invalid key, or when the network cannot be matched | Blocked, with a local error. There is no automatic fallback. |

@@ -14,6 +14,12 @@ about them. The project's own document is
 
 Before 1.2.1, the server or a proxy could turn off the encryption of a whole connection. Use 1.2.1 or
 later. See [Known issues](../troubleshooting/known-issues.md#before-121-a-server-could-turn-off-the-encryption).
+Version 1.2.1 also fixes [other problems](../troubleshooting/known-issues.md#other-problems-fixed-in-121):
+plain text after a changed network name or to `@#chan`, and keys that others could replace.
+
+The server still delivers your messages and chooses names. It can tell mIRC that a contact has a new
+nick. If the key does not follow, messages to the new nick are plain text. Check that the new nick has
+a key before you go on.
 Connections to [WebSocket servers](../troubleshooting/known-issues.md#websocket-servers) are still not
 encrypted.
 
@@ -56,7 +62,8 @@ IRC and FiSH cannot verify that the remote party is who they claim to be.
 ### No protection against MITM attacks
 
 FiSH does nothing to protect against man-in-the-middle attacks. This includes the DH1080 key
-exchange.
+exchange. ReefCrypt asks before somebody else's exchange replaces a key, but it cannot tell you who
+is asking.
 
 ## Using ReefCrypt securely
 
@@ -86,7 +93,9 @@ This is an incomplete list of steps that raise the level of security:
 - **AEAD** for authenticated, replay-resistant messages. See [AEAD channels and queries](../usage/aead.md)
   and the [specification](../fish-aead-v1.md).
 - **Fail-closed sending.** A configured key that cannot be used blocks the message. It is not
-  sent in plain text.
+  sent in plain text. This includes a key that belongs to another network, because the server chooses
+  the network name.
+- **No silent key changes.** A key exchange replaces an existing key only if you started it or accept it.
 - **Unauthenticated marks** in AEAD conversations, and an option to drop such messages.
 
 AEAD still has limits: it authenticates possession of the shared key, not an individual, and

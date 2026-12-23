@@ -26,6 +26,36 @@ Make sure the network you connect to reports one.
     networks as the "main network". Otherwise psyBNC does not send a NETWORK name, and all
     DH1080 key exchanges and some other things fail silently.
 
+## The same name on two networks
+
+If a contact has no key on the current network, but the same name has one on another network,
+ReefCrypt does not send your message (since 1.2.1):
+
+```text
+*** ReefCrypt: message to #chan NOT sent: it has no key on this network, but there is a key for
+this name, or a similar one, elsewhere. To allow plain text here, type /FiSH.allowplain #chan
+```
+
+The reason is that the server chooses the network name. With a wrong name, it could otherwise make
+ReefCrypt send plain text to a contact with a key. A similar message appears if the server sends no
+network name.
+
+What you can do:
+
+- **It should be encrypted here:** set a key on this network with `/FiSH.setkey` or `/keyx`.
+- **It is another channel or person, and you want plain text:** type `/FiSH.allowplain #chan`, or
+  use *ReefCrypt > Allow plain text here* in the menu. `/FiSH.allowplain #chan off` blocks it again.
+- **You did not expect this message:** the server may have changed its network name. Do not allow
+  plain text.
+
+ReefCrypt stores the permission for this contact, this network and the server address that you
+connected to. If you connect with another address, you have to allow it again. Another server that
+uses the same network name cannot use it. If you reach several networks through one bouncer address,
+the bouncer can. Setting a key ends the permission. It is not possible for a name that has an
+[AEAD key](aead.md) on any network.
+
+The plaintext prefix (`+p `) still sends a single message in plain text.
+
 ## Commands
 
 The key commands act on the network of the window you use them in. A key you set in a

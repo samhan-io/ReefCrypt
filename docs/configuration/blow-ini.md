@@ -101,6 +101,7 @@ Prefer the `[network:contact]` form.
 | `mark_encrypted` | 0 or 1 | 1 if the global `mark_encrypted` is not empty, otherwise 0 | Set to 0 to turn off the crypt mark on incoming messages for this contact. |
 | `dh1080_cbc` | 0 or 1 | 1 | Offer CBC when you start a key exchange with this contact. This option is set by the menu entry *CBC key exchange*. |
 | `Alias` | contact name on the same network | none | Legacy and no longer written. Existing entries are read and followed up to 8 hops. If an alias does not lead to a key, ReefCrypt blocks outgoing messages to the contact. Setting a key explicitly replaces the alias. |
+| `allow_plain` | server address | none | Plain text is allowed for this contact although another network has a key for the name. Written by `/FiSH.allowplain`. See [Multi-network keys](../usage/multi-network.md#the-same-name-on-two-networks). |
 | `date` | DD/MM/YYYY | set automatically | Updated whenever a new key is set. Not used for anything else. |
 
 ### `aead_key`

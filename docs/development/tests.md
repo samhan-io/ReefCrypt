@@ -1,6 +1,6 @@
 # Tests
 
-ReefCrypt has five kinds of tests. All of them build with the Visual Studio x86 tools, so run
+ReefCrypt has several kinds of tests. All of them build with the Visual Studio x86 tools, so run
 them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 
 | Test | Script | What it checks |
@@ -8,6 +8,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | ECB vectors | `tests\test-ecb.ps1` | Known-answer test of the Blowfish ECB code against the vectors of the original FiSH 10 code (`tests\ecb-vectors.inc`). |
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
 | IRC detection | `tests\test-irc-detection.ps1` | How `fish_inject.dll` recognizes an IRC connection: every way to register, in any split, through proxies, TLS and STARTTLS. No received data can turn the encryption off, and other data passes unchanged. |
+| Lines | `tests\test-legacy-lines.ps1` | Which outgoing lines are encrypted, blocked or sent as they are, for every form of a line and target and on other networks, and the marks of incoming lines in AEAD conversations. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors, state machine, tampering, limits and the verified mark. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
@@ -19,7 +20,7 @@ Run a script with `pwsh -File`, for example:
 pwsh -File .\tests\test-aead.ps1
 ```
 
-The GitHub workflow `win32.yml` runs the legacy scope and IRC detection tests, builds the DLLs, runs
+The GitHub workflow `win32.yml` runs the legacy scope, IRC detection and line tests, builds the DLLs, runs
 the AEAD tests and then the cross-version compatibility test, on every push and on pull requests to
 `master`.
 
@@ -140,5 +141,9 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S16 | With a `-PeerBuild` before 1.2: the old client ignores the exchange, and DH1080 still works. |
 | S17 | Long AEAD messages arrive complete, in order, in several messages, also when mIRC cuts the line itself. |
 | S18 | `/FiSH.checkupdate` against a local web server: newer, same, older and pre-release versions, and unusable answers. |
-| S37 | Servers and proxies that send a lot, or something unusual, before mIRC registers: more than 8 KB, PING, half a line, long and split proxy answers; in plain text, with TLS and with STARTTLS. Scripts that send lines of their own first. The messages after that must be encrypted. |
+| S37 | Servers and proxies that send a lot, or something unusual, before mIRC registers: more than 8 KB, PING, half a line, long proxy answers and proxy answers in several parts; in plain text, with TLS and with STARTTLS. Scripts that send lines of their own first. The messages after that must be encrypted. |
 | S38 | Connections that are not IRC stay byte-identical: HTTP and HTTPS downloads, script sockets (plain and TLS), DCC SEND of 5 MB and of a text with IRC commands, and DCC CHAT, in both directions, active and passive. Runs before S37. |
+| S39 | A contact whose key belongs to another network, or a server without a network name: nothing is sent in plain text. `/FiSH.allowplain` allows it for one contact, network and server. Runs before S38. |
+| S40 | Lines and targets that need the key: `@#chan`, `/onotice`, `/omsg`, `nick@server`, lists, `#chan,`, lines without a colon, `+picard`, `SATOPIC`, `WALLCHOPS`. |
+| S41 | A DH1080 exchange that would replace a key: the question, accept, decline, expiry, CBC to ECB, `]bob[` for `[bob]`, special nicks and many requests. Takes two minutes. |
+| S42 | Plain text in an AEAD conversation has the `[UNAUTHENTICATED]` mark in every tested form, also after the network name changes. |

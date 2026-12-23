@@ -22,6 +22,32 @@ key, without a warning. Messages from others stayed encrypted on your screen.
 
 From version 1.2.1, only what mIRC itself sends decides.
 
+### Other problems fixed in 1.2.1
+
+These also affect every version before 1.2.1, unless the text says otherwise.
+
+- **The network name decided whether a message was encrypted.** The server sends the name of the
+  network. If it was missing or not the name under which the key is stored, messages, actions,
+  notices and topics to that contact were sent in plain text. This mostly affects profiles with
+  `no_legacy=1`. Now ReefCrypt does not send them and tells you why. See
+  [the same name on two networks](../usage/multi-network.md#the-same-name-on-two-networks).
+- **Some lines did not use the key.** Messages and notices to the operators of a channel (`@#chan`,
+  `/omsg`, `/onotice`), to `nick@server` and to some lists of targets, notices that begin with `DH`,
+  topics set with `SATOPIC`, and lines that a script sends in an unusual form were sent in plain
+  text, although there is a key. Now they are encrypted like a normal line, or not sent if that is
+  not possible, for example with `WALLCHOPS`. The settings for notices and topics still apply.
+- **An empty section `[]` in `blow.ini` hid the contacts after it.** Together with a wrong network
+  name, messages to AEAD contacts were sent in plain text (since 1.1.0).
+- **A key exchange could replace your key.** Anybody who used the nick of a contact could replace the
+  Blowfish key for that contact with a DH1080 key exchange, also with a key for the weaker ECB mode.
+  Now ReefCrypt asks you first. See [Key exchange](../usage/key-exchange.md#when-you-already-have-a-key).
+- **Some plain text in an AEAD conversation had no mark** (since 1.1.0). `[UNAUTHENTICATED]` was
+  missing when the network name was different or missing, when the nick was written in another way
+  that IRC treats as equal, such as `bob{1}` for `bob[1]`, and for some unusual lines.
+
+If one of these can have affected you, treat the messages as read by others. If a key was replaced
+without your knowledge, agree on a new one and compare it with your contact.
+
 ## WebSocket servers
 
 ReefCrypt does not support servers with a WebSocket address (`ws:` or `wss:`). All messages there are
@@ -38,6 +64,12 @@ appears before mIRC says that it is connected is never authentic.
 A script that opens its own connection to an IRC server with `/sockopen` is treated like mIRC itself
 from the moment it registers. Its messages are encrypted when there is a key for the network and the
 target. Before version 1.2.1, this was only the case if the script began with `CAP LS`.
+
+## Nicks with `[`, `]` and `~`
+
+In `blow.ini`, `[` and `]` in a nick are stored as `~`. So `[bob]`, `]bob[` and `~bob~` share one
+Blowfish key. Before a key exchange replaces such a key, ReefCrypt shows the name under which it is
+stored. AEAD keys are not affected.
 
 ## AdMuncher
 

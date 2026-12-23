@@ -24,9 +24,23 @@ In all versions before 1.2.1, and in FiSH 10, the IRC server, a bouncer or a pro
 IRC connection for something else. All messages on that connection were then sent in plain text without a warning.
 Without TLS, anybody who can change the traffic could do the same.
 
-**Could this be fixed?** - Yes. It is fixed in 1.2.1. Update if you use an older version.
+The server also sends the name of the network. If that name was missing or not the one under which a key is stored,
+messages to that contact were sent in plain text. Messages to the operators of a channel (`@#chan`), to some lists of
+targets and some other unusual lines did not use the key either.
+
+**Could this be fixed?** - Yes. It is fixed in 1.2.1. Update if you use an older version. If only another network has a
+key for a name, ReefCrypt now blocks the message until you set a key or allow plain text there with `/FiSH.allowplain`.
 
 ReefCrypt still does not work on WebSocket connections (`ws:` and `wss:`). Everything there is sent in plain text.
+
+### Keys Replaced by a Key Exchange (Before 1.2.1)
+
+Anybody who used the nick of a contact could replace the Blowfish key for that contact with a DH1080 key exchange,
+also with a key for the weaker ECB mode. No question was asked. In `blow.ini`, nicks that differ only in `[`, `]` and
+`~` share one key, so another nick could be enough.
+
+**Could this be fixed?** - Yes. Since 1.2.1 you have to accept an exchange that replaces a key. The question shows the
+stored contact and a change from CBC to ECB. It cannot show who is really asking: check that with your contact.
 
 ### Unsigned Distribution
 
