@@ -56,7 +56,8 @@ public:
 	// The section [network:contact] itself has a key or an alias.
 	bool HasNetworkKey(const std::string& a_network, const std::string& a_contact) const;
 	// What a new key would replace: "none", "other" (only another network or a similar spelling has
-	// a key), or "<cbc|ecb|unreadable> <stored contact> <network|global>".
+	// a key), or "<cbc|ecb|unreadable> <stored contact> <network|global|both>". Without no_legacy=1,
+	// a new key also replaces the global one, which is used on every network without its own key.
 	std::string GetKeyState(const std::string& a_network, const std::string& a_contact) const;
 	// Any section has a key for this contact, whatever the network, with the similar spellings of
 	// HasAeadKeyForTarget. a_topics: only sections with encrypt_topic=1.

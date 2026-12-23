@@ -679,7 +679,7 @@ static void TestKeyState()
 		Check(KeyState(l_args) == l_state, "no_legacy=1: key state of " + l_args + ": " + KeyState(l_args));
 	WriteIni("[FiSH]\r\nno_legacy=0\r\n[Net:both]\r\nkey=cbc:k\r\n[both]\r\nkey=k\r\n[Other:split]\r\nkey=k\r\n");
 	for(const auto& [l_args, l_state] : std::initializer_list<std::pair<std::string, std::string>>{
-		{"Net both", "cbc both network"}, {"Other both", "ecb both global"}, {"Net split", "other"}, {"Net nobody", "none"}})
+		{"Net both", "cbc both both"}, {"Other both", "ecb both global"}, {"Net split", "other"}, {"Net nobody", "none"}})
 		Check(KeyState(l_args) == l_state, "no_legacy=0: key state of " + l_args + ": " + KeyState(l_args));
 }
 

@@ -154,7 +154,7 @@ alias FiSH.removekey {
   if (!$fish10.contact.key(%target)) {
     if ($window(@FiSH-Key)) window -c @FiSH-Key
     echo -a ReefCrypt has no key for %target $+ .
-    if ($fish10.plain.state(%target) == blocked) echo -a There is still a key for %target on another network, so messages here are not sent. To allow plain text here $+ $chr(44) type /FiSH.allowplain %target
+    if ($fish10.plain.state(%target) == blocked) echo -a There is still a key for %target on another network $+ $chr(44) or a contact with a key changed nick to it $+ $chr(44) so messages here are not sent. To allow plain text here $+ $chr(44) type /FiSH.allowplain %target
   }
   else echo -a ReefCrypt could not remove the key for %target $+ .
 }
@@ -178,7 +178,7 @@ alias FiSH.allowplain {
   if (%result == allowed) echo -a ReefCrypt sends plain text to %target on this network when you connect to $servertarget $+ . To block it again $+ $chr(44) type /FiSH.allowplain %target off
   elseif (%result == has_key) echo -a ReefCrypt has a key for %target on this network. Remove it first with /FiSH.removekey %target
   elseif (%result == aead) echo -a ReefCrypt has an AEAD key for %target $+ . Plain text cannot be allowed for this name.
-  elseif (%off) && ($istok(none blocked,%result,32)) echo -a ReefCrypt no longer sends plain text to %target on this network if there is a key for it elsewhere.
+  elseif (%off) && ($istok(none blocked,%result,32)) echo -a ReefCrypt no longer sends plain text to %target on this network if there is a key for it elsewhere $+ $chr(44) or if a contact with a key changed nick to it.
   else echo -a ReefCrypt could not change this for %target $+ . Check that blow.ini is writable.
 }
 
@@ -306,16 +306,21 @@ alias -l fish10.dh.expire {
   echo -a ReefCrypt key exchange with $2 timed out.
 }
 
-; none, other, or "<cbc|ecb|unreadable> <stored contact> <network|global>".
+; none, other, renamed, or "<cbc|ecb|unreadable> <stored contact> <network|global|both>".
 alias -l fish10.key.state {
   return $dll(%FiSH_dll,FiSH_KeyState10,$fish10.network $1)
 }
 
 ; A request to replace a key waits in memory for the user, for a little less than the 120 seconds
-; of the peer: "<what the user was asked> <public key> <cbc> <nick>". What the user was asked is
-; compared on accept, so that neither the mode nor the key can change behind the question.
+; of the peer: "<what the user was asked> <cbc> <public key> <user@host> <nick>". What the user was asked
+; is compared on accept, so that neither the request nor the key can change behind the question.
+; $1 cbc, $2 public key, $3 user@host, $4 nick
 alias -l fish10.dh.asked {
-  return $sha256($1 $fish10.key.state($2) $fish10.contact.key($2))
+  return $sha256($1- $fish10.key.state($4) $fish10.contact.key($4))
+}
+; user@host comes from IRC: keep a safe subset only.
+alias -l fish10.dh.address {
+  return $iif($address != $null,$left($regsubex($address,/[^A-Za-z0-9.:_~@\/-]/g,?),100),?)
 }
 
 alias -l fish10.dh.waiting {
@@ -326,37 +331,42 @@ alias -l fish10.dh.waiting {
 ; $1 nick, $2 public key, $3 cbc
 alias -l fish10.dh.ask {
   var %item = $fish10.pending.item($1), %old = $hget(reefcrypt.fish.dhask,%item), %asked = $gettok(%old,1,32)
-  ; A new request of the same contact replaces the old one without another question. Not more than
-  ; one question for a contact and five on a connection are shown in ten minutes.
+  var %request = $3 $2 $fish10.dh.address $1
+  ; A new request of the same contact replaces the old one without another question, but it is shown
+  ; before it is accepted: it can come from somebody else who took the nick. Not more than one question
+  ; for a contact and five on a connection are shown in ten minutes.
   if (%old == $null) {
     if ($hget(reefcrypt.fish.dhask)) && ($hfind(reefcrypt.fish.dhask,$+($cid,:*),0,w) >= 20) return
     var %asked = -, %shown = 0
     if ($hget(reefcrypt.fish.dhshown)) var %shown = $hfind(reefcrypt.fish.dhshown,$+($cid,:*),0,w)
     if (!$hget(reefcrypt.fish.dhshown,%item)) && (%shown < 5) {
       hadd -mu600 reefcrypt.fish.dhshown %item 1
-      var %asked = $fish10.dh.asked($3,$1)
-      fish10.dh.question $1 $3
+      var %asked = $fish10.dh.asked(%request)
+      fish10.dh.question %request
     }
   }
-  hadd -mu115 reefcrypt.fish.dhask %item %asked $2 $3 $1
+  hadd -mu115 reefcrypt.fish.dhask %item %asked %request
   ; Only the item: a timer evaluates its command again, and the nick comes from IRC.
   .timerfish10dhask. $+ $replace(%item,:,.) 1 110 fish10.dh.ask.expire %item
 }
 
 ; $1 nick, $2 cbc
+; $1 cbc, $2 public key, $3 address, $4 nick
 alias -l fish10.dh.question {
-  var %state = $fish10.key.state($1), %name = $gettok(%state,2,32)
+  var %state = $fish10.key.state($4), %name = $gettok(%state,2,32), %scope = $gettok(%state,3,32)
   if (%name == $null) {
-    echo -a ReefCrypt: $1 wants to set up a Blowfish key with you on $fish10.network by DH1080 key exchange.
-    echo -a You have a key for this name $+ $chr(44) or a similar one $+ $chr(44) on another network. If you expected that key to be used here $+ $chr(44) the server may have changed its network name.
+    echo -a ReefCrypt: $4 wants to set up a Blowfish key with you on $fish10.network by DH1080 key exchange. The request came from $3 $+ .
+    if (%state == renamed) echo -a A contact with a key changed nick to $4 $+ $chr(44) and the key was not copied. The server may have changed its network name.
+    elseif (%state != none) echo -a You have a key for this name $+ $chr(44) or a similar one $+ $chr(44) on another network. If you expected that key to be used here $+ $chr(44) the server may have changed its network name.
   }
   else {
-    echo -a ReefCrypt: $1 wants to replace a Blowfish key that you already have by DH1080 key exchange.
-    echo -a This replaces the key stored for %name $iif($gettok(%state,3,32) == global,on all networks,on $fish10.network) $+ .
-    if (%name != $1) echo -a blow.ini uses one entry for nicks that differ only in $chr(91) $+ $chr(44) $chr(93) and ~ $+ $chr(44) so this key may belong to somebody else.
-    if ($gettok(%state,1,32) == cbc) && ($2 != 1) echo -a The new key would use ECB. Your current key uses CBC $+ $chr(44) which is stronger.
+    echo -a ReefCrypt: $4 wants to replace a Blowfish key that you already have by DH1080 key exchange. The request came from $3 $+ .
+    echo -a This replaces the key stored for %name $iif(%scope == global,on all networks,on $fish10.network) $+ .
+    if (%scope == both) echo -a It also replaces the key for %name that is used on every network without its own key.
+    if (%name != $4) echo -a blow.ini uses one entry for nicks that differ only in $chr(91) $+ $chr(44) $chr(93) and ~ $+ $chr(44) so this key may belong to somebody else.
+    if ($gettok(%state,1,32) == cbc) && ($1 != 1) echo -a The new key would use ECB. Your current key uses CBC $+ $chr(44) which is stronger.
   }
-  echo -a Type /FiSH.dhaccept $1 to accept or /FiSH.dhdecline $1 to decline. Accept only if $1 confirms it in another way. Until then nothing changes.
+  echo -a Type /FiSH.dhaccept $4 to accept or /FiSH.dhdecline $4 to decline. Accept only if $4 confirms it in another way. Until then nothing changes.
 }
 
 alias -l fish10.dh.ask.drop {
@@ -367,7 +377,7 @@ alias -l fish10.dh.ask.drop {
 alias -l fish10.dh.ask.expire {
   var %entry = $hget(reefcrypt.fish.dhask,$1)
   fish10.dh.ask.drop $1
-  if (%entry != $null) && ($gettok(%entry,1,32) != -) echo -a ReefCrypt DH1080 key exchange request from $gettok(%entry,4,32) expired. Nothing was changed.
+  if (%entry != $null) && ($gettok(%entry,1,32) != -) echo -a ReefCrypt DH1080 key exchange request from $gettok(%entry,5,32) expired. Nothing was changed.
 }
 
 alias -l fish10.dh.answer {
@@ -385,17 +395,17 @@ alias FiSH.dhaccept {
   var %peer = $fish10.context($1)
   if (!$fish10.dh.answer(%peer,dhaccept)) return
   var %item = $fish10.pending.item(%peer), %entry = $fish10.dh.waiting(%peer)
-  var %cbc = $gettok(%entry,3,32), %asked = $fish10.dh.asked(%cbc,%peer)
-  if ($gettok(%entry,1,32) !== %asked) && ($fish10.key.state(%peer) != none) {
+  var %request = $gettok(%entry,2-,32), %asked = $fish10.dh.asked(%request)
+  if ($gettok(%entry,1,32) !== %asked) {
     ; The request or the key is not the one that the user saw.
-    hadd -mu115 reefcrypt.fish.dhask %item %asked $gettok(%entry,2-,32)
-    echo -a ReefCrypt: please check this request and accept it again.
-    fish10.dh.question %peer %cbc
+    hadd -mu115 reefcrypt.fish.dhask %item %asked %request
+    echo -a ReefCrypt: you have not seen this request yet, or your key changed. Please check it and accept it again.
+    fish10.dh.question %request
     return
   }
   fish10.dh.ask.drop %item
   if ($hget(reefcrypt.fish.dhshown)) hdel reefcrypt.fish.dhshown %item
-  fish10.dh.receive %peer DH1080_INIT $gettok(%entry,2,32) %cbc accepted
+  fish10.dh.receive %peer DH1080_INIT $gettok(%entry,3,32) $gettok(%entry,2,32) accepted
 }
 
 alias FiSH.dhdecline {
@@ -796,6 +806,11 @@ on ^*:NICK:{
     .dll %FiSH_dll FiSH_WriteAlias10 $fish10.network $newnick $nick nick
   }
   if ($network != $null) .dll %FiSH_dll FiSH_CopyAeadKey10 $network $newnick $nick
+}
+
+; Somebody else can take the nick after this.
+on *:QUIT:{
+  if ($fish10.dh.waiting($nick) != $null) fish10.dh.ask.expire $fish10.pending.item($nick)
 }
 
 ; The optional outgoing marker changes the local echo only. A quiet /msg still

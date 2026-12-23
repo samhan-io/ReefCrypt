@@ -542,8 +542,9 @@ std::string CBlowIni::GetKeyState(const std::string& a_network, const std::strin
 		return HasBlowKeyForTarget(a_contact) ? "other" : "none";
 	bool l_cbc = false;
 	const std::string l_key = GetBlowKey(a_network, a_contact, l_cbc);
+	const bool l_global = !m_noLegacy && (!GetSectionValue(a_contact, L"key").empty() || !GetSectionValue(a_contact, ALIAS_ITEM).empty());
 	return std::string(l_key.empty() ? "unreadable" : l_cbc ? "cbc" : "ecb")
-		+ " " + FixContactName(a_contact) + (l_network ? " network" : " global");
+		+ " " + FixContactName(a_contact) + (!l_network ? " global" : l_global ? " both" : " network");
 }
 
 
