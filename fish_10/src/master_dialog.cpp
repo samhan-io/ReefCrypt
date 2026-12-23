@@ -23,6 +23,7 @@ constexpr std::size_t SuggestedWords = 7;
 constexpr int FieldLimit = 1024;
 
 std::atomic<bool> dialogOpen{false};
+std::atomic<HWND> dialogWindow{nullptr};
 
 struct DialogState
 {
@@ -96,7 +97,8 @@ const char* Reason(CBlowIni::MasterResult result)
 	case CBlowIni::MasterResult::File: return "file";
 	case CBlowIni::MasterResult::Changed: return "changed";
 	case CBlowIni::MasterResult::Unreadable: return "unreadable";
-	case CBlowIni::MasterResult::Leftover: return "leftover";
+	case CBlowIni::MasterResult::Busy: return "inuse";
+	case CBlowIni::MasterResult::Orphaned: return "orphaned";
 	default: return "failed";
 	}
 }
@@ -178,6 +180,7 @@ INT_PTR CALLBACK DialogProcedure(HWND dialog, UINT message, WPARAM wParam, LPARA
 	case WM_INITDIALOG:
 	{
 		::SetWindowLongPtrW(dialog, DWLP_USER, lParam);
+		dialogWindow = dialog;
 		for (const int id : {IDC_MASTER_PASSWORD, IDC_MASTER_NEW, IDC_MASTER_REPEAT})
 			::SendDlgItemMessageW(dialog, id, EM_LIMITTEXT, FieldLimit, 0);
 		if (reinterpret_cast<DialogState*>(lParam)->mode == DialogMode::Remove)
@@ -218,6 +221,8 @@ std::string RunDialog(HWND owner, DialogMode mode, const CBlowIni& ini)
 	using State = CBlowIni::MasterState;
 	if (current == State::Damaged)
 		return "error damaged";
+	if (current == State::Orphaned)
+		return "error orphaned";
 	if ((mode == DialogMode::Set) != (current == State::Off) || (mode == DialogMode::Unlock && current == State::Unlocked))
 		return "error state";
 	if (current == State::Unavailable || !Argon2Available())
@@ -232,7 +237,20 @@ std::string RunDialog(HWND owner, DialogMode mode, const CBlowIni& ini)
 	const int id = mode == DialogMode::Set ? IDD_MASTER_SET : mode == DialogMode::Change ? IDD_MASTER_CHANGE : IDD_MASTER_ONE;
 	if (::DialogBoxParamW(module, MAKEINTRESOURCEW(id), owner, DialogProcedure, reinterpret_cast<LPARAM>(&state)) <= 0)
 		state.result = "error dialog";
+	dialogWindow = nullptr;
 	dialogOpen = false;
 	return state.result;
+}
+
+void CloseDialogForUnload()
+{
+	if (!dialogOpen)
+		return;
+	// RunDialog still has to return, so the code must stay in memory until mIRC ends.
+	HMODULE module = nullptr;
+	::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+		reinterpret_cast<const wchar_t*>(&RunDialog), &module);
+	if (const HWND dialog = dialogWindow)
+		::PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
 }
 }

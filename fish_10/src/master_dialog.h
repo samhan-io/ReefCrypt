@@ -16,4 +16,7 @@ enum class DialogMode { Unlock, Set, Change, Remove };
 // Returns "ok <newly protected keys> <keys that stay open>", "cancelled" or "error <reason>".
 // Never returns or stores anything the user typed.
 std::string RunDialog(HWND owner, DialogMode mode, const CBlowIni& ini);
+
+// For a forced unload: closes an open dialog and keeps this DLL in memory, so that RunDialog can return.
+void CloseDialogForUnload();
 }

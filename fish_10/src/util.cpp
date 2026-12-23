@@ -1,4 +1,30 @@
 #include "fish-internal.h"
+#include <malloc.h>
+#include <new>
+#include <openssl/crypto.h>
+
+// Keys pass through many strings. Everything this DLL frees is overwritten first.
+void operator delete(void* a_block) noexcept
+{
+	if(!a_block)
+		return;
+	OPENSSL_cleanse(a_block, _msize(a_block));
+	free(a_block);
+}
+
+
+void operator delete(void* a_block, size_t) noexcept
+{
+	operator delete(a_block);
+}
+
+
+// Short strings are not on the heap, so parts of keys stay on the stack.
+__declspec(noinline) void WipeStack()
+{
+	unsigned char l_stack[64 * 1024];
+	OPENSSL_cleanse(l_stack, sizeof(l_stack));
+}
 #include <WinInet.h>
 #include <cstring>
 #include <openssl/bio.h>

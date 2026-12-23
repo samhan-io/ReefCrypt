@@ -34,25 +34,28 @@ protected:
 	bool WriteBlowKey(const std::string& a_name, const std::string& a_value, bool a_enforceMaxLength = true) const;
 	bool GetSectionBool(const std::string& a_name, const wchar_t* a_key, bool a_default) const;
 	std::wstring GetSectionValue(const std::string& a_name, const wchar_t* a_key) const;
+	// Empty and true if the item does not exist. False if the file could not be read, for example
+	// because another program is writing to it.
+	bool ReadSectionValue(const std::string& a_name, const wchar_t* a_key, std::wstring& ar_value) const;
 	bool SetSectionValue(const std::string& a_name, const wchar_t* a_key, const wchar_t* a_value) const;
 
 	static std::string FixContactName(const std::string& a_name);
 
 	/* section names */
 	enum class NamesResult { Ok, Missing, Unreadable, Incomplete };
-	NamesResult ReadSectionNames(std::vector<wchar_t>& ar_names, DWORD a_maxSize) const;
+	NamesResult ReadSectionNames(std::vector<std::wstring>& ar_names, DWORD a_maxSize) const;
 	// True as well if the file cannot be read.
 	bool HasItem(const wchar_t* a_section, const wchar_t* a_item) const;
 	bool SectionHasKey(const std::string& a_name) const;
 	bool StoreBlowKeyValue(const std::string& a_name, const std::string& a_value, bool a_cbc) const;
 
 	/* master password, see blowini_master.cpp */
-	// Held while keys are written and while the file is replaced, never while waiting for the user.
+	// For reading the state together with a key. Never call LockForWriting while holding only this.
 	std::unique_lock<std::recursive_mutex> LockKeys() const;
 	// Replaces a stored value with the key in it. ar_wrapped is false for a plain-text key.
 	bool ReadStoredKey(fish_master::Item a_item, std::string& ar_value, bool& ar_wrapped) const;
 	bool DecodeStoredKey(const fish_master::Secret* a_dataKey, fish_master::Item a_item, std::string& ar_value, bool& ar_wrapped) const;
-	bool EffectiveKey(const fish_master::Secret* a_dataKey, fish_master::Item a_item, const std::string& a_section,
+	bool EffectiveKey(const fish_master::Secret* a_dataKey, fish_master::Item a_item, bool a_cbcItem,
 		std::string& ar_value, bool& ar_cbc) const;
 	// The value to store for a key: sealed with a master password, otherwise wrapped as before.
 	// Fails while the keys are locked.
@@ -60,11 +63,33 @@ protected:
 	enum class Rewrite { Set, Protect, Change, Remove };
 	void ResetMaster();
 	std::wstring RealPath() const;
-	bool IsOwnCopy(const std::wstring& a_path, const std::wstring& a_copy) const;
-	void RemoveLeftoverCopy() const;
+	HANDLE AcquireFileMutex(DWORD a_timeout) const;
+	void RemoveLeftoverCopies() const;
 public:
 	CBlowIni(std::wstring a_iniPath = L"");
 	void SetIniPath(std::wstring a_iniPath);
+
+	// Held from the check of the state to the end of a write, never while waiting for the user. It
+	// keeps other copies of mIRC that use the same blow.ini from writing (a named mutex, taken first),
+	// and other threads from reading keys. The state is read from the file again. Can be nested.
+	class WriteLock
+	{
+	public:
+		WriteLock() = default;
+		~WriteLock();
+		WriteLock(const WriteLock&) = delete;
+		WriteLock& operator=(const WriteLock&) = delete;
+		explicit operator bool() const { return m_master != nullptr; }
+	private:
+		friend class CBlowIni;
+		std::shared_ptr<Master> m_master;
+		std::unique_lock<std::recursive_mutex> m_keys;
+		HANDLE m_file = nullptr;
+	};
+	static constexpr DWORD WriteTimeout = 3000;
+	// Fails after the time limit. Nothing may be written then. a_report: tell the user.
+	void LockForWriting(WriteLock& ar_lock, DWORD a_timeout = WriteTimeout, bool a_report = true) const;
+	static inline void (*OnWriteBlocked)() = nullptr;
 
 	/* general purpose INI tools */
 	std::wstring GetStringW(const wchar_t* a_key, const wchar_t* a_default = nullptr) const;
@@ -80,14 +105,20 @@ public:
 	size_t MaxKeyLength(bool a_cbc) const;
 
 	/* master password */
-	// Damaged: the master item is damaged, or missing while protected keys exist, or the file
-	// cannot be read. Unavailable: a master password is set, but OpenSSL has no Argon2id.
-	enum class MasterState { Off, Locked, Unlocked, Damaged, Unavailable };
+	// Damaged: the master item is damaged, or the file cannot be read. Unavailable: a master password
+	// is set, but OpenSSL has no Argon2id. Orphaned: protected keys exist, but no master item. Only
+	// those keys cannot be used then.
+	enum class MasterState { Off, Locked, Unlocked, Damaged, Unavailable, Orphaned };
 	MasterState GetMasterState() const;
-	// True in every state in which stored keys cannot be used. Nothing may be sent to a contact
-	// that has one, and no key can be written.
+	// True in every state in which no stored key can be used.
 	bool IsLocked() const;
-	enum class MasterResult { Ok, WrongPassword, WrongState, Damaged, NoArgon2, Failed, File, Changed, Unreadable, Leftover };
+	// Keys are never written while the file is locked or orphaned: they would be stored without the
+	// protection that the file had.
+	bool CanStoreKeys() const;
+	// True if nothing may be sent to this contact, whatever the settings: it has a key that cannot be
+	// used because of the state of the file. With an empty network, any network counts.
+	bool IsKeyLocked(const std::string& a_network, const std::string& a_contact) const;
+	enum class MasterResult { Ok, WrongPassword, WrongState, Damaged, NoArgon2, Failed, File, Changed, Unreadable, Busy, Orphaned };
 	struct MasterChange
 	{
 		MasterResult result = MasterResult::Ok;
@@ -140,14 +171,17 @@ public:
 
 protected:
 	AliasWriteResult CopyStoredBlowKey(const std::string& a_network, const std::string& a_target, const std::string& a_source) const;
-	MasterChange RewriteKeys(Rewrite a_kind, const fish_master::Secret& a_dataKey, const std::string& a_masterItem,
-		const fish_master::Password* a_password) const;
+	// Needs a WriteLock. a_oldItem is the master item that the file has now.
+	MasterChange RewriteKeys(Rewrite a_kind, const fish_master::Secret& a_dataKey, const std::string& a_oldItem,
+		const std::string& a_masterItem, const fish_master::Password* a_password) const;
 	MasterChange ProtectOpenKeys() const;
 };
 
 typedef std::vector<std::string> string_vector;
 
 /* from util.cpp */
+// Overwrites the part of the stack that finished functions have used.
+void WipeStack();
 std::string UnicodeToCp(UINT a_codePage, const std::wstring& a_wstr);
 std::wstring UnicodeFromCp(UINT a_codePage, const std::string& a_str);
 void StrTrimRight(std::string& a_str);
