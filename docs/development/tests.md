@@ -7,6 +7,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | --- | --- | --- |
 | ECB vectors | `tests\test-ecb.ps1` | Known-answer test of the Blowfish ECB code against the vectors of the original FiSH 10 code (`tests\ecb-vectors.inc`). |
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
+| IRC detection | `tests\test-irc-detection.ps1` | How `fish_inject.dll` recognizes an IRC connection: every way to register, in any split, through proxies, TLS and STARTTLS. No received data can turn the encryption off, and other data passes unchanged. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors, state machine, tampering, limits and the verified mark. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
@@ -18,8 +19,9 @@ Run a script with `pwsh -File`, for example:
 pwsh -File .\tests\test-aead.ps1
 ```
 
-The GitHub workflow `win32.yml` runs the legacy scope test, builds the DLLs, runs the AEAD test
-and then the cross-version compatibility test, on every push and on pull requests to `master`.
+The GitHub workflow `win32.yml` runs the legacy scope and IRC detection tests, builds the DLLs, runs
+the AEAD tests and then the cross-version compatibility test, on every push and on pull requests to
+`master`.
 
 ## Cross-version compatibility
 
@@ -138,3 +140,5 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S16 | With a `-PeerBuild` before 1.2: the old client ignores the exchange, and DH1080 still works. |
 | S17 | Long AEAD messages arrive complete, in order, in several messages, also when mIRC cuts the line itself. |
 | S18 | `/FiSH.checkupdate` against a local web server: newer, same, older and pre-release versions, and unusable answers. |
+| S37 | Servers and proxies that send a lot, or something unusual, before mIRC registers: more than 8 KB, PING, half a line, long and split proxy answers; in plain text, with TLS and with STARTTLS. Scripts that send lines of their own first. The messages after that must be encrypted. |
+| S38 | Connections that are not IRC stay byte-identical: HTTP and HTTPS downloads, script sockets (plain and TLS), DCC SEND of 5 MB and of a text with IRC commands, and DCC CHAT, in both directions, active and passive. Runs before S37. |
