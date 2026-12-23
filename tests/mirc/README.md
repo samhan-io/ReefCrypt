@@ -15,7 +15,7 @@ and never stores or publishes a mIRC file.
   clicked away automatically).
 - PowerShell 7.
 - Visual Studio 2022 or Build Tools with the C++ x86 tools (only to compile the tiny
-  `mcmd.cpp` helper once; it is cached under `%TEMP%\reefcrypt-e2e-tools`).
+  `mcmd.cpp` helper once; it is built in the work directory).
 - Python 3 on `PATH` (runs `ircd.py` and `mallory.py`).
 - A clean mIRC 7.73+ install folder (containing `mirc.exe`). It is only copied, never
   modified, and nothing of mIRC is stored in this repository.
@@ -90,6 +90,8 @@ interoperate.
 | S32 | Hybrid key exchange under attack: a part dropped, a part changed, the REPLY turned into a 1.2 one. Nothing is installed, and there is no fallback. |
 | S33 | AEAD topics both ways, after a rejoin and from the channel dialog. A topic at the limit of the server and a longer one. Old, cut and faked topics are marked, in every form of the line that mIRC accepts. A Blowfish key with `encrypt_topic=1` stays in use. An older peer sees ciphertext. |
 | S34 | Old AEAD messages, actions and notices played back by a bouncer, with `aead_show_old` 0 and 1. Replays of fresh messages are still rejected. Plaintext is marked in every line form that mIRC displays, for example with leading spaces, or with a CR or NUL inside. |
+| S35 | Master password: set it in the real dialog while messages arrive, restart mIRC, connect with the dialog open. Locked: nothing is sent to targets with a key, `[LOCKED]` messages, no key exchange, a nick change. Wrong password, unlock, then ECB, CBC and AEAD both ways. |
+| S36 | Master password: change it, `/FiSH.lock`, the old password is refused, text behind `/FiSH.unlock` is refused, turn it off. No file or window of mIRC has a password. Without the `master=` line, the affected contacts are named and get nothing. Unloading the DLL or leaving mIRC with an open dialog does no harm. |
 | S37 | Servers and proxies that send a lot, or something unusual, before mIRC registers: more than 8 KB, PING, half a line, long and split proxy answers; in plain text, with TLS and with STARTTLS. Scripts that send lines of their own first. The messages after that must be encrypted. |
 | S38 | Connections that are not IRC stay byte-identical: HTTP and HTTPS downloads, script sockets (plain and TLS, also with a WebSocket of their own), DCC SEND of 5 MB and of a text with IRC commands, and DCC CHAT, in both directions, active and passive. Runs before S37. |
 | S39 | WebSocket servers (`ws:` and `wss:`): messages, actions, notices, CTCP and topics for a target with an ECB, CBC or AEAD key are not sent, each with an error, and everything for other targets is. Runs before S37. |
@@ -105,6 +107,10 @@ matching message.
 S33 and S34 play a hostile server and a bouncer through `wire.log.play`: `ircd.py` sends each line
 `<nick> <raw line>` of that file as it is, and then deletes the file.
 
+S35 and S36 type into the password dialog of the DLL with window messages, one per letter, through
+its control numbers in `fish_10/src/master_ids.h`. There is no other way in. They are skipped when
+Alice's build has no master password.
+
 Every scenario uses unique markers. After each scenario the wire log is searched and
 any marker found in a client-to-server line is a `FAIL`, except the deliberate `+p`
 one. Delivery is also checked on the receiving side through `testhook.mrc`, which logs
@@ -116,7 +122,7 @@ the decrypted text of each incoming message to `events.log`.
   `mirc.ini` (the harness writes it).
 - The About dialog blocks mIRC's startup until closed, and a script replaced outside
   mIRC is skipped from `[rfiles]` at startup. The harness therefore clicks Yes, Cancel
-  and OK on dialogs of its own instances and loads the scripts with `/load -rs`; if
+  and OK on dialogs of its own instances (never on the master password dialog) and loads the scripts with `/load -rs`; if
   the init that normally runs on START did not happen, it performs the same init
   itself.
 - Only the first matching `on INPUT` per script fires, and `/msg` does not trigger

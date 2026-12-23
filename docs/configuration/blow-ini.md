@@ -8,7 +8,8 @@ To find the file that ReefCrypt uses, run `//echo %blow_ini`. Open it from the m
 
 !!! warning "Protect this file"
     It contains your keys. Without a customised built-in key, the wrapping of stored keys is
-    only obfuscation. Restrict access to the file and its backups.
+    only obfuscation. Set a [master password](../usage/master-password.md) to encrypt the keys, or
+    restrict access to the file and its backups.
 
 ## Example
 
@@ -58,6 +59,16 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `enforce_max_key_length` | 0 or 1 | 1 | Limit ECB keys to 56 bytes. See [Keys and modes](../usage/keys-and-modes.md). |
 | `strict_cipher_mode` | 0 or 1 | 0 | Leave an incoming message encrypted when its CBC or ECB mode differs from the mode configured for the contact. With 0, ReefCrypt uses the mode that the message indicates, and warns once per contact and connection when a CBC contact sends ECB. |
 
+### `master`
+
+Written by ReefCrypt when you set a [master password](../usage/master-password.md). It holds the
+random key that protects all other keys, encrypted with your password.
+
+!!! danger "Never edit or delete this line"
+    Without it, no protected key can be opened, not even with the password. ReefCrypt then blocks
+    messages to these contacts until you restore the line from a backup or
+    [remove the keys](../usage/master-password.md#if-the-master-line-is-lost).
+
 ### `no_legacy`
 
 Set this to 1 when you create a new `blow.ini`. Details:
@@ -97,7 +108,7 @@ Prefer the `[network:contact]` form.
 
 | Option | Values | Default | Meaning |
 | --- | --- | --- | --- |
-| `key` | key text | none | The key. If the value starts with `+OK `, the rest is decrypted with the built-in blow.ini key. If not, it is read as a plain-text key. |
+| `key` | key text | none | The key. If the value starts with `+OK `, the rest is decrypted with the built-in blow.ini key. If it starts with `+MP1 `, it is protected with the master password. Otherwise it is read as a plain-text key. |
 | `cbc` | 0 or 1 | 0 | Use CBC (more secure) by default for messages to this contact. Also used to check the mode of incoming messages when `strict_cipher_mode` is on. |
 | `aead_key` | 64 hexadecimal characters | disabled | The AEAD key. See below. |
 | `aead_verified` | set by ReefCrypt | none | Marks the current AEAD key as verified. Written by `/FiSH.aeadverify <target> confirm`; do not edit. |
@@ -111,6 +122,7 @@ Prefer the `[network:contact]` form.
 
 Set this only in a network-specific section such as `[EFNet:#fish10]`. Do not edit it by hand
 when you can use the commands: `/FiSH.setaeadkey`, `/FiSH.genaeadkey` and
-`/FiSH.removeaeadkey`. New AEAD keys are stored as `+OK ` followed by the wrapped key.
+`/FiSH.removeaeadkey`. New AEAD keys are stored as `+OK ` followed by the wrapped key, or as
+`+MP1 ` followed by the encrypted key when there is a master password.
 Existing entries with 64 raw hexadecimal characters are still read. All details are in
 [AEAD channels and queries](../usage/aead.md).

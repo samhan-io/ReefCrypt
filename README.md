@@ -150,6 +150,26 @@ New in version 1.3:
 
 See [AEAD channels and queries](docs/usage/aead.md) for details and limits.
 
+### MASTER PASSWORD
+
+Version 1.3 can encrypt the keys in blow.ini with a password of your choice, so that a copy of the
+file is useless without it. It is optional and off by default. Run `/FiSH.masterpassword` to set,
+change or remove it, `/FiSH.unlock` after starting mIRC, and `/FiSH.lock` to lock the keys again.
+While they are locked, nothing is sent to contacts that have a key, and encrypted messages stay
+encrypted.
+
+* **A forgotten password cannot be recovered.** The keys are then lost.
+* Keep a backup of blow.ini. If its `master=` line gets lost, no password opens the protected keys.
+  ReefCrypt then names the affected contacts and sends nothing to them.
+* Several mIRC on one computer can share a blow.ini: only one of them writes to it at a time. This
+  does not work between computers that share it over the network.
+* Remove the password before you go back to an older version. Older versions keep the protected
+  keys in the file, but cannot use them. They encrypt Blowfish messages with a wrong key, so that
+  nobody can read them. Versions 1.1 and 1.2 block AEAD messages, but after a nick change, messages
+  to the new nick can go out in plain text. Versions before 1.1 and FiSH 10 ignore AEAD keys.
+
+See [Master password](docs/usage/master-password.md).
+
 ### KEY LIST, SIMPLE MENU AND UPDATE CHECK
 
 Version 1.3 adds `/FiSH.listkeys`, which lists the contacts that have a key without showing the

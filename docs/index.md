@@ -41,6 +41,7 @@ Already using FiSH 10 or an older ReefCrypt? See [Upgrading](getting-started/upg
 - [Plaintext prefix](usage/plaintext-prefix.md): send one message unencrypted on purpose
 - [Multi-network keys](usage/multi-network.md)
 - [Nick changes](usage/nick-changes.md)
+- [Master password](usage/master-password.md): encrypt the keys in `blow.ini`
 
 ## Getting help
 

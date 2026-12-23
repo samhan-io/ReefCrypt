@@ -158,13 +158,26 @@ This file explains all settings and their implications in blow.ini.
 		mode indicated by the incoming message, and shows a local warning, once per contact
 		and connection, when a contact configured for CBC sends an ECB message.
 
+	* Name: master
+		Value: written by ReefCrypt
+		Default: (no master password)
+		Set by /FiSH.masterpassword. It holds the random key that protects all other keys, encrypted
+		with your password. NEVER edit or delete this line: without it, no key can be opened, not
+		even with the password. If it is damaged or lost, restore it from a backup. Without the
+		line, contacts with a protected key get no messages, and no new key can be saved.
+		A forgotten password CANNOT be recovered. To start again, delete this line and all lines
+		that start with key=+MP1 or aead_key=+MP1, then set up new keys.
+		Remove the master password (/FiSH.masterpassword remove) before you go back to a version
+		before 1.3: older versions cannot read the protected keys.
+
 == Contact sections, e.g. [#chan], [EFNet:#fish10] or [duude] ==
 
 	* Name: key
 		Value: (the blowfish key)
 		Default: (no default)
 		If the value of this setting starts with +OK, the rest of the message will be decrypted using the hardcoded
-		blow.ini blowfish key. If it doesn't, it will be assumed that the key is deposited in plain text.
+		blow.ini blowfish key. If it starts with +MP1, it is protected with the master password.
+		Otherwise, it will be assumed that the key is deposited in plain text.
 
 	* Name: Alias
 		Value: a contact name on the same network (for example, #copyfrom)

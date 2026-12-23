@@ -8,7 +8,7 @@ Push-Location $temp.FullName
 try {
     & cl.exe /nologo /EHsc /std:c++20 /DUNICODE /D_UNICODE /DOPENSSL_SUPPRESS_DEPRECATED /DFISH_AEAD_TEST `
         "/I$repo\src" "/I$repo\include" "/I$repo\fish_10\src" /Fe:aead-lines-test.exe `
-        "$PSScriptRoot\aead-lines-test.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\util.cpp" `
+        "$PSScriptRoot\aead-lines-test.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\blowini_master.cpp" "$repo\fish_10\src\master.cpp" "$repo\fish_10\src\master_dialog.cpp" "$repo\fish_10\src\util.cpp" `
         "$repo\fish_10\src\blowfish.cpp" "$repo\fish_10\src\blowfish_cbc.cpp" "$repo\fish_10\src\dh1080.cpp" `
         "$repo\fish_10\src\aead.cpp" "$repo\fish_10\src\aead_keyx.cpp" `
         /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib user32.lib

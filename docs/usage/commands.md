@@ -23,6 +23,9 @@
 | `/FiSH.aeadcancel [nick]` | Cancels a running AEAD key exchange. |
 | `/FiSH.aeadverify [target] [confirm]` | Shows the verification code of an AEAD key. With `confirm`, marks the key as verified. |
 | `/FiSH.verify` | Same as `/FiSH.aeadverify`. |
+| `/FiSH.masterpassword [set\|change\|remove]` | Sets, changes or removes the [master password](master-password.md) (1.3 or later). Never type the password itself here. |
+| `/FiSH.unlock` | Asks for the master password and unlocks the keys. |
+| `/FiSH.lock` | Locks the keys again. |
 | `/FiSH.prefix [prefix]` | Shows the plaintext prefix, or sets it. |
 | `/FiSH.showmyip` | Shows your public IP address, using the `MyIP_service` setting. |
 | `/FiSH.checkupdate` | Checks whether a newer version of ReefCrypt is available (1.3 or later). |
@@ -62,6 +65,7 @@ The window never shows a key. Use `/FiSH.showkey` for that. Listing does not cha
 | ECB, CBC | The mode of the Blowfish key. |
 | AEAD (verified), AEAD (not verified) | An AEAD key, and whether you [marked it as verified](aead.md). |
 | unreadable key | An entry exists but cannot be read. |
+| AEAD (locked), Blowfish (locked) | The keys are locked with the [master password](master-password.md). |
 | (alias of X) | An old `Alias=` entry that uses the key of X. `no key` means that X has none. |
 | (any network) | A section without a network, from older versions or written for them. |
 
@@ -89,6 +93,7 @@ The simple menu has:
 - Verify AEAD key, Mark AEAD key as verified
 - Show the key, Remove the key, and Remove AEAD key when the contact has one
 - List keys
+- Master password, with the entries that apply
 - Preferences > Simple menu, to get the full menu back
 - Check for a new version
 - About ReefCrypt
@@ -136,6 +141,8 @@ The `[On]` and `[Off]` labels show the current state.
 
 | Entry | What it does |
 | --- | --- |
+| Master password > Unlock / Lock the keys | `/FiSH.unlock` and `/FiSH.lock`. Entries appear only when they apply. |
+| Master password > Set / Change / Remove | `/FiSH.masterpassword`, see [Master password](master-password.md). |
 | Show public IP | `/FiSH.showmyip` |
 | Open blow.ini | Opens `blow.ini`. |
 | Show diagnostics | `/fishdebug` |
