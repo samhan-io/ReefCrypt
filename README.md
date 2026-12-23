@@ -150,6 +150,8 @@ New in version 1.3:
   offers which key and accepts with `/FiSH.aeadacceptkey` or declines with `/FiSH.aeaddeclinekey`.
   `/FiSH.aeadrekey #channel nick nick` makes a new key when somebody has left.
   See [Share a channel key](docs/usage/sharing-keys.md).
+* After a nick change, the new nick gets the AEAD key but is no longer marked as verified, because a
+  server can invent nick changes. Compare the code again and type `/FiSH.aeadverify nick confirm`.
 * `aead_show_old=1` shows the messages that a bouncer plays back, with their date.
 * On a server with a WebSocket address (`ws:` or `wss:`), which ReefCrypt does not support,
   messages for a contact with a key are not sent, instead of being sent in plain text.

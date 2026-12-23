@@ -95,10 +95,14 @@ encrypted private notice.
 
 - The server cannot read, change or replace the key, **if** both sides compared the verification code
   of their private chat. This is why ReefCrypt refuses to share keys with other contacts.
+- The mark belongs to one nick. A server can invent nick changes, so a new nick gets the key and
+  encrypted messages, but not the mark. Up to version 1.2 it got the mark too. ReefCrypt therefore asks
+  you to confirm older marks once more before it shares a key.
 - ReefCrypt also refuses when the key of the private chat is stored for a channel or for another
   network. Other people could then write or read the offer, or it could be used on another network.
 - A received key is never saved without your yes. The question shows who sent it, the channel, the
-  code of the key and whether it replaces another one. Your answer counts for the key with that code
+  code of the key and whether it replaces another one. Names with invisible characters are
+  refused, and you are warned about letters that are not plain ASCII. Your answer counts for the key with that code
   only.
 - The server can hold an offer back or lose it. You then see no answer. It can see that a key notice
   was sent, to whom and when.

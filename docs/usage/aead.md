@@ -245,7 +245,9 @@ The date is part of the encrypted message, so nobody can change it.
 
 ## Nick changes and storage
 
-NickTracker copies an AEAD key to a contact's new nick unless that nick already has one.
+NickTracker copies an AEAD key to a contact's new nick unless that nick already has one. From
+version 1.3, the new nick is [not verified](nick-changes.md#why-the-new-nick-is-not-verified) until you
+confirm the code for it.
 AEAD keys are stored per network, and always in the explicit network section such as
 `[EFNet:#channel]`. New AEAD keys are stored as `+OK ` followed by the wrapped key, like
 legacy keys, and raw 64-character entries are still read. Treat `blow.ini` and its backups

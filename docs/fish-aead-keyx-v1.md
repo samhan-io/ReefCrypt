@@ -248,7 +248,9 @@ The same actions are in the menu under *ReefCrypt > AEAD*.
 
 ### Verified mark
 
-A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> confirm` stores `aead_verified` in the section of the contact: the first 8 bytes, in lowercase hexadecimal, of HKDF-SHA-256 with IKM equal to the key, an empty salt and info equal to `"FiSH-AEAD1 verified"`. The mark counts only while it matches the stored key, so replacing the key invalidates it even when an older version did the replacing. Writing or removing the key also removes the mark. A nick change copies it together with the key. While the key of a private contact is unverified, the script shows one reminder per contact and connection.
+A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> confirm` stores `aead_verified` in the section of the contact: the first 8 bytes, in lowercase hexadecimal, of HKDF-SHA-256 with IKM equal to the key, an empty salt and info equal to `"FiSH-AEAD1 verified"`. The mark counts only while it matches the stored key, so replacing the key invalidates it even when an older version did the replacing. Writing or removing the key also removes the mark. Up to version 1.2, a nick change copied it together with the key. Since 1.3 it does not, because a server can invent a nick change. While the key of a private contact is unverified, the script shows one reminder per contact and connection.
+
+Since 1.3, `confirm` also stores `aead_verified_nick`: the same calculation with info equal to `"FiSH-AEAD1 verified nick "` followed by the nick, with the letters A to Z in lowercase. Sharing a channel key needs this item, because an `aead_verified` of an older version may be a copy. Older versions ignore it and never copy it. Example: the key `e189247eb15d06a5fa25b7179c0f9a182d7737f0675e54147b50adc00d7e0965` and the nick `Bob[` give `6166a0df5d1eef85`.
 
 `blow.ini` options in `[FiSH]`:
 
@@ -257,7 +259,7 @@ A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> c
 | `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Responder policy, see [Accept policy](#accept-policy). |
 | `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before a running exchange expires. Mainly for tests. |
 
-The only per-contact item is `aead_verified`.
+The only per-contact items are `aead_verified` and, since 1.3, `aead_verified_nick`.
 
 ## Test vectors
 

@@ -169,6 +169,9 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S45 | Sharing a channel key: nothing for a contact that is not verified on either side, decline, accept, a wrong code, `replace`, a newer offer behind the question, replayed, reflected and altered notices, a nick change. No key in `wire.log`, `events.log`, a mIRC log, a setting or a window. Runs before S38. |
 | S46 | `/FiSH.aeadrekey` with two receivers and one that cannot get the key, the reminder after a part and a kick but not after a lost connection, and names with characters of the mIRC language. |
 | S47 | Sharing a channel key with a `-PeerBuild` before 1.3: it shows ciphertext, and the sender is told that 1.3 is needed. |
+| S48 | A nick change copies the AEAD key but not the verified mark: messages stay encrypted, no channel key is shared with or taken from the new nick until its code is confirmed, and a mark of an older version is not enough. |
+| S49 | `/FiSH.aeadrekey` keeps the old key while other offers fill the queue or when the connection ends during the question, and drops offers of the old key. |
+| S50 | Channel names in offers: a warning for letters that are not ASCII, the same lines in the window of the menu, and invisible characters are refused. |
 
 To read the menus, S19 right-clicks Alice's query window, so the mouse pointer moves for a
 moment. The menu checks are skipped when the window cannot be clicked, for example on a locked

@@ -196,7 +196,7 @@ This file explains all settings and their implications in blow.ini.
 		All holders of a shared key can read and create messages for that conversation. Use a new
 		key when the set of trusted participants changes or when a key may have been exposed.
 		FiSH looks up this setting directly. Aliases, legacy sections and DH1080 do not provision
-		it. NickTracker copies it to a contact's new nickname unless that nickname already has one. FiSH blocks outgoing messages for the configured contact if a nonempty key
+		it. NickTracker copies it to a contact's new nickname unless that nickname already has one. From ReefCrypt 1.3, the new nickname is not marked as verified. FiSH blocks outgoing messages for the configured contact if a nonempty key
 		is invalid. FiSH decrypts only authenticated AEAD messages for a configured contact and
 		marks them with aead_mark. Legacy ciphertext stays encrypted. Incoming plaintext, legacy
 		ciphertext and rejected frames are marked with aead_unauthenticated_mark, or dropped if
