@@ -533,6 +533,15 @@ static void TestCommandAfterCr()
 			Check(!Contains(l_wire, "#two :secret") && !Contains(l_wire, "#aead :secret"), "a second command after " + l_first + ": " + l_wire);
 		}
 	}
+	// In front of the text, the names behind the CR are not recipients of the first command.
+	for(const std::string l_first : {"PRIVMSG a,b", "PRIVMSG a", "NOTICE a,b,", "@x= :me PRIVMSG a,b", "@x= :me PRIVMSG a,#key", "PRIVMSG", "PRIVMSG a,b "})
+	{
+		const std::string l_wire = l_irc.Send(l_first + "\rPRIVMSG #key :secret");
+		Check(!Contains(l_wire, "secret") && Contains(l_wire, "\rPRIVMSG #key :+OK "), "a list that ends at a CR: " + l_wire);
+	}
+	CheckSent(l_irc, "PRIVMSG #key :a\rb", "PRIVMSG #key :", "k", false, "ab"); // Decryption removes the CR.
+	for(const std::string l_line : {"PRIVMSG a,b :x\ry", "PRIVMSG a,b\rNOTICE c :x", "JOIN #x\rPART #x", "PRIVMSG a,b :text", "\r"})
+		Check(Unchanged(l_irc, l_line), "nothing changes without a key: " + l_line);
 	const std::string l_wire = l_irc.Send("PRIVMSG #key :+p text\rPRIVMSG #two :secret");
 	Check(l_wire.starts_with("PRIVMSG #key :text\nPRIVMSG #two :+OK "), "both commands are sent: " + l_wire);
 }

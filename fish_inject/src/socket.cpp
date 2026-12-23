@@ -207,16 +207,23 @@ void CSocketInfo::Identify(const char* a_data, size_t a_len)
 }
 
 
-// Each recipient needs its own engine dispatch: keys and even the engine may differ.
-static std::vector<std::string> SplitRecipients(const std::string& line)
+// Same rules as FindCommand in fish_10: spaces, "@tags" and ":source" may precede the command.
+static size_t FindCommand(const std::string& line)
 {
-	// Same rules as FindCommand in fish_10: spaces, "@tags" and ":source" may precede the command.
 	size_t command = line.find_first_not_of(' ');
 	for (const char mark : {'@', ':'})
 	{
 		if (command != std::string::npos && line[command] == mark)
 			command = line.find_first_not_of(' ', line.find(' ', command));
 	}
+	return command;
+}
+
+
+// Each recipient needs its own engine dispatch: keys and even the engine may differ.
+static std::vector<std::string> SplitRecipients(const std::string& line)
+{
+	const size_t command = FindCommand(line);
 	if (command == std::string::npos)
 		return {};
 	size_t targets = command;
@@ -248,9 +255,24 @@ static std::vector<std::string> SplitRecipients(const std::string& line)
 }
 
 
+// Many servers also end a line at a lone CR, so a second command can follow it. Returns the start of
+// this command, or npos.
+static size_t FindSecondLine(const std::string& line)
+{
+	const size_t cr = line.find('\r');
+	return cr != std::string::npos && cr + 1 < line.size() && line[cr + 1] != '\n' ? cr + 1 : std::string::npos;
+}
+
+
 // Returns what to send instead of a_line, or a_line itself if no engine changes anything.
 std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 {
+	// A CR in the text is encrypted with the text. In front of it, the command ends there, and the names
+	// behind it are not recipients of this command.
+	const size_t second = FindSecondLine(a_line);
+	if (second != std::string::npos && second <= a_line.find(" :", std::min(FindCommand(a_line), a_line.size())))
+		return ProcessOutgoingLine(a_line.substr(0, second)) + ProcessOutgoingLine(a_line.substr(second));
+
 	auto recipients = SplitRecipients(a_line);
 	if (recipients.empty())
 		recipients.push_back(a_line);
@@ -259,7 +281,6 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 	bool modified = false;
 	for (auto& recipient : recipients)
 	{
-		const size_t cr = recipient.find('\r');
 		if (m_engines->OnOutgoingLine(m_socket, recipient))
 		{
 			INJECT_DEBUG_MSG("encrypted:");
@@ -267,9 +288,8 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 			++m_linesEncrypted;
 			modified = true;
 		}
-		else if (cr != std::string::npos && cr + 1 < recipient.size() && recipient[cr + 1] != '\n')
+		else if (FindSecondLine(recipient) != std::string::npos)
 		{
-			// Many servers also end a line at a lone CR, so a second command can follow it.
 			std::string lines;
 			for (size_t start = 0; start < recipient.size();)
 			{
