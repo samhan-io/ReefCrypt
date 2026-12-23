@@ -35,12 +35,17 @@ These also affect every version before 1.2.1, unless the text says otherwise.
 - **A nick change could end the encryption.** If the network name was wrong when a contact changed nick,
   the key was not copied, and your next messages in the same query window were sent in plain text. Now
   ReefCrypt [does not send them](../usage/nick-changes.md#if-the-key-was-not-copied) until you decide.
-  This also applies if NickTracker is off.
+  This also applies if NickTracker is off. A server could also change the nick to a name that is not a
+  nick, such as a channel. mIRC [no longer shows](../usage/nick-changes.md#nick-changes-that-are-not-shown)
+  such a change.
 - **Some lines did not use the key.** Messages and notices to the operators of a channel (`@#chan`,
   `/omsg`, `/onotice`), to `nick@server` and to some lists of targets, notices that begin with `DH`,
   topics set with `SATOPIC`, and lines that a script sends in an unusual form were sent in plain
   text, although there is a key. Now they are encrypted like a normal line, or not sent if that is
   not possible, for example with `WALLCHOPS`. The settings for notices and topics still apply.
+- **Names that are not sent as UTF-8 had no key.** If a server or another client sends a name such as
+  `#café` in Latin-1, mIRC shows the usual name, but ReefCrypt did not find its key. Messages were not
+  decrypted, and marks and keys after a nick change were missing. Now ReefCrypt reads names as mIRC does.
 - **An empty section `[]` in `blow.ini` hid the contacts after it.** Together with a wrong network
   name, messages to AEAD contacts were sent in plain text (since 1.1.0).
 - **A key exchange could replace your key.** Anybody who used the nick of a contact could replace the
@@ -50,8 +55,8 @@ These also affect every version before 1.2.1, unless the text says otherwise.
   accepted without a question (since 1.2.0). Now ReefCrypt asks there too.
 - **Some plain text in an AEAD conversation had no mark** (since 1.1.0). `[UNAUTHENTICATED]` was
   missing when the network name was different or missing, when the nick was written in another way
-  that IRC treats as equal, such as `bob{1}` for `bob[1]`, and for unusual lines that mIRC shows like
-  a normal message. So another person could show you a message with a false `[AEAD]` mark.
+  that IRC treats as equal, such as `bob{1}` for `bob[1]`, when a name was not sent as UTF-8, and for
+  unusual lines that mIRC shows like a normal message. So another person could show you a message with a false `[AEAD]` mark.
 
 If one of these can have affected you, treat the messages as read by others. If a key was replaced
 without your knowledge, agree on a new one and compare it with your contact.
@@ -103,6 +108,10 @@ another network blocks plain text to both. A name cannot be stored correctly if 
 Windows replaces by `]`, or by a space at its end. Messages to it are not sent.
 
 If you use `no_legacy=1`, prefer names with letters of your code page for encrypted channels.
+
+If you or another program wrote a name such as `#café` into `blow.ini` in the code page, and
+`no_legacy=0`, ReefCrypt uses this key only for messages that arrive in Latin-1. Your messages to this
+name are not sent. Set the key again with `/FiSH.setkey`.
 
 ## AdMuncher
 

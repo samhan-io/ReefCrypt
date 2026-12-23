@@ -81,7 +81,7 @@ interoperate.
 | S40 | Lines and targets that need the key: `@#chan`, `/onotice`, `/omsg`, `nick@server`, lists, `#chan,`, lines without a colon, `+picard`, `SATOPIC`, `WALLCHOPS`. |
 | S41 | A DH1080 exchange that would replace a key: the question, accept, decline, expiry, CBC to ECB, `]bob[` for `[bob]`, a request that somebody else swaps, a contact that quits, the global key, special nicks and many requests. Takes two minutes. |
 | S42 | Plain text in an AEAD conversation has the `[UNAUTHENTICATED]` mark in every tested form, also in lines that are not well formed and after the network name changes. `aead_drop_plaintext=1` drops them only for a key of this network. |
-| S43 | A nick change after the network name changed, also with NickTracker off: nothing is sent to the new nick until the user decides. Names that the Windows code page lacks. A second command behind a CR. Runs before S42. |
+| S43 | A nick change after the network name changed, also with NickTracker off: nothing is sent to the new nick until the user decides. Names that the Windows code page lacks or that are not sent as UTF-8, and names that are not nicks. A second command behind a CR. Runs before S42. |
 
 Every scenario uses unique markers. After each scenario the wire log is searched and
 any marker found in a client-to-server line is a `FAIL`, except the deliberate `+p`

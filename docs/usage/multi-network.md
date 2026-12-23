@@ -45,6 +45,9 @@ What you can do:
 - **It should be encrypted here:** set a key on this network with `/FiSH.setkey` or `/keyx`.
 - **It is another channel or person, and you want plain text:** type `/FiSH.allowplain #chan`, or
   use *ReefCrypt > Allow plain text here* in the menu. `/FiSH.allowplain #chan off` blocks it again.
+  The permission is for the server address to which you connect. If two connections begin within ten
+  seconds and their servers send the same first line, ReefCrypt cannot tell them apart, and messages
+  are not sent there until you connect again. Another server could cause this on purpose.
 - **You did not expect this message:** the server may have changed its network name. Do not allow
   plain text.
 

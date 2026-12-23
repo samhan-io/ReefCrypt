@@ -30,8 +30,23 @@ not copied. To allow plain text here, type /FiSH.allowplain bob2
 
 This also applies to the next nicks of this contact, on every connection. It ends for a nick when you set
 a key for it, allow plain text or restart mIRC. If you remove a key yourself, that nick is not blocked,
-unless there is still a key for it elsewhere. A contact to whom you allowed plain text can change nick without this. After about 1000 such nick changes,
-ReefCrypt asks for a decision for every nick without a key.
+unless there is still a key for it elsewhere. A contact to whom you allowed plain text can change nick
+without this.
+
+If you have a key for your own nick, ReefCrypt treats your own nick changes in the same way. It only
+affects messages that you send to yourself.
+
+## Nick changes that are not shown
+
+ReefCrypt hides a nick change of a contact with a key from mIRC in two cases (since 1.2.1):
+
+- The new name is not a nick, but for example a channel, a list or `nick@server`. No normal server sends
+  this. Messages to such a name would go to somebody else.
+- The keys of about 1000 nick changes on one connection could not be copied, or of 10000 in all.
+
+The window then keeps the old nick, and your messages still go there, with its key. ReefCrypt shows one
+message about this for each connection. Channels and other contacts are not affected. If a contact is no
+longer reachable after such a message, connect again or restart mIRC.
 
 ## Turn it on or off
 
