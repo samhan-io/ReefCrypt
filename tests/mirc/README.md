@@ -91,7 +91,7 @@ interoperate.
 | S33 | AEAD topics both ways, after a rejoin and from the channel dialog. A topic at the limit of the server and a longer one. Old, cut and faked topics are marked, in every form of the line that mIRC accepts. A Blowfish key with `encrypt_topic=1` stays in use. An older peer sees ciphertext. |
 | S34 | Old AEAD messages, actions and notices played back by a bouncer, with `aead_show_old` 0 and 1. Replays of fresh messages are still rejected. Plaintext is marked in every line form that mIRC displays, for example with leading spaces, or with a CR or NUL inside. |
 | S35 | Master password: set it in the real dialog while messages arrive, restart mIRC, connect with the dialog open. Locked: nothing is sent to targets with a key, `[LOCKED]` messages, no key exchange, a nick change. Wrong password, unlock, then ECB, CBC and AEAD both ways. |
-| S36 | Master password: change it, `/FiSH.lock`, the old password is refused, text behind `/FiSH.unlock` is refused, turn it off. No file or window of mIRC has a password. |
+| S36 | Master password: change it, `/FiSH.lock`, the old password is refused, text behind `/FiSH.unlock` is refused, turn it off. No file or window of mIRC has a password. Without the `master=` line, the affected contacts are named and get nothing. Unloading the DLL or leaving mIRC with an open dialog does no harm. |
 
 S10 to S16 run with `aead_keyx_hybrid=off`, so they keep covering the exchange of 1.2. S30 to S32
 turn the hybrid exchange on, and are skipped when a build does not have it. With the same build on

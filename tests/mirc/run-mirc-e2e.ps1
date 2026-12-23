@@ -1766,7 +1766,7 @@ try {
     }
 
     # ---- 36
-    Scenario 'S36 master password: change, wrong password, turn off' {
+    Scenario 'S36 master password: change, wrong password, turn off, lost line, unload, exit' {
         if (-not $aliceHasMaster) { Report SKIP 'alice build has no master password'; return }
         if ((Get-MasterStatus $A) -ne 'unlocked') { Report FAIL 'S35 did not leave the keys unlocked'; return }
         $script:Markers.Add($password); $script:Markers.Add($password2)
@@ -1813,6 +1813,43 @@ try {
         if ($found.Count -eq 0 -and [int](Invoke-Mc $A '$var(*,0)' -Eval) -gt 0) { Report PASS 'no file of mIRC has a password' } else { Report FAIL "a password is in $($found.Name -join ', ')" }
         $lines = [int](Invoke-Mc $A '$fline(Status Window,*zz one*,0)' -Eval) + [int](Invoke-Mc $A '$fline(Status Window,*zz two*,0)' -Eval)
         if ($lines -eq 0) { Report PASS 'no window shows a password' } else { Report FAIL 'a window shows a password' }
+
+        # The master line gets lost.
+        [void](Invoke-Mc $A '/FiSH.masterpassword set')
+        $status = Submit-Password $A (Wait-PasswordDialog $A) '' $password
+        if ($status -ne '') { Report FAIL "set again: dialog '$status'"; return }
+        $iniPath = Join-Path $A.Dir 'blow.ini'; $latin1 = [Text.Encoding]::Latin1
+        $whole = $latin1.GetString([IO.File]::ReadAllBytes($iniPath))
+        [IO.File]::WriteAllBytes($iniPath, $latin1.GetBytes(($whole -replace '(?m)^master=.*\r?\n')))
+        if ((Get-MasterStatus $A) -eq 'orphaned') { Report PASS 'a lost master line is noticed' } else { Report FAIL "lost master line: state '$(Get-MasterStatus $A)'" }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        [void](Invoke-Mc $A '/FiSH.masterpassword set')
+        if ((Test-Shown $A "*affected contacts*#mpecb@$Net*") -and (Test-Shown $A '*Restore that line from a backup?*remove these keys*')) { Report PASS 'the affected contacts and both remedies are shown' } else { Report FAIL 'the affected contacts or the remedies are not shown' }
+        $w0 = @(Get-WireOut).Count
+        foreach ($chan in $MasterChans) { foreach ($cmd in '/msg {0} {1}', '/msg {0} +p {1}', '/notice {0} {1}', '/topic {0} {1}') { [void](Invoke-Mc $A ($cmd -f $chan, (New-Marker 'orphan'))) } }
+        [void](Invoke-Mc $A "/FiSH.setkey #mpopen $(New-Marker 'orphankey')")
+        Start-Sleep -Seconds 1
+        $sent = @(Wire-Since $w0 | Where-Object { $_ -match ' (PRIVMSG|NOTICE|TOPIC) ' })
+        if ($sent.Count -eq 0 -and (Read-BlowIni $A) -notmatch '(?m)^key=(?!\+MP1 )') { Report PASS 'nothing is sent to them, and no key is saved' } else { Report FAIL "lost master line: sent $($sent -join ' / '), or saved a key" }
+        [IO.File]::WriteAllBytes($iniPath, $latin1.GetBytes($whole))
+
+        # Unload the DLL while the dialog is open. mIRC 7.86 ignores that; a version that does it closes the dialog.
+        [void](Invoke-Mc $A '/FiSH.unlock')
+        $d = Wait-PasswordDialog $A
+        [void](Invoke-Mc $A "/dll -u $(Join-Path $A.Dir 'fish_10.dll')")
+        Start-Sleep -Seconds 1
+        if ([E2EWin]::PasswordDialog([uint32]$A.Pid) -eq [IntPtr]::Zero) { [void](Invoke-Mc $A '/FiSH.unlock'); $d = Wait-PasswordDialog $A }
+        $status = Submit-Password $A $d $password ''
+        if ($status -eq '' -and (Get-MasterStatus $A) -eq 'unlocked') { Report PASS 'unloading the DLL with an open dialog does no harm' } else { Report FAIL "unloading with an open dialog: dialog '$status', state '$(Get-MasterStatus $A)'" }
+
+        # Leave mIRC while the dialog is open.
+        [void](Invoke-Mc $A '/FiSH.lock')
+        [void](Invoke-Mc $A '/FiSH.unlock')
+        [void](Wait-PasswordDialog $A)
+        $process = Get-Process -Id $A.Pid; [void]$process.Handle
+        [void](Invoke-Mc $A '/exit -n' -TimeoutSec 5)
+        [void](Wait-Until { $process.HasExited } 15)
+        if ($process.HasExited -and $process.ExitCode -eq 0) { Report PASS 'mIRC ends normally with an open dialog' } else { Report FAIL "leaving mIRC with an open dialog: exited $($process.HasExited), code $($process.ExitCode)" }
     }
     $script:Sc = 'summary'
     $failed = $false

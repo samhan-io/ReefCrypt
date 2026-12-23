@@ -1589,6 +1589,7 @@ static void TestLines()
 	l_ini->SetInt(L"process_outgoing", 1); // Off since the settings above.
 	Check(Contains(Receive(":srv 332 me #aead :" + l_topicFrame), "] hello there\n") && Contains(Send("TOPIC #aead :hello"), ":+FISH-AEAD1T "), "AEAD topics work again");
 	CheckEqual(Export(FiSH_GetKey10, "Net #cbc"), "cbc:cbc secret", "keys can be shown as before");
+	CheckEqual(Export(FiSH_GetKey10, "Net #cbc exists") + "," + Export(FiSH_GetKey10, "Net nobody exists") + "," + Export(FiSH_GetKey10, "Net #aead exists"), "1,,", "asking for a key does not return it");
 
 	s_context = "damaged";
 	WriteAll(l_path, Replace(ReadAll(l_path), "master=1,", "master=2,"));
