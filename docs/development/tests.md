@@ -9,6 +9,7 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | Legacy key scope | `tests\test-legacy-scope.ps1` | How `blow.ini` legacy (`[contact]`) and network sections are read and written. |
 | Key list | `tests\test-key-list.ps1` | What `/FiSH.listkeys` reports for each kind of `blow.ini` section, that no key is returned and `blow.ini` is not changed, and the `FiSH_ListKeys10` export of the built `fish_10.dll` (`-FishDir`, default `Release`). |
 | Legacy lines | `tests\test-legacy-lines.ps1` | ECB and CBC lines through both DLLs' code: target lists, status targets, unusual line forms, long messages, the ECB warning, the `blow.ini` encoding, and the DH1080 test vectors. |
+| IRC detection | `tests\test-irc-detection.ps1` | How `fish_inject.dll` recognizes an IRC connection: every way to register, in any split, through proxies, TLS and STARTTLS. No received data can turn the encryption off, and other data passes unchanged. |
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD lines | `tests\test-aead-lines.ps1` | AEAD messages, actions, notices and topics as IRC lines, and `aead_show_old`: what is sealed, blocked, marked or passed on unchanged, in every line form that mIRC displays. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors of both exchanges, state machines, tampering, removed offers, limits and the verified mark. |
@@ -23,7 +24,7 @@ Run a script with `pwsh -File`, for example:
 pwsh -File .\tests\test-aead.ps1
 ```
 
-The GitHub workflow `win32.yml` runs the legacy scope and legacy line tests, builds the DLLs, runs
+The GitHub workflow `win32.yml` runs the legacy scope, legacy line and IRC detection tests, builds the DLLs, runs
 the key list, AEAD, key exchange, master password and import tests and then the cross-version compatibility test, on
 every push and on pull requests to `master`.
 
@@ -161,6 +162,8 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S34 | Old AEAD messages, actions and notices played back by a bouncer, with `aead_show_old` 0 and 1. Replays of fresh messages are still rejected. |
 | S35 | Master password: set it in the real dialog while messages arrive, restart mIRC, connect with the dialog open. Locked: nothing is sent to targets with a key, `[LOCKED]` messages, no key exchange, a nick change. Wrong password, unlock, then ECB, CBC and AEAD both ways. |
 | S36 | Master password: change it, `/FiSH.lock`, the old password is refused, text behind `/FiSH.unlock` is refused, turn it off. No file or window of mIRC has a password. Without the `master=` line, the affected contacts are named and get nothing. Unloading the DLL or leaving mIRC with an open dialog does no harm. |
+| S37 | Servers and proxies that send a lot, or something unusual, before mIRC registers: more than 8 KB, PING, half a line, long and split proxy answers; in plain text, with TLS and with STARTTLS. Scripts that send lines of their own first. The messages after that must be encrypted. |
+| S38 | Connections that are not IRC stay byte-identical: HTTP and HTTPS downloads, script sockets (plain and TLS), DCC SEND of 5 MB and of a text with IRC commands, and DCC CHAT, in both directions, active and passive. Runs before S37. |
 
 To read the menus, S19 right-clicks Alice's query window, so the mouse pointer moves for a
 moment. The menu checks are skipped when the window cannot be clicked, for example on a locked

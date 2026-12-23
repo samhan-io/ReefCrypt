@@ -42,6 +42,32 @@ About 1 in 250 exchanges with some other clients gives two different keys. See t
 - With `no_legacy=1`, messages on a server that does not send its network name, or sends another one
   than the key was stored for.
 
+## A server could turn off the encryption
+
+In all versions before 1.3, a server or proxy could make ReefCrypt take an IRC connection for
+something else. Every message on that connection was then sent in plain text, also to contacts with a
+key, without a warning. It took more than 2 KB of text before mIRC registered, a `PING` at that
+moment, more than 2 KB during `STARTTLS`, or an unusual proxy answer. Without TLS, anybody who can
+change the traffic could do the same. A script that sends its own lines in `on LOGON` had the same
+effect. From version 1.3, only what mIRC itself sends decides.
+
+## WebSocket servers
+
+ReefCrypt does not support servers with a WebSocket address (`ws:` or `wss:`). All messages there are
+sent in plain text, also to contacts with a key. Use the normal address of the server, with TLS.
+
+## Lines before the registration
+
+ReefCrypt begins to work when mIRC registers with the server. Lines that the server sends before that
+are shown as they are, so a server can show a false `[AEAD]` mark at that moment. A message that
+appears before mIRC says that it is connected is never authentic.
+
+## Script sockets that speak IRC
+
+A script that opens its own connection to an IRC server with `/sockopen` is treated like mIRC itself
+from the moment it registers. Its messages are encrypted when there is a key for the network and the
+target. Before version 1.3, this was only the case if the script began with `CAP LS`.
+
 ## Outgoing messages fail closed
 
 This is not a bug. If a key is configured for a network and contact but cannot be read, the line

@@ -32,7 +32,8 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
 
 - Every participant needs software that implements FiSH AEAD v1, and must configure the
   **same** key.
-- ReefCrypt must be loaded and intercepting a native IRC TCP or TLS connection.
+- ReefCrypt must be loaded and intercepting a native IRC TCP or TLS connection. A connection to a
+  WebSocket address (`ws:` or `wss:`) is [not encrypted](../troubleshooting/known-issues.md#websocket-servers).
 - Everybody's clock must be within about 10 minutes of the others. Messages that are older
   or newer are rejected. Keep Windows time synchronised. For messages from a bouncer, see
   [Old messages from a bouncer](#old-messages-from-a-bouncer).
@@ -174,6 +175,16 @@ notices, and CTCP requests and replies other than `/me` and `/sound`, are not ma
 request is shown as a marked action with its file name, and no sound is played. The default marks are shown;
 change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
+
+Only messages, actions, notices and topics carry a mark. Anything else that mIRC shows is never
+authenticated, even if it contains the text `[AEAD]`. For example:
+
+- CTCP requests other than `/me` and `/sound`, and CTCP replies
+- DCC chat, and the names of files sent with DCC
+- reasons for a part, quit or kick, nick changes, modes and invitations
+- away messages, `/whois` and `/list` answers, ban lists, and who set a topic
+- `WALLOPS`, and errors and other lines from the server, also when mIRC shows them in a chat window
+- lines that the server sends [before mIRC registers](../troubleshooting/known-issues.md#lines-before-the-registration)
 
 ## What is refused instead of leaked
 
