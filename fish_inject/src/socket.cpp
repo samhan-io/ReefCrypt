@@ -269,9 +269,13 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 {
 	// A CR in the text is encrypted with the text. In front of it, the command ends there, and the names
 	// behind it are not recipients of this command.
-	const size_t second = FindSecondLine(a_line);
-	if (second != std::string::npos && second <= a_line.find(" :", std::min(FindCommand(a_line), a_line.size())))
-		return ProcessOutgoingLine(a_line.substr(0, second)) + ProcessOutgoingLine(a_line.substr(second));
+	std::string before;
+	std::string rest = a_line;
+	for (size_t second; (second = FindSecondLine(rest)) != std::string::npos
+		&& second <= rest.find(" :", std::min(FindCommand(rest), rest.size())); rest.erase(0, second))
+		before += ProcessOutgoingLine(rest.substr(0, second));
+	if (!before.empty())
+		return before + ProcessOutgoingLine(rest);
 
 	auto recipients = SplitRecipients(a_line);
 	if (recipients.empty())

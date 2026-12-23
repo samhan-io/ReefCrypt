@@ -545,6 +545,9 @@ static void TestCommandAfterCr()
 	WriteIni("[FiSH]\r\nno_legacy=1\r\nplain_prefix=\"+p \"\r\n[Net:#key]\r\nkey=k\r\n[Net:#two]\r\nkey=k\r\nencrypt_topic=1\r\n");
 	Check(GetBlowIni()->SetAeadKey("Net", "#aead", std::string(64, 'a')), "store the AEAD key");
 	Connection l_irc(72);
+	// So many of them must not use up the stack.
+	const std::string l_many(20000, '\r');
+	CheckSent(l_irc, l_many + "PRIVMSG #key :secret", l_many + "PRIVMSG #key :", "k", false);
 	for(const std::string l_first : {"PRIVMSG #key :+p text", "PRIVMSG #key,#open :+p text", "PRIVMSG #open :text", "PRIVMSG #key :text", "JOIN #x", "PRIVMSG #key :+p "})
 	{
 		for(const std::string l_second : {"PRIVMSG #two :secret", "PRIVMSG #aead :secret", "TOPIC #two :secret", "\rPRIVMSG #two :secret", "privmsg #open,#two :secret"})
