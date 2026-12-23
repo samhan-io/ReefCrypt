@@ -1226,6 +1226,8 @@ static void TestOrphaned()
 		l_ini->SetInt(L"encrypt_notice", 1);
 		Check(l_ini->GetMasterState() == State::Orphaned && !l_ini->IsLocked() && !l_ini->CanStoreKeys(), "state");
 		CheckEqual(Export(FiSH_Master_Status, ""), "orphaned", "status");
+		CheckEqual(Export(FiSH_AeadShare_Check, "Net openaead"), "error locked", "no key is shared");
+		CheckEqual(Export(FiSH_AeadShare_Rekey, "Net #new none"), "error locked", "no channel key is made");
 
 		CheckKeys(*l_ini, {"", "", {{"Net", "open", "open secret", false, ""}, {"Net", "#open", "cbc secret", true, ""}, {"Net", "openaead", "", false, s_aeadHex}, {"Net", "openlink", "open secret", false, ""}, {"Other", "#ecb", "open secret", false, ""}}}, "open keys");
 		for(const std::string l_target : {"open", "#open", "openlink"})
@@ -1864,6 +1866,11 @@ static void TestLines()
 	CheckEqual(Export(FiSH_AeadKx_Accept, "1 Bob"), "error locked", "accept an exchange");
 	const std::string l_init = "DHAEAD1_INIT AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 	CheckEqual(Export(FiSH_AeadKx_Receive, "1 Net Net Bob " + l_init), "locked -", "receive an exchange");
+	CheckEqual(Export(FiSH_AeadShare_Offer, "1 Net Both #aead 000000000000"), "error locked", "offer a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Receive, "1 Net Both +FISH-AEAD1K abc"), "error locked", "receive a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Accept, "1 Net Both #aead 000000000000 1"), "error locked", "accept a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Rekey, "Net #aead 000000000000"), "error locked", "rekey a channel");
+	CheckEqual(Receive(":Both!u@h NOTICE me :+FISH-AEAD1K abc"), ":Both!u@h NOTICE me :+FISH-AEAD1K abc\r\n", "the script gets the offer and explains the problem");
 	Check(ReadAll(l_path) == l_bytes, "the file is untouched");
 	CheckEqual(Export(FiSH_CopyAeadKey10, "Net newnick Both"), "ok", "nick change");
 	CheckEqual(Export(FiSH_KeyState10, "Net newnick"), "aead", "the new nick is protected");

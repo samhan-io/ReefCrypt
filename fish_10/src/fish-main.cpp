@@ -3,6 +3,7 @@
 #include "mircdll.h"
 #include "aead.h"
 #include "aead_keyx.h"
+#include "aead_share.h"
 #include "master.h"
 #include "master_dialog.h"
 #include <algorithm>
@@ -946,7 +947,9 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		return nullptr;
 
 	const std::string l_networkName = SocketNetwork(a_socket);
-	if(char* l_locked = OnIncomingLocked(*l_ini, l_networkName, {l_ircTarget, l_contact, l_aeadContact},
+	// The script explains why it cannot take an offered key now.
+	const bool l_keyNotice = l_cmd_type == CMD_NOTICE && IsKeyNotice(l_message);
+	if(char* l_locked = l_keyNotice ? nullptr : OnIncomingLocked(*l_ini, l_networkName, {l_ircTarget, l_contact, l_aeadContact},
 		l_tag + l_line.substr(0, l_msgPos) + l_leading, l_message))
 		return l_locked;
 	const std::string l_received = l_message;
@@ -1569,8 +1572,8 @@ static char* OnOutgoingWebSocket(HANDLE a_socket, std::string_view a_line, const
 	auto l_text = l_line.substr(std::min(l_pos, l_line.size()));
 	if(l_text.starts_with(':'))
 		l_text.remove_prefix(1);
-	// Asking for a topic, removing it, and key exchanges need no key.
-	if(l_text.empty() || (l_notice && IsKeyNotice(l_text)))
+	// Asking for a topic, removing it, and key exchanges need no key. A shared key never leaves here.
+	if(l_text.empty() || (l_notice && IsKeyNotice(l_text) && !l_text.starts_with(fish_aead::KindMarker(fish_aead::Kind::KeyShare))))
 		return nullptr;
 
 	const std::string l_network = SocketNetwork(a_socket);
@@ -2370,6 +2373,195 @@ MIRC_DLL_EXPORT(FiSH_AeadVerifyMark)
 }
 
 
+/* Sharing the AEAD key of a channel (docs/fish-aead-v1.md). The engine keeps every key. The script
+   sends the notice texts, asks the user and shows what happened. */
+
+namespace
+{
+class CIniShareStore : public fish_aead_share::Store
+{
+public:
+	bool CanStore() override
+	{
+		return GetBlowIni()->CanStoreKeys();
+	}
+
+	bool CanSend(const std::string& a_network) override
+	{
+		std::vector<HANDLE> l_sockets;
+		::EnterCriticalSection(&s_socketMapLock);
+		for(const auto& [l_socket, l_name] : s_socketMap)
+		{
+			if(!_stricmp(AeadNetworkName(l_name).c_str(), a_network.c_str()))
+				l_sockets.push_back(l_socket);
+		}
+		::LeaveCriticalSection(&s_socketMapLock);
+		// With two connections to one network, both have to encrypt: a script does not know the socket.
+		return s_engineRegistered.load() && !l_sockets.empty() && std::none_of(l_sockets.begin(), l_sockets.end(), IsWebSocket);
+	}
+
+	std::string ReadKey(const std::string& a_network, const std::string& a_contact) override
+	{
+		return GetBlowIni()->GetAeadKey(a_network, a_contact);
+	}
+
+	bool IsVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_hex) override
+	{
+		std::string l_tag;
+		return fish_aead_kx::VerifiedTag(a_hex, l_tag) && GetBlowIni()->GetAeadVerified(a_network, a_contact) == l_tag;
+	}
+
+	bool IsReused(const std::string& a_network, const std::string& a_hex) override
+	{
+		bool l_ok = false;
+		const auto l_ini = GetBlowIni();
+		for(const auto& l_entry : l_ini->ListKeys(fish_aead_kx::VerifiedTag, l_ok))
+		{
+			const auto l_words = SplitString(l_entry, " ");
+			// Other nicks on this network are earlier or later nicks of the same person.
+			if(l_words.size() != 5 || l_words[3] == "-"
+				|| (!_stricmp(l_words[0].c_str(), a_network.c_str()) && l_words[1][0] != '#' && l_words[1][0] != '&'))
+				continue;
+			const bool l_noNetwork = l_words[0] == "*" || l_words[0] == "?";
+			std::string l_key = l_ini->GetAeadKey(l_noNetwork ? std::string() : l_words[0], l_words[1]);
+			const bool l_same = !_stricmp(l_key.c_str(), a_hex.c_str());
+			OPENSSL_cleanse(l_key.data(), l_key.size());
+			if(l_same)
+				return true;
+		}
+		return !l_ok;
+	}
+
+	bool HasLegacyKey(const std::string& a_network, const std::string& a_channel) override
+	{
+		const std::string l_state = GetBlowIni()->KeyState(a_network, a_channel);
+		return l_state == "legacy" || l_state == "both";
+	}
+
+	Written Replace(const std::string& a_network, const std::string& a_channel,
+		const fish_aead_kx::KeyState& a_expected, const std::string& a_hex) override
+	{
+		const auto l_ini = GetBlowIni();
+		// Another mIRC must not store a key between the comparison and the write.
+		CBlowIni::WriteLock l_write;
+		l_ini->LockForWriting(l_write);
+		if(!l_write || !CanStore())
+			return Written::Failed;
+		std::string l_stored = l_ini->GetAeadKey(a_network, a_channel);
+		fish_aead_kx::KeyState l_state;
+		const bool l_known = fish_aead_kx::StateOfStoredValue(l_stored, l_state);
+		OPENSSL_cleanse(l_stored.data(), l_stored.size());
+		if(!l_known || !(l_state == a_expected))
+			return Written::Conflict;
+		if(!l_ini->SetAeadKey(a_network, a_channel, a_hex))
+			return Written::Failed;
+		// An ANSI file cannot hold every channel name.
+		l_stored = l_ini->GetAeadKey(a_network, a_channel);
+		const bool l_kept = l_stored == a_hex;
+		OPENSSL_cleanse(l_stored.data(), l_stored.size());
+		return l_kept ? Written::Ok : Written::Failed;
+	}
+};
+}
+
+
+static fish_aead_share::Engine& KeyShare()
+{
+	static CIniShareStore ls_store;
+	static fish_aead_share::Engine ls_engine(ls_store);
+	return ls_engine;
+}
+
+
+// The words that mIRC passed. The last one keeps its spaces. a_network: the word that is a network name.
+template<typename Function>
+static int ReturnKeyShare(char* a_data, size_t a_count, size_t a_network, Function a_function)
+{
+	if(!a_data || !*a_data)
+		return MIRC_RET_HALT;
+	auto l_args = SplitString(a_data, " ", a_count);
+	if(l_args.size() != a_count)
+		return ReturnKeyExchange(a_data, "error invalid");
+	if(a_network < a_count)
+		l_args[a_network] = AeadNetworkName(l_args[a_network]);
+	return ReturnKeyExchange(a_data, a_function(l_args));
+}
+
+
+// The results are described in aead_share.h.
+// in: "<network> <nick>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Check)
+{
+	return ReturnKeyShare(data, 2, 0, [](const auto& a) { return KeyShare().Check(a[0], a[1]); });
+}
+
+// in: "<cid> <network> <nick> <channel> <code of the channel key>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Offer)
+{
+	return ReturnKeyShare(data, 5, 1, [](const auto& a) { return KeyShare().Offer(a[0], a[1], a[2], a[3], a[4]); });
+}
+
+// in: "<cid> <network> <nick> <notice text>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Receive)
+{
+	return ReturnKeyShare(data, 4, 1, [](const auto& a) { return KeyShare().Receive(a[0], a[1], a[2], a[3]); });
+}
+
+// in: "<cid> <network> <nick> <number or channel>", 0 gives the number of offers
+MIRC_DLL_EXPORT(FiSH_AeadShare_Pending)
+{
+	return ReturnKeyShare(data, 4, 1, [](const auto& a) { return KeyShare().Pending(a[0], a[1], a[2], a[3]); });
+}
+
+// in: "<cid> <network> <nick> <channel> <code from the question> <0|1>" (1: the user agreed to replace a key)
+MIRC_DLL_EXPORT(FiSH_AeadShare_Accept)
+{
+	return ReturnKeyShare(data, 6, 1, [](const auto& a) { return KeyShare().Accept(a[0], a[1], a[2], a[3], a[4], a[5] == "1"); });
+}
+
+// in: "<cid> <network> <nick> <channel>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Decline)
+{
+	return ReturnKeyShare(data, 4, 1, [](const auto& a) { return KeyShare().Decline(a[0], a[1], a[2], a[3]); });
+}
+
+// in: "<network> <channel> <code of the current key or none>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Rekey)
+{
+	return ReturnKeyShare(data, 3, 0, [](const auto& a) { return KeyShare().Rekey(a[0], a[1], a[2]); });
+}
+
+// in: "<cid>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Unanswered)
+{
+	return ReturnKeyShare(data, 1, 1, [](const auto& a) { return KeyShare().Unanswered(a[0]); });
+}
+
+// in: "<cid> <network> <old nick> <new nick>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Nick)
+{
+	return ReturnKeyShare(data, 4, 1, [](const auto& a) { return KeyShare().Nick(a[0], a[1], a[2], a[3]); });
+}
+
+// in: "<network> <nick> <channel>"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Left)
+{
+	return ReturnKeyShare(data, 3, 0, [](const auto& a) { return KeyShare().Left(a[0], a[1], a[2]); });
+}
+
+// in: "<cid>" or "all"
+MIRC_DLL_EXPORT(FiSH_AeadShare_Reset)
+{
+	return ReturnKeyShare(data, 1, 1, [](const auto& a) {
+		if(a[0] == "all")
+			KeyShare().ResetAll();
+		else
+			KeyShare().Reset(a[0]);
+		return std::string("ok");
+	});
+}
+
+
 // Read-only key list for scripts. "count" reads blow.ini and returns the number of contacts that
 // have a key; "<n>" returns entry n (from 1) of that reading, so that the entries stay consistent
 // while the script walks them. See CBlowIni::ListKeys for the format: it never holds key material.
@@ -2455,7 +2647,10 @@ MIRC_DLL_EXPORT(FiSH_Master_Lock)
 {
 	GetBlowIni()->LockMaster();
 	if(GetBlowIni()->IsLocked())
+	{
 		KeyExchange().ResetAll();
+		KeyShare().ResetAll();
+	}
 	WipeStack();
 	return ReturnKeyExchange(data, "ok");
 }
@@ -2961,6 +3156,7 @@ MIRC_EXPORT_SIG(void) LoadDll(LOADINFO* info)
 	info->mUnicode = FALSE; // no point in converting back&forth with sockets
 	s_maxMircReturnBytes = info->mBytes;
 
+	KeyShare(); // Remembers when this process started.
 	reg = std::make_shared<CFishEngineRegistration>(&g_engine_export);
 	
 	const bool l_registered = reg->RegisterUsingDll();
@@ -2988,6 +3184,7 @@ MIRC_EXPORT_SIG(int) UnloadDll(int mTimeout)
 		s_engineRegistered.store(false);
 		reg.reset();
 		KeyExchange().ResetAll();
+		KeyShare().ResetAll();
 		// A password dialog runs its own message loop in this DLL, which mIRC removes from memory next.
 		fish_master::CloseDialogForUnload();
 		GetBlowIni()->LockMaster();
