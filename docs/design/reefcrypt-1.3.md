@@ -557,6 +557,10 @@ The file format is unchanged. These points differ from the text above:
 - **Remove** refuses to work while a `+MP1` entry cannot be opened. The data key goes away with the `master` item, and the entry would be lost for good.
 - The copy is called `blow.ini.reefcrypt-<process>-<16 hexadecimal digits>.tmp`, so two rewrites never use the same one and no file of the user has its name. At the start, a leftover copy is deleted only if its name has exactly this form, `blow.ini` exists, and `blow.ini` has a valid `master` item or the copy has neither a `master` item nor protected keys.
 - The keys are replaced in the text in memory, and the copy is written once. The profile API writes the `master` item, changes lines that it reads in another way than ReefCrypt, and reads everything back for the comparison. Just before the swap, the copy is compared with the bytes that were checked.
+- Before the swap, the state of the copy is determined in the same way as at the next start. It must be `locked` after setting or changing the password and after protecting keys, and `off` after removing it. Otherwise the operation fails and `blow.ini` stays as it was.
+- Section headers follow one rule, the one of Windows: the name goes from `[` to the first `]` or to the end of the line. Blanks and control characters around the line and the name, text after `]`, and upper or lower case do not count.
+- A value without a key in it, such as `key=cbc:`, stays as it is and counts as a key that could not be protected.
+- `FiSH_DelKey10` returns `ok` when the contact has no Blowfish key any more, or `error`.
 - Every write to `blow.ini` holds a named mutex, see below.
 - `FiSH_Master_Dialog` returns `ok <newly protected keys> <keys that could not be protected>`, and `FiSH_Master_Status` with `argon2id` returns `available` or `unavailable`.
 - A damaged `master` item blocks every target with a key, not only those with a `+MP1` entry.
@@ -568,13 +572,13 @@ The file format is unchanged. These points differ from the text above:
 
 A named mutex keeps two copies of mIRC from writing at the same time. It is held from the reading of the state to the end of the write, for single settings and keys as well as for the four operations.
 
-- **Name:** `Global\ReefCrypt-ini-` and the SHA-256 of the real path in upper case. The path of the folder comes from the file system, so short names, junctions, symbolic links, `subst` letters and mapped network drives lead to the same name.
+- **Name:** `Global\ReefCrypt-ini-` and the SHA-256 of the real path in upper case. The path of the folder comes from the file system, so short names, junctions, symbolic links, and `subst` letters lead to the same name. A path over the network does not: `\\localhost\C$\...`, `\\127.0.0.1\C$\...` and `C:\...` have three names, although they are one file.
 - **Access:** everybody may wait for it, so that mIRC in another session, of another user or running as administrator can take part.
 - **Order:** the mutex comes first, then the lock of the process. Reading only needs the second one, so incoming and outgoing lines do not wait for another mIRC. The mutex is not held while the dialog waits or while Argon2id tests the typed password.
 - **Time limit:** 3 seconds for one key or setting, 5 seconds for an operation. After that nothing is written, and the user is told. Unlocking works without the mutex. Only the protection of keys added by hand waits for the next unlock.
 - **Abandoned mutex:** the other mIRC ended while it was writing. It counts as free, because a rewrite leaves `blow.ini` complete at every moment and everything is read again.
 
-Not covered: ReefCrypt before 1.3, FiSH 10, `/writeini` and text editors, which do not know the mutex; mIRC on **other computers** with the same network share; a file with several hard links; and a program that keeps the mutex on purpose, which stops all writes. A rewrite still notices a change by such a program until just before the swap, and stops.
+Not covered: ReefCrypt before 1.3, FiSH 10, `/writeini` and text editors, which do not know the mutex; mIRC on **other computers** with the same network share, because each computer has its own mutexes; mIRC on one computer that reach the file by different network names, or by a network name and the local path; a file with several hard links; and a program that keeps the mutex on purpose, which stops all writes. A rewrite still notices a change by such a program until just before the swap, and stops. A lock file next to `blow.ini` would cover the network, but it would stop every write in a folder where only `blow.ini` itself may be changed, and could be left behind.
 
 Known limit: the associated data names the item (`key` or `aead_key`) but not the contact, so that a nick change can copy a value while locked. Two contacts' entries that were swapped in the file are therefore not noticed.
 

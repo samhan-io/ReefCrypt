@@ -161,7 +161,8 @@ encrypted.
 * **A forgotten password cannot be recovered.** The keys are then lost.
 * Keep a backup of blow.ini. If its `master=` line gets lost, no password opens the protected keys.
   ReefCrypt then names the affected contacts and sends nothing to them.
-* Several mIRC on one computer can share a blow.ini: only one of them writes to it at a time.
+* Several mIRC on one computer can share a blow.ini: only one of them writes to it at a time. This
+  does not work between computers that share it over the network.
 * Remove the password before you go back to an older version. Older versions keep the protected
   keys in the file, but cannot use them. They encrypt Blowfish messages with a wrong key, so that
   nobody can read them. Versions 1.1 and 1.2 block AEAD messages, but after a nick change, messages

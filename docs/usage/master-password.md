@@ -100,8 +100,10 @@ mark: it is stored in the same file.
   start deletes such a file, except when it has protected keys and `blow.ini` has no master password.
   You can delete it then, if the keys in `blow.ini` work.
 - Several mIRC on the same computer can use the same `blow.ini`. Only one of them writes to it at a
-  time. If another one takes too long, ReefCrypt says that nothing was changed: try again. Do not
-  change the master password while an older version, an editor or another **computer** uses the file.
+  time. If another one takes too long, ReefCrypt says that nothing was changed: try again. This does
+  not work between **computers**, nor when one mIRC uses the local path (`C:\...`) and another one a
+  network path (`\\server\...`) to the same file. Close the other mIRC before you change the master
+  password then, and also when an older version or an editor uses the file.
 - A key that you add to `blow.ini` by hand is protected at the next unlock.
 
 ## If the `master=` line is lost
