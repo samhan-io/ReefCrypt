@@ -1058,6 +1058,7 @@ try {
             if (-not (Wait-Until { (Invoke-Mc $A '$status' -Eval) -eq 'connected' -and (-not $network -or (Invoke-Mc $A '$network' -Eval) -eq $network) } 30)) { Report FAIL "no connection to $Name"; return $false }
             [void](Invoke-Mc $A '/join #netkey')
             [void](Wait-Until { (Invoke-Mc $A '$chan(#netkey)' -Eval) -eq '#netkey' } 5)
+            [void](Invoke-Mc $A '/window -a #netkey') # The errors appear in the active window.
             return $true
         }
         $shown = { Invoke-Mc $A '$strip($line($active,$line($active,0)))' -Eval }
@@ -1071,7 +1072,7 @@ try {
             if (-not (& $connect '127.0.0.1' $n)) { continue }
             $m = New-Marker $n; $got = @(& $say $n $m)
             if ($got.Count -eq 0) { Report PASS "$n network name: message, notice, action and topic are not sent" } else { Report FAIL "$n network name: $($got -join ' / ')" }
-            if ((Invoke-Mc $A '$fline(#netkey,*#netkey NOT sent*/FiSH.allowplain #netkey*,0)' -Eval) -match '^[1-9]') { Report PASS "$n network name: the user is told what to do" } else { Report FAIL "$n network name: the user sees '$(& $shown)'" }
+            if (Wait-Until { (Invoke-Mc $A '$fline(#netkey,*#netkey NOT sent*/FiSH.allowplain #netkey*,0)' -Eval) -match '^[1-9]' } 5) { Report PASS "$n network name: the user is told what to do" } else { Report FAIL "$n network name: the user sees '$(& $shown)'" }
         }
 
         # The user allows plain text on OtherNet, which is "localhost" here.
