@@ -591,6 +591,81 @@ static void TestTopicSetting()
 }
 
 
+// mIRC renames a query with the nick. The key does not follow if the server changed its network name first.
+static void TestNickChanges()
+{
+	const std::string l_rename = ":srv 005 me NETWORK=Renamed :are supported by this server", l_key(64, 'a');
+	for(const std::string l_mode : {"no_legacy=1", "no_legacy=0"})
+	{
+		s_renamed.clear();
+		s_renamedFull = false;
+		WriteIni(("[FiSH]\r\nencrypt_notice=1\r\nencrypt_action=1\r\nplain_prefix=\"+p \"\r\n" + l_mode + "\r\n[Net:bob]\r\nkey=k\r\n[Net:gone]\r\nkey=k\r\n").c_str());
+		Check(GetBlowIni()->SetAeadKey("Net", "alice", l_key), "store the AEAD key");
+		Connection l_irc(90, l_rename);
+		// Lines that mIRC reads as a nick change.
+		const char* const l_nicks[] = {":bob!u@h NICK :bob2", ":bob NICK bob3", "@time=1 :BOB!u@h nick  :bob4 ", " :bob!u@h  NICK :bo\rb5", ":bob2!u@h NICK Bob6[x]", ":bob6{X}!u@h NICK \xD0\x98"};
+		for(const std::string l_line : l_nicks)
+			Check(l_irc.Receive(l_line) == l_line + "\r\n", "a nick change is not changed: " + l_line);
+		for(const std::string l_nick : {"bob2", "BOB2", "bob3", "bob4", "bob5", "bob6[x]", "bob6{X}", "\xD0\x98", "\xD0\xB8", "bob2@srv"})
+		{
+			Check(Blocked(l_irc, "PRIVMSG " + l_nick + " :secret") && Contains(s_echoes.back(), "a contact with a key changed nick"), l_mode + ": blocked: " + l_nick);
+			Check(Blocked(l_irc, "NOTICE " + l_nick + " :secret") && Blocked(l_irc, "PRIVMSG " + l_nick + " :\x01""ACTION secret\x01") && Blocked(l_irc, "CPRIVMSG " + l_nick + " #x :secret"), l_mode + ": other lines to " + l_nick);
+			Check(AllowPlain("status " + l_nick + " irc.net Renamed") == "blocked", l_mode + ": status of " + l_nick);
+		}
+		Check(l_irc.Send("PRIVMSG bob2 :+p text") == "PRIVMSG bob2 :text\n", l_mode + ": the plaintext prefix still works");
+		Check(KeyState("Renamed bob2") == "renamed" && KeyState("Renamed bob99") == "none", l_mode + ": a key exchange has to ask");
+		// AEAD contacts: also with outgoing encryption turned off, and other requests.
+		l_irc.Receive(":alice!u@h NICK alice2");
+		for(const std::string l_text : {"secret", "\x01VERSION secret\x01", "+p secret"})
+			Check(Blocked(l_irc, "PRIVMSG alice2 :" + l_text), l_mode + ": AEAD: blocked: " + l_text);
+		GetBlowIni()->SetInt(L"process_outgoing", 0);
+		Check(Blocked(l_irc, "PRIVMSG alice2 :secret") && Unchanged(l_irc, "PRIVMSG bob2 :text"), l_mode + ": process_outgoing=0");
+		GetBlowIni()->SetInt(L"process_outgoing", 1);
+		// Nothing that the server does ends it.
+		for(const std::string l_line : {":bob2!u@h NICK carl", ":x!u@h NICK bob2", ":bob2!u@h NICK bob2", ":bob2!u@h QUIT :x", ":srv 005 me NETWORK=Net :are supported", ":srv 005 me NETWORK=Third :are supported", ":srv 001 me :x"})
+		{
+			l_irc.Receive(l_line);
+			Check(Blocked(l_irc, "PRIVMSG bob2 :secret"), l_mode + ": still blocked after " + l_line);
+		}
+		Connection l_again(91, l_rename);
+		Check(Blocked(l_irc, "PRIVMSG carl :secret") && Blocked(l_again, "PRIVMSG carl :secret"), l_mode + ": the next nick, and after a reconnect");
+		for(const std::string l_line : {":x!u@h NICK y", ":y!u@h PRIVMSG me :NICK z", ":srv 372 me :bob NICK w", "NICK v", ":bob!u@h NICK", ":bob!u@h NICK :", ":bob!u@h NICKS u", ":bob!u@h NICK BOB", ":x!u@h NICK #open"})
+			l_irc.Receive(l_line);
+		for(const std::string l_nick : {"x", "y", "z", "w", "v", "u", "#open"})
+			Check(Unchanged(l_irc, "PRIVMSG " + l_nick + " :text"), l_mode + ": not blocked: " + l_nick);
+
+		// The user decides: a permission, or a key. The permission also holds for the next nick.
+		ReportAddress(l_irc, "irc.net");
+		l_irc.Receive(l_rename);
+		Check(AllowPlain("on bob2 irc.net Renamed") == "allowed" && Unchanged(l_irc, "PRIVMSG bob2 :text"), l_mode + ": the user allows plain text");
+		Check(AllowPlain("on alice2 irc.net Renamed") == "allowed" && Unchanged(l_irc, "PRIVMSG alice2 :text"), l_mode + ": AEAD: the user allows plain text");
+		l_irc.Receive(":bob2!u@h NICK dora");
+		Check(Unchanged(l_irc, "PRIVMSG dora :text"), l_mode + ": the next nick of a contact with plain text");
+		Check(GetBlowIni()->WriteBlowKey("Renamed", "bob3", std::string("new")), "set a key");
+		CheckSent(l_irc, "PRIVMSG bob3 :secret", "PRIVMSG bob3 :", "new", false);
+		Check(GetBlowIni()->SetAeadKey("Renamed", "bob4", l_key) && Contains(l_irc.Send("PRIVMSG bob4 :secret"), ":+FISH-AEAD1 "), l_mode + ": set an AEAD key");
+
+		// NickTracker copies the key: nothing is blocked.
+		Connection l_net(92);
+		l_net.Receive(":gone!u@h NICK here");
+		Check(GetBlowIni()->WriteBlowAlias("Net", "here", "gone", true) == CBlowIni::AliasWriteResult::Ok, "copy the key");
+		CheckSent(l_net, "PRIVMSG here :secret", "PRIVMSG here :", "k", false);
+		l_net.Receive(":alice!u@h NICK alice3");
+		Check(GetBlowIni()->SetAeadKey("Net", "alice3", l_key) && Contains(l_net.Send("PRIVMSG alice3 :secret"), ":+FISH-AEAD1 "), l_mode + ": the AEAD key was copied");
+		Check(KeyState("Net here") != "renamed", l_mode + ": the key was copied");
+
+		// The list has a limit. After that, every nick without a key needs a decision.
+		Check(Unchanged(l_net, "PRIVMSG stranger :text"), "a stranger");
+		for(size_t i = 0; i <= s_maxRenamed; ++i)
+			l_net.Receive(":bob!u@h NICK n" + std::to_string(i) + std::string(300, 'x'));
+		Check(s_renamed.size() <= s_maxRenamed && s_renamedFull && Blocked(l_net, "PRIVMSG stranger :secret") && Blocked(l_irc, "PRIVMSG bob5 :secret")
+			&& Unchanged(l_net, "PRIVMSG #open :text") && Contains(l_net.Send("PRIVMSG bob :secret"), "+OK "), l_mode + ": too many nick changes");
+	}
+	s_renamed.clear();
+	s_renamedFull = false;
+}
+
+
 // What the script shows before a key exchange replaces a key.
 static void TestKeyState()
 {
@@ -801,6 +876,7 @@ int wmain(int argc, wchar_t** argv)
 	TestOtherNetwork();
 	TestPermissionNames();
 	TestTopicSetting();
+	TestNickChanges();
 	TestServerReport();
 	TestCommandAfterCr();
 	TestCodePage();

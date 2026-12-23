@@ -40,6 +40,12 @@ struct Welcome
 // The last 001 line of each connection, until the script has reported the address of its server.
 static std::map<HANDLE, Welcome> s_welcomeMap;
 constexpr DWORD s_welcomeMs = 10000;
+// Nicks that a contact with a key changed to, and the kinds of these keys. Text for such a nick needs a
+// key or the permission of the user. A server can send nick changes, so nothing it does removes one.
+enum KeyKind { KEY_BLOWFISH = 1, KEY_AEAD = 2 };
+static std::map<std::wstring, int> s_renamed;
+static bool s_renamedFull = false; // Too many. Counts as every nick.
+constexpr size_t s_maxRenamed = 1000;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
 static HWND s_mircWindow = nullptr;
@@ -321,11 +327,74 @@ static bool HasKeyElsewhere(const CBlowIni& a_ini, const std::string& a_target, 
 }
 
 
+static std::wstring FoldNick(const std::string& a_nick)
+{
+	std::wstring l_nick = UnicodeFromCp(CP_UTF8, a_nick);
+	l_nick.resize(std::min<size_t>(l_nick.size(), 100)); // No network has longer ones.
+	if(!l_nick.empty())
+		::LCMapStringW(LOCALE_INVARIANT, LCMAP_LOWERCASE, l_nick.c_str(), static_cast<int>(l_nick.size()), l_nick.data(), static_cast<int>(l_nick.size()));
+	// Equal for IRC: {}|^ are the lowercase forms of []\~.
+	for(wchar_t& l_char : l_nick)
+	{
+		if(const wchar_t* l_found = l_char ? std::wcschr(L"[{]}\\|~^", l_char) : nullptr)
+			l_char = L"[{]}\\|~^"[(l_found - L"[{]}\\|~^") | 1];
+	}
+	return l_nick;
+}
+
+
+// The kinds of keys of the contact that changed its nick to this one, or 0.
+static int RenamedKeys(const std::string& a_target)
+{
+	const std::string l_nick = KeyNames(a_target).back();
+	if(l_nick.empty() || std::strchr("#&", l_nick.front()))
+		return 0;
+	::EnterCriticalSection(&s_socketMapLock);
+	const auto l_entry = s_renamed.find(FoldNick(l_nick));
+	const int l_keys = l_entry != s_renamed.end() ? l_entry->second : s_renamedFull ? KEY_BLOWFISH | KEY_AEAD : 0;
+	::LeaveCriticalSection(&s_socketMapLock);
+	return l_keys;
+}
+
+
+// mIRC renames the query window with the nick, so text for the contact goes to the new one. NickTracker
+// copies the key after this, if it is on and finds the key. Expects ":source command ...".
+static void StoreNickChange(HANDLE a_socket, std::string_view a_line)
+{
+	const size_t l_command = a_line.find_first_not_of(' ', a_line.find(' '));
+	if(l_command == std::string_view::npos || _strnicmp(a_line.data() + l_command, "NICK ", 5))
+		return;
+	size_t l_start = a_line.find_first_not_of(' ', l_command + 5);
+	if(l_start != std::string_view::npos && a_line[l_start] == ':')
+		++l_start;
+	if(l_start == std::string_view::npos)
+		return;
+	const std::string l_new(a_line.substr(l_start, a_line.find_first_of(" \r\n", l_start) - l_start));
+	const std::string l_old(a_line.substr(1, a_line.find_first_of("!@ ") - 1));
+	const std::wstring l_name = FoldNick(l_new);
+	if(l_new.empty() || l_old.empty() || l_name == FoldNick(l_old))
+		return;
+	const auto l_ini = GetBlowIni();
+	const bool l_aead = l_ini->HasAeadKeyForTarget(l_old);
+	if(!l_aead && PlainTextAllowed(*l_ini, a_socket, l_old))
+		return;
+	const int l_keys = RenamedKeys(l_old) | (l_aead ? KEY_AEAD : 0) | (l_ini->HasBlowKeyForTarget(l_old) ? KEY_BLOWFISH : 0);
+	if(!l_keys)
+		return;
+	::EnterCriticalSection(&s_socketMapLock);
+	if(s_renamed.size() < s_maxRenamed || s_renamed.contains(l_name))
+		s_renamed[l_name] |= l_keys;
+	else
+		s_renamedFull = true;
+	::LeaveCriticalSection(&s_socketMapLock);
+}
+
+
 // Text for this target must not leave unencrypted.
 static bool NeedsEncryption(const CBlowIni& a_ini, HANDLE a_socket, const std::string& a_target)
 {
 	return !PlainTextAllowed(a_ini, a_socket, a_target)
-		&& (FindTargetKey(a_ini, SocketNetwork(a_socket), a_target).Exists() || HasKeyElsewhere(a_ini, a_target));
+		&& (FindTargetKey(a_ini, SocketNetwork(a_socket), a_target).Exists() || HasKeyElsewhere(a_ini, a_target) || RenamedKeys(a_target));
 }
 
 
@@ -472,6 +541,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 	}
 
 	StoreWelcome(a_socket, l_afterTag);
+	StoreNickChange(a_socket, l_afterTag);
 
 	if (strstr(l_afterTag, " ") == strstr(l_afterTag, " 005 "))
 	{
@@ -964,6 +1034,8 @@ static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_
 }
 
 
+static char* SuppressFailedEncryption(const std::string& a_target, const std::string& a_reason);
+static const std::string s_renamedReason = "a contact with a key changed nick to this one, and the key was not copied. ";
 
 
 // Names from IRC go into an mIRC command: keep a safe subset only.
@@ -1058,6 +1130,10 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 		if(a_ini.HasAeadKeyForTarget(std::string(l_target))
 			|| (l_contact != l_target && a_ini.HasAeadKeyForTarget(std::string(l_contact))))
 			return DropAeadMessage("message blocked because the network or target spelling does not match the key.");
+		const std::string l_name(l_target);
+		if((RenamedKeys(l_name) & KEY_AEAD) && !PlainTextAllowed(a_ini, a_socket, l_name)
+			&& !FindTargetKey(a_ini, SocketNetwork(a_socket), l_name).Exists())
+			return SuppressFailedEncryption(l_name, s_renamedReason + AllowPlainHint(l_name));
 		if(l_comma == std::string_view::npos)
 			break;
 	}
@@ -1311,11 +1387,13 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		return SuppressFailedEncryption(l_target, "stored key could not be read");
 	if(l_blowKey.empty())
 	{
-		if(!HasKeyElsewhere(*l_ini, l_target))
+		const bool l_elsewhere = HasKeyElsewhere(*l_ini, l_target);
+		if(!l_elsewhere && !RenamedKeys(l_target))
 			return nullptr;
 		if(!l_plain)
-			return SuppressFailedEncryption(l_target, std::string(l_networkName.empty() ? "this server sent no network name" : "it has no key on this network")
-				+ ", but there is a key for this name, or a similar one, elsewhere. " + AllowPlainHint(l_target));
+			return SuppressFailedEncryption(l_target, (!l_elsewhere ? s_renamedReason
+				: std::string(l_networkName.empty() ? "this server sent no network name" : "it has no key on this network")
+				+ ", but there is a key for this name, or a similar one, elsewhere. ") + AllowPlainHint(l_target));
 	}
 
 	if(!l_hasColon && l_message.find(' ') != std::string::npos)
@@ -1843,7 +1921,8 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 }
 
 
-// in: "<network> <contact>". out: see CBlowIni::GetKeyState. Never returns the key.
+// in: "<network> <contact>". out: see CBlowIni::GetKeyState, or "renamed" instead of "none" if a contact
+// with a key changed nick to this one. Never returns the key.
 MIRC_DLL_EXPORT(FiSH_KeyState10)
 {
 	if(!data || !*data)
@@ -1852,6 +1931,8 @@ MIRC_DLL_EXPORT(FiSH_KeyState10)
 	if(l_args.size() != 2)
 		return MIRC_RET_HALT;
 	std::string l_state = GetBlowIni()->GetKeyState(l_args[0], l_args[1]);
+	if(l_state == "none" && RenamedKeys(l_args[1]))
+		l_state = "renamed";
 	strcpy_s(data, s_maxMircReturnBytes, l_state.c_str());
 	return MIRC_RET_DATA_RETURN;
 }
@@ -1900,7 +1981,7 @@ MIRC_DLL_EXPORT(FiSH_AllowPlain10)
 			else if(!_stricmp(l_ini->GetPlainTextServer(l_network, l_name).c_str(), l_args[2].c_str()))
 				l_result = "allowed";
 			else
-				l_result = HasKeyElsewhere(*l_ini, l_args[1]) ? "blocked" : "none";
+				l_result = HasKeyElsewhere(*l_ini, l_args[1]) || RenamedKeys(l_name) ? "blocked" : "none";
 		}
 	}
 	strcpy_s(data, s_maxMircReturnBytes, l_result.c_str());
