@@ -546,6 +546,35 @@ static std::string KeyState(const std::string& a_args)
 }
 
 
+// The permission is for a contact, whatever the target looks like.
+static void TestPermissionNames()
+{
+	const std::string l_rename = ":srv 005 me NETWORK=Other :are supported by this server";
+	for(const std::string l_target : {"@#chan", "#chan", "bob@srv", "bob", "bob!u@h"})
+	{
+		WriteIni("[FiSH]\r\nno_legacy=1\r\nencrypt_notice=1\r\n[Net:#chan]\r\nkey=k\r\n[Net:bob]\r\nkey=k\r\n");
+		const std::string l_name = l_target.find('#') != std::string::npos ? "#chan" : "bob";
+		Connection l_irc(80, l_rename);
+		ReportAddress(l_irc, "irc.net");
+		Check(AllowPlain("status " + l_target + " irc.net Other") == "blocked" && Blocked(l_irc, "NOTICE " + l_target + " :secret"), l_target + " is blocked");
+		Check(AllowPlain("on " + l_target + " irc.net Other") == "allowed" && Unchanged(l_irc, "NOTICE " + l_target + " :text") && Unchanged(l_irc, "PRIVMSG " + l_name + " :text"), l_target + " is allowed");
+		Check(AllowPlain("status " + l_name + " irc.net Other") == "allowed", l_target + ": the permission is for " + l_name);
+		Check(GetBlowIni()->WriteBlowKey("Other", l_name, std::string("newkey")), "set a key");
+		for(const std::string l_to : {l_target, l_name})
+		{
+			CheckSent(l_irc, "NOTICE " + l_to + " :secret", "NOTICE " + l_to + " :", "newkey", false);
+			Check(AllowPlain("on " + l_to + " irc.net Other") == "has_key", l_to + " has a key now");
+		}
+	}
+	// The message names the menu if the command would be for another contact.
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:bob|away]\r\nkey=k\r\n[Net:~bob~]\r\nkey=k\r\n[Net:Bob-1]\r\nkey=k\r\n");
+	Connection l_irc(81, l_rename);
+	for(const std::string l_nick : {"bob|away", "[bob]"})
+		Check(Blocked(l_irc, "PRIVMSG " + l_nick + " :secret") && Contains(s_echoes.back(), "Allow plain text here in the menu") && !Contains(s_echoes.back(), "/FiSH.allowplain"), "the message for " + l_nick);
+	Check(Blocked(l_irc, "PRIVMSG Bob-1@srv :secret") && s_echoes.back().ends_with("type /FiSH.allowplain Bob-1"), "the message for a plain nick");
+}
+
+
 // What the script shows before a key exchange replaces a key.
 static void TestKeyState()
 {
@@ -754,6 +783,7 @@ int wmain(int argc, wchar_t** argv)
 	TestTargetNames();
 	TestAeadTargets();
 	TestOtherNetwork();
+	TestPermissionNames();
 	TestServerReport();
 	TestCommandAfterCr();
 	TestCodePage();

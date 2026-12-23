@@ -305,14 +305,10 @@ static bool PlainTextAllowed(const CBlowIni& a_ini, HANDLE a_socket, const std::
 	if(l_server.empty())
 		return false;
 	const std::string l_network = SocketNetwork(a_socket);
-	for(const auto& l_name : KeyNames(a_target))
-	{
-		if(a_ini.HasNetworkKey(l_network, l_name))
-			return false;
-		if(!_stricmp(a_ini.GetPlainTextServer(l_network, l_name).c_str(), l_server.c_str()))
-			return true;
-	}
-	return false;
+	const auto l_names = KeyNames(a_target);
+	// A key for any of the names ends the permission, which is stored for the plain name.
+	return std::none_of(l_names.begin(), l_names.end(), [&](const auto& a_name) { return a_ini.HasNetworkKey(l_network, a_name); })
+		&& !_stricmp(a_ini.GetPlainTextServer(l_network, l_names.back()).c_str(), l_server.c_str());
 }
 
 
@@ -968,6 +964,27 @@ static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_
 }
 
 
+
+
+// Names from IRC go into an mIRC command: keep a safe subset only.
+static std::string SafeName(std::string_view a_name)
+{
+	std::string l_name;
+	for(const char c : a_name)
+		l_name += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
+	return l_name;
+}
+
+
+// How to allow plain text. A command with a name that cannot be shown would be for another contact.
+static std::string AllowPlainHint(const std::string& a_target)
+{
+	const std::string l_name = KeyNames(a_target).back();
+	return SafeName(l_name) == l_name ? "To allow plain text here, type /FiSH.allowplain " + l_name
+		: "To allow plain text here, open its window and use ReefCrypt > Allow plain text here in the menu";
+}
+
+
 static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlowIni& a_ini)
 {
 	const auto l_line = WithoutIrcTerminator(a_line);
@@ -1089,16 +1106,6 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(!l_sealed)
 		return DropAeadMessage("message could not be encrypted.");
 	return CopyIrcLine(l_lines);
-}
-
-
-// Names from IRC go into an mIRC command: keep a safe subset only.
-static std::string SafeName(std::string_view a_name)
-{
-	std::string l_name;
-	for(const char c : a_name)
-		l_name += (std::isalnum(static_cast<unsigned char>(c)) || std::strchr("#&+!_-.~", c)) && c ? c : '?';
-	return l_name;
 }
 
 
@@ -1311,7 +1318,7 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 			return nullptr;
 		if(!l_plain)
 			return SuppressFailedEncryption(l_target, std::string(l_networkName.empty() ? "this server sent no network name" : "it has no key on this network")
-				+ ", but there is a key for this name, or a similar one, elsewhere. To allow plain text here, type /FiSH.allowplain " + SafeName(KeyNames(l_target).back()));
+				+ ", but there is a key for this name, or a similar one, elsewhere. " + AllowPlainHint(l_target));
 	}
 
 	if(!l_hasColon && l_message.find(' ') != std::string::npos)
@@ -1847,7 +1854,8 @@ MIRC_DLL_EXPORT(FiSH_KeyState10)
 	const auto l_args = SplitString(data, " ");
 	if(l_args.size() != 2)
 		return MIRC_RET_HALT;
-	strcpy_s(data, s_maxMircReturnBytes, GetBlowIni()->GetKeyState(l_args[0], l_args[1]).c_str());
+	std::string l_state = GetBlowIni()->GetKeyState(l_args[0], l_args[1]);
+	strcpy_s(data, s_maxMircReturnBytes, l_state.c_str());
 	return MIRC_RET_DATA_RETURN;
 }
 
@@ -1878,18 +1886,21 @@ MIRC_DLL_EXPORT(FiSH_AllowPlain10)
 		const auto l_ini = GetBlowIni();
 		const std::string l_network = l_args.size() == 4 ? l_args[3] : std::string();
 		const bool l_on = l_args[0] == "on";
+		// The permission for @#chan or nick@server is the one for the channel or nick.
+		const auto l_names = KeyNames(l_args[1]);
+		const std::string l_name = l_names.back();
 		bool l_success = true;
-		if(l_ini->HasNetworkKey(l_network, l_args[1]))
+		if(std::any_of(l_names.begin(), l_names.end(), [&](const auto& a_name) { return l_ini->HasNetworkKey(l_network, a_name); }))
 			l_result = l_on ? "has_key" : "none";
 		else if(l_on && l_ini->HasAeadKeyForTarget(std::string(AeadTarget(l_args[1]))))
 			l_result = "aead";
 		else
 		{
 			if(l_on || l_args[0] == "off")
-				l_success = l_ini->SetPlainTextServer(l_network, l_args[1], l_on ? l_args[2] : std::string());
+				l_success = l_ini->SetPlainTextServer(l_network, l_name, l_on ? l_args[2] : std::string());
 			if(!l_success)
 				l_result = "error";
-			else if(!_stricmp(l_ini->GetPlainTextServer(l_network, l_args[1]).c_str(), l_args[2].c_str()))
+			else if(!_stricmp(l_ini->GetPlainTextServer(l_network, l_name).c_str(), l_args[2].c_str()))
 				l_result = "allowed";
 			else
 				l_result = HasKeyElsewhere(*l_ini, l_args[1]) ? "blocked" : "none";
