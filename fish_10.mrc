@@ -316,6 +316,7 @@ alias -l fish10.key.state {
 ; is compared on accept, so that neither the request nor the key can change behind the question.
 ; $1 cbc, $2 public key, $3 user@host, $4 nick
 alias -l fish10.dh.asked {
+  tokenize 32 $1-
   return $sha256($1- $fish10.key.state($4) $fish10.contact.key($4))
 }
 ; user@host comes from IRC: keep a safe subset only.

@@ -603,10 +603,11 @@ static void TestNickChanges()
 		Check(GetBlowIni()->SetAeadKey("Net", "alice", l_key), "store the AEAD key");
 		Connection l_irc(90, l_rename);
 		// Lines that mIRC reads as a nick change.
-		const char* const l_nicks[] = {":bob!u@h NICK :bob2", ":bob NICK bob3", "@time=1 :BOB!u@h nick  :bob4 ", " :bob!u@h  NICK :bo\rb5", ":bob2!u@h NICK Bob6[x]", ":bob6{X}!u@h NICK \xD0\x98"};
-		for(const std::string l_line : l_nicks)
+		using namespace std::string_literals;
+		const std::string l_nicks[] = {":bob!u@h NICK :bob2 more", ":bob!u@h NICK :  bob7", ":bob!u@h NICK ::bob8", ":bob!u@h NICK :bob9\0 x"s, ":bob NICK bob3", "@time=1 :BOB!u@h nick  :bob4 ", " :bob!u@h  NICK :bo\rb5", ":bob2!u@h NICK Bob6[x]", ":bob6{X}!u@h NICK \xD0\x98"};
+		for(const std::string& l_line : l_nicks)
 			Check(l_irc.Receive(l_line) == l_line + "\r\n", "a nick change is not changed: " + l_line);
-		for(const std::string l_nick : {"bob2", "BOB2", "bob3", "bob4", "bob5", "bob6[x]", "bob6{X}", "\xD0\x98", "\xD0\xB8", "bob2@srv"})
+		for(const std::string l_nick : {"bob2", "BOB2", "bob3", "bob4", "bob5", "bob6[x]", "bob6{X}", "\xD0\x98", "\xD0\xB8", "bob2@srv", "bob7", "bob8", "bob9"})
 		{
 			Check(Blocked(l_irc, "PRIVMSG " + l_nick + " :secret") && Contains(s_echoes.back(), "a contact with a key changed nick"), l_mode + ": blocked: " + l_nick);
 			Check(Blocked(l_irc, "NOTICE " + l_nick + " :secret") && Blocked(l_irc, "PRIVMSG " + l_nick + " :\x01""ACTION secret\x01") && Blocked(l_irc, "CPRIVMSG " + l_nick + " #x :secret"), l_mode + ": other lines to " + l_nick);

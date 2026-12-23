@@ -364,9 +364,8 @@ static void StoreNickChange(HANDLE a_socket, std::string_view a_line)
 	const size_t l_command = a_line.find_first_not_of(' ', a_line.find(' '));
 	if(l_command == std::string_view::npos || _strnicmp(a_line.data() + l_command, "NICK ", 5))
 		return;
-	size_t l_start = a_line.find_first_not_of(' ', l_command + 5);
-	if(l_start != std::string_view::npos && a_line[l_start] == ':')
-		++l_start;
+	// mIRC also accepts more colons and spaces here.
+	const size_t l_start = a_line.find_first_not_of(" :", l_command + 5);
 	if(l_start == std::string_view::npos)
 		return;
 	const std::string l_new(a_line.substr(l_start, a_line.find_first_of(" \r\n", l_start) - l_start));
