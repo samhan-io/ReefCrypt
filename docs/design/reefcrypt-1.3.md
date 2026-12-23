@@ -499,7 +499,7 @@ After mIRC starts, or after `/FiSH.lock`, a target counts as having a key if a n
 
 Details that are easy to miss:
 
-- `FiSH_GetKey10` returns nothing while locked. The script uses it to ask "is there a key?" in `on OPEN` with Auto-KeyXchange (`fish_10.mrc:629`) and in NickTracker (`fish_10.mrc:647`). Both would draw the wrong conclusion, and a new exchange would start or the new nick would have no key and get plaintext. A new export `FiSH_KeyState10` answers this question instead.
+- `FiSH_GetKey10` returns nothing while locked. The script uses it to ask "is there a key?" in `on OPEN` with Auto-KeyXchange (`fish_10.mrc:629`) and in NickTracker (`fish_10.mrc:647`). Both would draw the wrong conclusion, and a new exchange would start or the new nick would have no key and get plaintext. A new export `FiSH_KeyKinds10` answers this question instead.
 - `SetAeadKey` and `WriteBlowKey` MUST refuse to write while a `master` item exists and the DEK is missing. They must never fall back to the built-in key.
 - The self-test of `/fishdebug` writes a key (`fish_10.mrc:769`). It must report "locked" instead of failing.
 - `on INPUT` checks the state first, so that mIRC does not show a line that was not sent. The DLL check is the one that counts.
@@ -546,7 +546,7 @@ One gap remains. NickTracker of 1.1 and 1.2 cannot copy a `+MP1` AEAD key, so af
 FiSH_Master_Status   (nothing)                      off | locked | unlocked | damaged | unavailable | orphaned
 FiSH_Master_Dialog   "<unlock|set|change|remove>"   ok <number of newly protected keys> | cancelled | error <reason>
 FiSH_Master_Lock     (nothing)                      ok
-FiSH_KeyState10      "<network> <contact>"          none | legacy | aead | both | unknown
+FiSH_KeyKinds10      "<network> <contact>"          none | legacy | aead | both | unknown
 ```
 
 ### Changes in the implementation

@@ -29,7 +29,11 @@ static char* Mark(const char* a_line, const char* a_mark)
 	return l_text == std::string::npos ? nullptr : _strdup((l_line.substr(0, l_text + 2) + a_mark + l_line.substr(l_text + 2)).c_str());
 }
 static std::vector<std::string> s_received;
-static char* Incoming(HANDLE, const char* a_line, size_t) { s_received.push_back(a_line); return Mark(a_line, "<in>"); }
+static char* Incoming(HANDLE, const char* a_line, size_t)
+{
+	s_received.push_back(a_line);
+	return s_received.back().ends_with(" NICK HIDE\r\n") ? _strdup("") : Mark(a_line, "<in>");
+}
 // Leaves #open alone, like a channel without a key.
 static char* Outgoing(HANDLE, const char* a_line, size_t) { return std::string(a_line).find("PRIVMSG #open ") == std::string::npos ? Mark(a_line, "<out>") : nullptr; }
 static void Closed(HANDLE) {}
@@ -344,8 +348,11 @@ static void TestWebSocket()
 			l_receive(SWITCHING + Frame(":srv 001 me :Hi", false) + Frame(":a!b@c PRIVMSG me : 005 x", false) + Frame("hi", false, 0x89)
 				+ Frame("@t=1 :srv 005 me NETWORK=A", false, 0x01) + Frame("hi", false, 0x89) + Frame("BC :x\r\n:srv 005 me B=1 :y\r\n", false, 0x80)
 				+ Frame(":srv 005 me " + std::string(200, 'x'), false, 0x81));
-			Check(s_received == std::vector<std::string>{ "@t=1 :srv 005 me NETWORK=ABC :x\r\n", ":srv 005 me B=1 :y\r\n", ":srv 005 me " + std::string(200, 'x') + "\n" },
+			Check(s_received == std::vector<std::string>{ ":srv 001 me :Hi\r\n", "@t=1 :srv 005 me NETWORK=ABC :x\r\n", ":srv 005 me B=1 :y\r\n", ":srv 005 me " + std::string(200, 'x') + "\r\n" },
 				l_what + ": the engine learns the network");
+			s_received.clear();
+			l_receive(Frame(":a!b@c NICK d", false) + Frame(" @t=1  :a!b@c  ni\rck :e\0 x"s, false) + Frame(":a!b@c PRIVMSG me :x NICK y", false) + Frame(":a NICKS d", false));
+			Check(s_received == std::vector<std::string>{ ":a!b@c NICK d\r\n", " @t=1  :a!b@c  nick :e\r\n" }, l_what + ": the engine sees nick changes");
 			Check(l_send(l_register) == l_register, l_what + ": the registration is unchanged");
 			Check(l_send(l_secret).empty(), l_what + ": a message with a key is not sent");
 			Check(l_send(l_open + l_secret + l_open) == l_open + l_open, l_what + ": the others are unchanged");
@@ -374,6 +381,13 @@ static void TestWebSocket()
 		Check(l_received.Receive(SWITCHING + l_bad) == SWITCHING + l_bad, "a wrong answer passes");
 		Check(l_received.Send(l_open) == CLOSE && l_received.Send(l_open).empty(), "what the server sends cannot be read");
 	}
+
+	// A line that the engine wants to hide from mIRC ends the connection.
+	Connection l_hidden;
+	l_hidden.Send(UPGRADE);
+	const std::string l_shown = SWITCHING + Frame(":a!b@c NICK HIDE", false);
+	Check(l_hidden.Send(l_open) == l_open && l_hidden.Receive(l_shown) == l_shown, "mIRC gets the line");
+	Check(l_hidden.Send(l_open) == CLOSE && l_hidden.Send(l_open).empty(), "nothing is sent after a line that should be hidden");
 
 	// No answer of the server changes what this connection is.
 	for(const std::string l_answer : { "HTTP/1.1 400 x\r\n\r\n"s, "HTTP/1.1 101"s, FLOOD, std::string(70000, 'x') })

@@ -71,7 +71,7 @@ This file explains all settings and their implications in blow.ini.
 	* Name: aead_unauthenticated_mark
 		Value: Mark string for unauthenticated messages in AEAD conversations
 		Default: [UNAUTHENTICATED]
-		In a conversation with an aead_key on the current network, FiSH puts this mark and a space
+		In a conversation with an aead_key, also if the key belongs to another network, FiSH puts this mark and a space
 		in front of every incoming message, action, notice or topic that is not an authenticated AEAD one:
 		ordinary plaintext, legacy ECB/CBC ciphertext (left encrypted, except in a notice or
 		topic, which is decrypted and marked), and AEAD frames that fail
@@ -81,8 +81,8 @@ This file explains all settings and their implications in blow.ini.
 	* Name: aead_keyx_accept
 		Value: auto, ask or off
 		Default: auto
-		Incoming AEAD key exchanges (/FiSH.aeadkeyx). auto answers if there is no key for the nick
-		and asks otherwise, ask always asks, off never answers.
+		Incoming AEAD key exchanges (/FiSH.aeadkeyx). auto answers if there is no key for the nick,
+		also not on another network, and asks otherwise, ask always asks, off never answers.
 
 	* Name: aead_keyx_timeout
 		Value: 30 to 600
@@ -102,7 +102,8 @@ This file explains all settings and their implications in blow.ini.
 		Default: 0
 		Set to 1 to drop, instead of marking, the incoming messages described for
 		aead_unauthenticated_mark. Notices and topics are always marked, never dropped. Other
-		CTCP requests are not affected.
+		CTCP requests are not affected. Messages are only marked, not dropped, if the AEAD key belongs
+		to another network.
 
 	* Name: aead_show_old
 		Value: 0 or 1
@@ -187,6 +188,14 @@ This file explains all settings and their implications in blow.ini.
 		followed (up to 8 hops). If an alias does not lead to a key, FiSH blocks outgoing messages
 		to that contact instead of sending them unencrypted. Setting a key explicitly replaces the alias.
 
+	* Name: allow_plain
+		Value: the address of an IRC server
+		Default: (no default)
+		Written by /FiSH.allowplain <contact> in a [network:contact] section without a key. Plain text to
+		this contact is allowed on this network and server, although another network has a key for the
+		same name, or a contact with a key changed nick to it. Without it, FiSH does not send messages
+		to such a contact.
+
 	* Name: aead_key
 		Value: a securely generated 32-byte shared key encoded as exactly 64 hexadecimal characters
 		Default: (disabled)
@@ -203,7 +212,7 @@ This file explains all settings and their implications in blow.ini.
 		aead_drop_plaintext is 1. Senders and receivers need clocks within about 10 minutes of
 		each other, as older or newer messages are rejected.
 		AEAD applies to messages, actions (/me) and, unless aead_notice is 0, notices. CTCP
-		requests, CPRIVMSG and CNOTICE to AEAD contacts are blocked. Topics you set are encrypted too,
+		requests, CPRIVMSG, CNOTICE and WALLCHOPS to AEAD contacts are blocked. Topics you set are encrypted too,
 		or refused if they are too long for the server. ReefCrypt before 1.3 cannot read them.
 		Use a native IRC TCP or TLS connection with FiSH loaded. If a configured target cannot be
 		matched to its network or spelling, FiSH blocks the send. See docs/fish-aead-v1.md.

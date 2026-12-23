@@ -71,6 +71,9 @@ public:
 	// Returns false if the stored state cannot be determined.
 	virtual bool ReadAeadKeyState(const std::string& network, const std::string& nick, KeyState& state) = 0;
 	virtual bool HasLegacyKey(const std::string& legacyNetwork, const std::string& nick) = 0;
+	// Another network has a key for this name, or a contact with a key changed nick to it. The server
+	// chooses the network name, so that alone must not make this look like a contact without a key.
+	virtual bool HasKeyElsewhere(const std::string&) { return false; }
 	// Stores 64 lowercase hexadecimal characters, exactly like /FiSH.setaeadkey.
 	virtual bool InstallAeadKey(const std::string& network, const std::string& nick, const std::string& hex) = 0;
 };

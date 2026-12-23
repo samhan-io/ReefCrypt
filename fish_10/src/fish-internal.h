@@ -5,6 +5,7 @@
 #include <memory>
 #include <map>
 #include <mutex>
+#include <set>
 #include <vector>
 
 namespace fish_master
@@ -47,6 +48,7 @@ protected:
 	// True as well if the file cannot be read.
 	bool HasItem(const wchar_t* a_section, const wchar_t* a_item) const;
 	bool SectionHasKey(const std::string& a_name) const;
+	bool IsKeySection(const std::string& a_name) const;
 	bool StoreBlowKeyValue(const std::string& a_name, const std::string& a_value, bool a_cbc) const;
 
 	/* master password, see blowini_master.cpp */
@@ -65,6 +67,7 @@ protected:
 	std::wstring RealPath() const;
 	HANDLE AcquireFileMutex(DWORD a_timeout) const;
 	void RemoveLeftoverCopies() const;
+	std::vector<std::wstring> StoredNames(const std::string& a_contact) const;
 public:
 	CBlowIni(std::wstring a_iniPath = L"");
 	void SetIniPath(std::wstring a_iniPath);
@@ -135,7 +138,7 @@ public:
 	// Whether a contact has a key, readable or not. Needs no password. With an empty network,
 	// any network counts. True as well when this cannot be determined.
 	bool HasStoredKey(const std::string& a_network, const std::string& a_contact) const;
-	// "none", "legacy", "aead", "both" or "unknown"
+	// The kinds of keys: "none", "legacy", "aead", "both" or "unknown". See also GetKeyState.
 	std::string KeyState(const std::string& a_network, const std::string& a_contact) const;
 
 	/* blow.ini-specific methods */
@@ -150,6 +153,20 @@ public:
 		bool& ar_cbc, bool* ar_keyUnreadable = nullptr, bool* ar_aliasBroken = nullptr) const;
 	bool DeleteBlowKey(const std::string& a_network, const std::string& a_contact) const;
 	bool WriteBlowKey(const std::string& a_network, const std::string& a_contact, const std::string& a_value) const;
+	// The section [network:contact] itself has a key or an alias.
+	bool HasNetworkKey(const std::string& a_network, const std::string& a_contact) const;
+	// What a new key would replace: "none", "other" (only another network or a similar spelling has
+	// a key), or "<cbc|ecb|locked|unreadable> <stored contact> <network|global|both>". Without no_legacy=1,
+	// a new key also replaces the global one, which is used on every network without its own key.
+	// Needs no password, and is never "none" if the file cannot be read.
+	std::string GetKeyState(const std::string& a_network, const std::string& a_contact) const;
+	// Any section has a key for this contact, whatever the network, with the similar spellings of
+	// HasAeadKeyForTarget. a_topics: only sections with encrypt_topic=1.
+	bool HasBlowKeyForTarget(const std::string& a_contact, bool a_topics = false) const;
+	// The address of the server on which the user allowed plain text for a contact that has a key on
+	// another network. The address is part of it because servers choose their network name themselves.
+	std::string GetPlainTextServer(const std::string& a_network, const std::string& a_contact) const;
+	bool SetPlainTextServer(const std::string& a_network, const std::string& a_contact, const std::string& a_server) const;
 	std::string GetAeadKey(const std::string& a_network, const std::string& a_contact) const;
 	bool HasAeadKeyForTarget(const std::string& a_contact) const;
 	// Copies the AEAD key of a contact and its verified mark as they are stored, for a nick

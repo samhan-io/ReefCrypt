@@ -8,6 +8,9 @@ EXPORTS
 	FiSH_WriteKey10
 	FiSH_GetKey10
 	FiSH_DelKey10
+	FiSH_AllowPlain10
+	FiSH_ReportServer10
+	FiSH_KeyState10
 	FiSH_GetMyIP
 	FiSH_decrypt_msg
 	FiSH_encrypt_msg
@@ -46,4 +49,4 @@ EXPORTS
 	FiSH_Master_Status
 	FiSH_Master_Dialog
 	FiSH_Master_Lock
-	FiSH_KeyState10
+	FiSH_KeyKinds10

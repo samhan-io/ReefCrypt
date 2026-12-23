@@ -54,7 +54,10 @@ on *:UNLOAD:{
   if ($hget(reefcrypt.fish.kx)) hfree reefcrypt.fish.kx
   if ($hget(reefcrypt.fish.reminded)) hfree reefcrypt.fish.reminded
   if ($hget(reefcrypt.fish.runtime)) hfree reefcrypt.fish.runtime
+  .timerfish10dhask.* off
   if ($hget(reefcrypt.fish.pending)) hfree reefcrypt.fish.pending
+  if ($hget(reefcrypt.fish.dhask)) hfree reefcrypt.fish.dhask
+  if ($hget(reefcrypt.fish.dhshown)) hfree reefcrypt.fish.dhshown
   if ($window(@FiSH-Key)) window -c @FiSH-Key
   if ($window(@FiSH-Keys)) window -c @FiSH-Keys
 }
@@ -65,6 +68,12 @@ raw 005:*:{
   if ($len(%entry) > 8) hadd -m reefcrypt.fish.runtime $+(network.,$cid) $mid(%entry,9)
 }
 
+; The DLL allows plain text for a contact with a key elsewhere (/FiSH.allowplain) only on the server
+; where the user allowed it. It finds the connection by the nick and the source of this line.
+raw 001:*:{
+  if ($hget(reefcrypt.fish.runtime,initialized)) && ($nick != $null) && ($servertarget != $null) .dll %FiSH_dll FiSH_ReportServer10 $1 $nick $servertarget
+}
+
 on *:DISCONNECT:{
   if ($hget(reefcrypt.fish.runtime,initialized)) .dll %FiSH_dll FiSH_AeadKx_Reset $cid
   .timerfish10aeadkx. $+ $cid $+ .* off
@@ -72,6 +81,8 @@ on *:DISCONNECT:{
   if ($hget(reefcrypt.fish.reminded)) hdel -w reefcrypt.fish.reminded $+($cid,.*)
   if ($hget(reefcrypt.fish.runtime)) hdel reefcrypt.fish.runtime $+(network.,$cid)
   if ($hget(reefcrypt.fish.pending)) hdel -w reefcrypt.fish.pending $+($cid,:*)
+  .timerfish10dhask. $+ $cid $+ .* off
+  if ($hget(reefcrypt.fish.dhask)) hdel -w reefcrypt.fish.dhask $+($cid,:*)
 }
 
 alias -l fish10.network {
@@ -356,8 +367,32 @@ alias FiSH.removekey {
   if ($dll(%FiSH_dll,FiSH_DelKey10,$fish10.network %target) == ok) {
     if ($window(@FiSH-Key)) window -c @FiSH-Key
     echo -a ReefCrypt has no key for %target $+ .
+    if ($fish10.plain.state(%target) == blocked) echo -a There is still a key for %target on another network $+ $chr(44) or a contact with a key changed nick to it $+ $chr(44) so messages here are not sent. To allow plain text here $+ $chr(44) type /FiSH.allowplain %target
   }
   else echo -a ReefCrypt could not remove the key for %target $+ .
+}
+
+; $1 contact, $2 on, off or nothing. Uses the NETWORK token of the server like the DLL does, if there is one.
+alias -l fish10.plain.state {
+  if (!$fish10.target.valid($1)) || (!$hget(reefcrypt.fish.runtime,initialized)) || ($servertarget == $null) return
+  return $dll(%FiSH_dll,FiSH_AllowPlain10,$iif($2 != $null,$2,status) $1 $servertarget $hget(reefcrypt.fish.runtime,$+(network.,$cid)))
+}
+
+; Plain text for a contact that has a key on another network, for example the same channel name.
+alias FiSH.allowplain {
+  var %off = $iif($1 == off || $2 == off,1,0)
+  var %target = $fish10.context($iif($1 != off,$1))
+  if ($status != connected) || (!$fish10.target.valid(%target)) {
+    echo -a Usage $+ $chr(58) /FiSH.allowplain <target> [off] $+ $chr(44) while connected to the network
+    return
+  }
+  if (!$hget(reefcrypt.fish.runtime,initialized)) return
+  var %result = $fish10.plain.state(%target,$iif(%off,off,on))
+  if (%result == allowed) echo -a ReefCrypt sends plain text to %target on this network when you connect to $servertarget $+ . To block it again $+ $chr(44) type /FiSH.allowplain %target off
+  elseif (%result == has_key) echo -a ReefCrypt has a key for %target on this network. Remove it first with /FiSH.removekey %target
+  elseif (%result == aead) echo -a ReefCrypt has an AEAD key for %target $+ . Plain text cannot be allowed for this name.
+  elseif (%off) && ($istok(none blocked,%result,32)) echo -a ReefCrypt no longer sends plain text to %target on this network if there is a key for it elsewhere $+ $chr(44) or if a contact with a key changed nick to it.
+  else echo -a ReefCrypt could not change this for %target $+ . Check that blow.ini is writable.
 }
 
 alias FiSH.usechankey {
@@ -490,6 +525,117 @@ alias -l fish10.dh.expire {
   echo -a ReefCrypt key exchange with $2 timed out.
 }
 
+; none, other, renamed, or "<cbc|ecb|locked|unreadable> <stored contact> <network|global|both>".
+alias -l fish10.key.state {
+  return $dll(%FiSH_dll,FiSH_KeyState10,$fish10.network $1)
+}
+
+; A request to replace a key waits in memory for the user, for a little less than the 120 seconds
+; of the peer: "<what the user was asked> <mode> <public key> <user@host> <nick>". The mode is 0 for ECB,
+; 1 for CBC, or _cbc if the peer is Mircryption, which needs another answer. What the user was asked
+; is compared on accept, so that neither the request nor the key can change behind the question.
+; $1 mode, $2 public key, $3 user@host, $4 nick
+alias -l fish10.dh.asked {
+  tokenize 32 $1-
+  return $sha256($1- $fish10.key.state($4) $fish10.contact.key($4))
+}
+; user@host comes from IRC: keep a safe subset only.
+alias -l fish10.dh.address {
+  return $iif($address != $null,$left($regsubex($address,/[^A-Za-z0-9.:_~@\/-]/g,?),100),?)
+}
+
+alias -l fish10.dh.waiting {
+  if (!$fish10.dh.peer.valid($1)) return
+  return $hget(reefcrypt.fish.dhask,$fish10.pending.item($1))
+}
+
+; $1 nick, $2 public key, $3 mode
+alias -l fish10.dh.ask {
+  var %item = $fish10.pending.item($1), %old = $hget(reefcrypt.fish.dhask,%item), %asked = $gettok(%old,1,32)
+  var %request = $3 $2 $fish10.dh.address $1
+  ; A new request of the same contact replaces the old one without another question, but it is shown
+  ; before it is accepted: it can come from somebody else who took the nick. Not more than one question
+  ; for a contact and five on a connection are shown in ten minutes.
+  if (%old == $null) {
+    if ($hget(reefcrypt.fish.dhask)) && ($hfind(reefcrypt.fish.dhask,$+($cid,:*),0,w) >= 20) return
+    var %asked = -, %shown = 0
+    if ($hget(reefcrypt.fish.dhshown)) var %shown = $hfind(reefcrypt.fish.dhshown,$+($cid,:*),0,w)
+    if (!$hget(reefcrypt.fish.dhshown,%item)) && (%shown < 5) {
+      hadd -mu600 reefcrypt.fish.dhshown %item 1
+      var %asked = $fish10.dh.asked(%request)
+      fish10.dh.question %request
+    }
+  }
+  hadd -mu115 reefcrypt.fish.dhask %item %asked %request
+  ; Only the item: a timer evaluates its command again, and the nick comes from IRC.
+  .timerfish10dhask. $+ $replace(%item,:,.) 1 110 fish10.dh.ask.expire %item
+}
+
+; $1 mode, $2 public key, $3 address, $4 nick
+alias -l fish10.dh.question {
+  var %state = $fish10.key.state($4), %name = $gettok(%state,2,32), %scope = $gettok(%state,3,32)
+  if (%name == $null) {
+    echo -a ReefCrypt: $4 wants to set up a Blowfish key with you on $fish10.network by DH1080 key exchange. The request came from $3 $+ .
+    if (%state == renamed) echo -a A contact with a key changed nick to $4 $+ $chr(44) and the key was not copied. The server may have changed its network name.
+    elseif (%state != none) echo -a You have a key for this name $+ $chr(44) or a similar one $+ $chr(44) on another network. If you expected that key to be used here $+ $chr(44) the server may have changed its network name.
+  }
+  else {
+    echo -a ReefCrypt: $4 wants to replace a Blowfish key that you already have by DH1080 key exchange. The request came from $3 $+ .
+    echo -a This replaces the key stored for %name $iif(%scope == global,on all networks,on $fish10.network) $+ .
+    if (%scope == both) echo -a It also replaces the key for %name that is used on every network without its own key.
+    if (%name != $4) echo -a blow.ini uses one entry for nicks that differ only in $chr(91) $+ $chr(44) $chr(93) and ~ $+ $chr(44) so this key may belong to somebody else.
+    if ($gettok(%state,1,32) == cbc) && ($1 == 0) echo -a The new key would use ECB. Your current key uses CBC $+ $chr(44) which is stronger.
+  }
+  echo -a Type /FiSH.dhaccept $4 to accept or /FiSH.dhdecline $4 to decline. Accept only if $4 confirms it in another way. Until then nothing changes.
+}
+
+alias -l fish10.dh.ask.drop {
+  .timerfish10dhask. $+ $replace($1,:,.) off
+  if ($hget(reefcrypt.fish.dhask)) hdel reefcrypt.fish.dhask $1
+}
+
+alias -l fish10.dh.ask.expire {
+  var %entry = $hget(reefcrypt.fish.dhask,$1)
+  fish10.dh.ask.drop $1
+  if (%entry != $null) && ($gettok(%entry,1,32) != -) echo -a ReefCrypt DH1080 key exchange request from $gettok(%entry,5,32) expired. Nothing was changed.
+}
+
+alias -l fish10.dh.answer {
+  if ($status != connected) || (!$fish10.dh.peer.valid($1)) {
+    echo -a Usage $+ $chr(58) /FiSH. $+ $2 <nick> or /FiSH. $+ $2 in a connected query
+    return $false
+  }
+  if (!$fish10.ready) return $false
+  if ($fish10.dh.waiting($1) != $null) return $true
+  echo -a No DH1080 key exchange request from $1 is waiting.
+  return $false
+}
+
+alias FiSH.dhaccept {
+  var %peer = $fish10.context($1)
+  if (!$fish10.dh.answer(%peer,dhaccept)) || ($fish10.readonly.told) return
+  var %item = $fish10.pending.item(%peer), %entry = $fish10.dh.waiting(%peer)
+  var %request = $gettok(%entry,2-,32), %asked = $fish10.dh.asked(%request)
+  if ($gettok(%entry,1,32) !== %asked) {
+    ; The request or the key is not the one that the user saw.
+    hadd -mu115 reefcrypt.fish.dhask %item %asked %request
+    echo -a ReefCrypt: you have not seen this request yet, or your key changed. Please check it and accept it again.
+    fish10.dh.question %request
+    return
+  }
+  fish10.dh.ask.drop %item
+  if ($hget(reefcrypt.fish.dhshown)) hdel reefcrypt.fish.dhshown %item
+  var %mode = $gettok(%entry,2,32)
+  fish10.dh.receive %peer DH1080_INIT $gettok(%entry,3,32) $iif(%mode == 0,0,1) $iif(%mode == _cbc,_cbc) accepted
+}
+
+alias FiSH.dhdecline {
+  var %peer = $fish10.context($1)
+  if (!$fish10.dh.answer(%peer,dhdecline)) return
+  fish10.dh.ask.drop $fish10.pending.item(%peer)
+  echo -a ReefCrypt declined the DH1080 key exchange with %peer $+ . Nothing was changed.
+}
+
 alias keyx FiSH.DH1080_INIT $1
 
 alias FiSH.DH1080_INIT {
@@ -502,6 +648,10 @@ alias FiSH.DH1080_INIT {
   var %item = $fish10.pending.item(%peer)
   if ($hget(reefcrypt.fish.pending,%item)) {
     echo -a ReefCrypt already has an exchange pending with %peer $+ .
+    return
+  }
+  if ($fish10.dh.waiting(%peer) != $null) {
+    echo -a %peer already asked for a DH1080 key exchange. Type /FiSH.dhaccept %peer or /FiSH.dhdecline %peer $+ .
     return
   }
   var %pair = $dll(%FiSH_dll,DH1080_gen,$null)
@@ -535,8 +685,9 @@ on ^*:NOTICE:DH1080_*:?:{
   else fish10.dh.receive $nick $1 $2 $iif($3 === CBC,1,0)
 }
 
+; $1 nick, $2 command, $3 public key, $4 cbc, then _cbc for Mircryption, and accepted if the user accepts it
 alias -l fish10.dh.receive {
-  var %item = $fish10.pending.item($1)
+  var %item = $fish10.pending.item($1), %mircryption = $istok($5-,_cbc,32)
   var %pending = $hget(reefcrypt.fish.pending,%item)
   if ($2 === DH1080_FINISH) {
     if (%pending == $null) {
@@ -552,6 +703,11 @@ alias -l fish10.dh.receive {
   else {
     ; If both peers initiated, the attempt from the first sorted nick wins.
     if (%pending != $null) && ($gettok($sorttok($me $1,32),1,32) == $me) return
+    ; Nobody but the user replaces a key. An exchange that the user started needs no question.
+    if (%pending == $null) && (!$istok($5-,accepted,32)) && ($fish10.key.state($1) != none) {
+      fish10.dh.ask $1 $3 $iif(%mircryption,_cbc,$4)
+      return
+    }
     var %pair = $dll(%FiSH_dll,DH1080_gen,$null)
     var %private = $gettok(%pair,1,32), %public = $gettok(%pair,2,32)
     if (!$fish10.dh.public.valid(%public)) return
@@ -561,15 +717,20 @@ alias -l fish10.dh.receive {
     echo -a ReefCrypt could not complete the key exchange with $1 $+ : invalid public key.
     return
   }
-  var %key = $iif($4 == 1,cbc:) $+ %secret
+  var %key = $iif($4 == 1,cbc:) $+ %secret, %old = $fish10.key.state($1)
   if ($dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes $fish10.network $1 %key) != ok) {
     echo -a ReefCrypt could not save the exchanged key for $1 $+ .
     return
   }
   if (%pending != $null) hdel reefcrypt.fish.pending %item
   .timer $+ $fish10.dh.timer($1) off
-  if ($2 === DH1080_INIT) .notice $1 DH1080_FINISH $+ $5 %public $iif($4 == 1 && $5 == $null,CBC)
+  if ($2 === DH1080_INIT) {
+    if (%mircryption) .notice $1 DH1080_FINISH_cbc %public
+    else .notice $1 DH1080_FINISH %public $iif($4 == 1,CBC)
+  }
   echo -a ReefCrypt established an $iif($4 == 1,CBC,ECB) key with $1 $+ .
+  if ($gettok(%old,2,32) != $null) && ($gettok(%old,2,32) != $1) echo -a It replaced the key stored for $gettok(%old,2,32) $+ .
+  if ($gettok(%old,1,32) == cbc) && ($4 != 1) echo -a The key before it used CBC $+ $chr(44) which is stronger than ECB.
 }
 
 ; AEAD key exchange (FiSH-AEAD-KX1 and KX2). The DLL keeps every key and secret and answers
@@ -751,6 +912,7 @@ alias -l fish10.kx.handle {
     echo -a ReefCrypt: %peer wants to set up an AEAD key with you on $network by key exchange.
     if (%detail == aead) echo -a This replaces your current AEAD key for %peer $+ .
     elseif (%detail == legacy) echo -a You already have a Blowfish key for %peer $+ . After the exchange $+ $chr(44) private messages use AEAD.
+    elseif (%detail == other) echo -a You have a key for this name on another network $+ $chr(44) or a contact with a key changed nick to it. If you expected that key to be used here $+ $chr(44) the server may have changed its network name.
     echo -a Type /FiSH.aeadaccept %peer to accept or /FiSH.aeaddecline %peer to decline.
     fish10.kx.arm %peer
   }
@@ -933,7 +1095,7 @@ on *:OPEN:?:*:{
   fish10.kx.remind $target
   if (!$fish10.enabled(%autokeyx)) || (!$hget(reefcrypt.fish.runtime,initialized)) return
   if ($fish10.network == $null) || (!$fish10.dh.peer.valid($target)) return
-  if (!$fish10.contact.key($target)) FiSH.DH1080_INIT $target
+  if ($fish10.key.state($target) == none) && ($fish10.dh.waiting($target) == $null) FiSH.DH1080_INIT $target
 }
 
 on ^*:NICK:{
@@ -947,6 +1109,8 @@ on ^*:NICK:{
       fish10.kx.signal cancel $nick nick
     }
   }
+  ; Neither does a DH1080 request that waits for the user.
+  if ($nick != $me) && ($fish10.dh.waiting($nick) != $null) fish10.dh.ask.expire $fish10.pending.item($nick)
   if (%NickTrack != $null) && (!$fish10.enabled(%NickTrack)) return
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   if ($nick == $me) || ($upper($newnick) == $upper($nick)) return
@@ -958,6 +1122,11 @@ on ^*:NICK:{
   if ($network != $null) .dll %FiSH_dll FiSH_CopyAeadKey10 $network $newnick $nick
 }
 
+; Somebody else can take the nick after this.
+on *:QUIT:{
+  if ($fish10.dh.waiting($nick) != $null) fish10.dh.ask.expire $fish10.pending.item($nick)
+}
+
 ; The optional outgoing marker changes the local echo only. A quiet /msg still
 ; passes through the DLL's normal outgoing encryption hook.
 on *:INPUT:*:{
@@ -965,7 +1134,7 @@ on *:INPUT:*:{
     ; Without this, mIRC would show a line that the DLL does not send.
     var %command = $iif($left($1,1) == $comchar && !$ctrlenter,$true,$false)
     if (!%command) || ($istok($+($comchar,me) $+($comchar,say),$1,32)) {
-      if ($dll(%FiSH_dll,FiSH_Master_Status,blocked $iif($fish10.network != $null,$fish10.network,-) $target)) {
+      if ($dll(%FiSH_dll,FiSH_Master_Status,blocked $iif($fish10.network != $null,$fish10.network,-) $target)) && ($fish10.plain.state($target) != allowed) {
         echo $color(Info text) -t $target *** ReefCrypt: message to $target NOT sent: $fish10.locked.reason
         halt
       }
@@ -1225,8 +1394,11 @@ menu status,channel,query,nicklist {
   .$iif($fish10.kx.status($fish10.menu.target($1)) == wait_accept,Decline AEAD key exchange):FiSH.aeaddecline $fish10.menu.target($1)
   .$iif($istok(wait_reply wait_ct wait_confirm wait_ek wait_reveal,$fish10.kx.status($fish10.menu.target($1)),32),Cancel AEAD key exchange):FiSH.aeadcancel $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start key exchange with an older client):FiSH.DH1080_INIT $fish10.menu.target($1)
+  .$iif($fish10.dh.waiting($fish10.menu.target($1)) != $null,Accept key exchange with an older client):FiSH.dhaccept $fish10.menu.target($1)
+  .$iif($fish10.dh.waiting($fish10.menu.target($1)) != $null,Decline key exchange with an older client):FiSH.dhdecline $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Verify AEAD key):FiSH.aeadverify $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Mark AEAD key as verified):fish10.menu.aeadverify $fish10.menu.target($1)
+  .$iif($istok(blocked allowed,$fish10.plain.state($fish10.menu.target($1)),32),Allow plain text here $iif($fish10.plain.state($fish10.menu.target($1)) == allowed,[On],[Off])):FiSH.allowplain $fish10.menu.target($1) $iif($fish10.plain.state($fish10.menu.target($1)) == allowed,off)
   .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Remove the key):FiSH.removekey $fish10.menu.target($1)
   .$iif($fish10.menu.aeadkey($fish10.menu.target($1)),Remove AEAD key):FiSH.removeaeadkey $fish10.menu.target($1)
@@ -1249,6 +1421,7 @@ menu status,channel,query,nicklist {
   .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Remove the key):FiSH.removekey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Use another contact's key):fish10.menu.alias $fish10.menu.target($1)
+  .$iif($istok(blocked allowed,$fish10.plain.state($fish10.menu.target($1)),32),Allow plain text here $iif($fish10.plain.state($fish10.menu.target($1)) == allowed,[On],[Off])):FiSH.allowplain $fish10.menu.target($1) $iif($fish10.plain.state($fish10.menu.target($1)) == allowed,off)
   .$iif($fish10.menu.target($1),AEAD)
   ..Set AEAD key:FiSH.setaeadkey $fish10.menu.target($1)
   ..Generate AEAD key:FiSH.genaeadkey $fish10.menu.target($1)
@@ -1261,6 +1434,8 @@ menu status,channel,query,nicklist {
   ..Verify AEAD key:FiSH.aeadverify $fish10.menu.target($1)
   ..Mark AEAD key as verified:fish10.menu.aeadverify $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start key exchange):keyx $fish10.menu.target($1)
+  .$iif($fish10.dh.waiting($fish10.menu.target($1)) != $null,Accept key exchange):FiSH.dhaccept $fish10.menu.target($1)
+  .$iif($fish10.dh.waiting($fish10.menu.target($1)) != $null,Decline key exchange):FiSH.dhdecline $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),CBC key exchange $fish10.contact.state($fish10.menu.target($1),dh1080_cbc,1)):fish10.contact.toggle $fish10.menu.target($1) dh1080_cbc 1
   .$iif($menu == channel,Topic encryption $fish10.contact.state($fish10.menu.target($1),encrypt_topic,0)):fish10.contact.toggle $fish10.menu.target($1) encrypt_topic 0
   .$iif($fish10.menu.target($1),Incoming marker for this contact $fish10.contact.state($fish10.menu.target($1),mark_encrypted,$fish10.mark.default)):fish10.contact.toggle $fish10.menu.target($1) mark_encrypted $fish10.mark.default

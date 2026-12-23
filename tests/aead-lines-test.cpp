@@ -526,7 +526,7 @@ static void TestTopicMarks()
 		":srv 332 me #open :" + l_frame, ":srv 3320 me #aead :text", ":Eve!u@h TOPICS #aead :text"})
 		CheckEqual(Receive(l_line), l_line + "\r\n", l_line + " is unchanged");
 	CheckEqual(Receive(":Eve!u@h TOPIC Mallet :" + l_frame), ":Eve!u@h TOPIC Mallet :" + l_mark + l_frame + "\n", "a frame for a key on another network");
-	CheckEqual(Receive(":Eve!u@h TOPIC Mallet :hello"), ":Eve!u@h TOPIC Mallet :hello\r\n", "plain text for a key on another network");
+	CheckEqual(Receive(":Eve!u@h TOPIC Mallet :hello"), ":Eve!u@h TOPIC Mallet :" + l_mark + "hello\n", "plain text for a key on another network");
 	CheckEqual(Receive(":Eve!u@h TOPIC #broken :" + l_frame), ":Eve!u@h TOPIC #broken :" + l_mark + l_frame + "\n", "an unusable key");
 	GetBlowIni()->SetInt(L"aead_drop_plaintext", 1);
 	CheckEqual(Receive(s_from + l_head + "hello"), s_from + l_head + l_mark + "hello\n", "aead_drop_plaintext does not drop topics");

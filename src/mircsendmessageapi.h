@@ -43,6 +43,7 @@ public:
 			if (m_mappingHandle && ::GetLastError() == ERROR_ALREADY_EXISTS)
 			{
 				// already used by someone else, try next one
+				::CloseHandle(m_mappingHandle);
 				m_mappingHandle = INVALID_HANDLE_VALUE;
 			}
 		}

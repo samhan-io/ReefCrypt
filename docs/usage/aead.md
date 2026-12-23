@@ -177,6 +177,11 @@ request is shown as a marked action with its file name, and no sound is played. 
 change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
 
+The mark also appears if the AEAD key for this name belongs to another network, because the server
+chooses the network name. Such messages are never dropped: they can be from another person or channel
+with the same name. So a server that changes its network name can make you see text that
+`aead_drop_plaintext=1` would drop, but always with the mark.
+
 Only messages, actions, notices and topics carry a mark. Anything else that mIRC shows is never
 authenticated, even if it contains the text `[AEAD]`. For example:
 
@@ -240,7 +245,8 @@ The date is part of the encrypted message, so nobody can change it.
 
 ## Nick changes and storage
 
-NickTracker copies an AEAD key to a contact's new nick unless that nick already has one.
+NickTracker copies an AEAD key to a contact's new nick unless that nick already has one. If it cannot
+copy the key, [nothing is sent to the new nick](nick-changes.md#if-the-key-was-not-copied).
 AEAD keys are stored per network, and always in the explicit network section such as
 `[EFNet:#channel]`. New AEAD keys are stored as `+OK ` followed by the wrapped key, like
 legacy keys, and raw 64-character entries are still read. Treat `blow.ini` and its backups

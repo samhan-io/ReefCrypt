@@ -240,16 +240,23 @@ void CSocketInfo::Identify(const char* a_data, size_t a_len)
 }
 
 
-// Each recipient needs its own engine dispatch: keys and even the engine may differ.
-static std::vector<std::string> SplitRecipients(const std::string& line)
+// Same rules as FindCommand in fish_10: spaces, "@tags" and ":source" may precede the command.
+static size_t FindCommand(const std::string& line)
 {
-	// Same rules as FindCommand in fish_10: spaces, "@tags" and ":source" may precede the command.
 	size_t command = line.find_first_not_of(' ');
 	for (const char mark : {'@', ':'})
 	{
 		if (command != std::string::npos && line[command] == mark)
 			command = line.find_first_not_of(' ', line.find(' ', command));
 	}
+	return command;
+}
+
+
+// Each recipient needs its own engine dispatch: keys and even the engine may differ.
+static std::vector<std::string> SplitRecipients(const std::string& line)
+{
+	const size_t command = FindCommand(line);
 	if (command == std::string::npos)
 		return {};
 	size_t targets = command;
@@ -281,9 +288,28 @@ static std::vector<std::string> SplitRecipients(const std::string& line)
 }
 
 
+// Many servers also end a line at a lone CR, so a second command can follow it. Returns the start of
+// this command, or npos.
+static size_t FindSecondLine(const std::string& line)
+{
+	const size_t cr = line.find('\r');
+	return cr != std::string::npos && cr + 1 < line.size() && line[cr + 1] != '\n' ? cr + 1 : std::string::npos;
+}
+
+
 // Returns what to send instead of a_line, or a_line itself if no engine changes anything.
 std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 {
+	// A CR in the text is encrypted with the text. In front of it, the command ends there, and the names
+	// behind it are not recipients of this command.
+	std::string before;
+	std::string rest = a_line;
+	for (size_t second; (second = FindSecondLine(rest)) != std::string::npos
+		&& second <= rest.find(" :", std::min(FindCommand(rest), rest.size())); rest.erase(0, second))
+		before += ProcessOutgoingLine(rest.substr(0, second));
+	if (!before.empty())
+		return before + ProcessOutgoingLine(rest);
+
 	auto recipients = SplitRecipients(a_line);
 	if (recipients.empty())
 		recipients.push_back(a_line);
@@ -292,7 +318,6 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 	bool modified = false;
 	for (auto& recipient : recipients)
 	{
-		const size_t cr = recipient.find('\r');
 		if (m_engines->OnOutgoingLine(m_socket, recipient))
 		{
 			INJECT_DEBUG_MSG("encrypted:");
@@ -300,9 +325,8 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 			++m_linesEncrypted;
 			modified = true;
 		}
-		else if (cr != std::string::npos && cr + 1 < recipient.size() && recipient[cr + 1] != '\n')
+		else if (FindSecondLine(recipient) != std::string::npos)
 		{
-			// Many servers also end a line at a lone CR, so a second command can follow it.
 			std::string lines;
 			for (size_t start = 0; start < recipient.size();)
 			{
@@ -434,7 +458,7 @@ void CSocketInfo::OnSendingWebSocket(const char* a_data, size_t a_len)
 }
 
 
-// Only to learn from the 005 line which network this is. mIRC gets the data in any case.
+// Only for the lines that tell the engines about the server and about new nicks. mIRC gets the data in any case.
 void CSocketInfo::OnReceivingWebSocket(const char* a_data, size_t a_len)
 {
 	const size_t MAX_HTTP_HEAD = 65536;
@@ -471,13 +495,16 @@ void CSocketInfo::OnReceivingWebSocket(const char* a_data, size_t a_len)
 			std::string line = message.text.substr(start, end - start);
 			start = end + 1;
 			++m_linesReceived;
-			// The first word after the optional tags and the source.
-			const size_t source = line.empty() || line[0] != '@' ? 0 : line.find(" :");
-			const size_t command = source == std::string::npos ? source : line.find(' ', source + 1);
-			if (command != std::string::npos && line.compare(command, 5, " 005 ") == 0)
+			// Read the line like mIRC: without any CR, and up to a NUL.
+			line.erase(std::min(line.find('\0'), line.size()));
+			line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
+			const size_t command = std::min(FindCommand(line), line.size());
+			if (line.compare(command, 4, "001 ") == 0 || line.compare(command, 4, "005 ") == 0 || _strnicmp(line.c_str() + command, "NICK ", 5) == 0)
 			{
-				line += '\n';
-				m_engines->OnIncomingLine(m_socket, line);
+				line += "\r\n";
+				// The engine wants to hide this line, but mIRC already has it. Send nothing more, see OnSendingWebSocket.
+				if (m_engines->OnIncomingLine(m_socket, line) && line.empty())
+					return m_webSocketReceived.reset();
 			}
 		}
 	}
