@@ -572,7 +572,7 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_network, const std::string& a_
 
 	if(!m_noLegacy)
 	{
-		l_result = DeleteBlowKey(a_contact) || l_result;
+		l_result = DeleteBlowKey(a_contact) && l_result;
 	}
 
 	return l_result;
@@ -1057,6 +1057,11 @@ std::wstring CBlowIni::GetSectionValue(const std::string& a_name, const wchar_t*
 
 bool CBlowIni::ReadSectionValue(const std::string& a_name, const wchar_t* a_key, std::wstring& ar_value) const
 {
+	if(m_iniPath.empty())
+	{
+		ar_value.clear();
+		return false; // Nobody has said yet where the keys are. Waiting does not help.
+	}
 	for(int l_try = 0; ; ++l_try)
 	{
 		::SetLastError(ERROR_SUCCESS);
