@@ -10,7 +10,7 @@
 | `/FiSH.setkey_utf8 <target> <key>` | Sets the key and passes the key bytes through as supplied. |
 | `/FiSH.showkey [target]` | Shows the key in the `@FiSH-Key` window. |
 | `/FiSH.removekey [target]` | Removes the key. |
-| `/FiSH.allowplain <target> [off]` | Allows plain text to a target that only has a key [on another network](multi-network.md#the-same-name-on-two-networks) (1.2.1 or later). |
+| `/FiSH.allowplain <target> [off]` | Allows plain text to a target that only has a key [on another network](multi-network.md#the-same-name-on-two-networks), or to the [new nick](nick-changes.md#if-the-key-was-not-copied) of a contact with a key (1.2.1 or later). |
 | `/FiSH.usechankey <target> <source>` | Makes `<target>` use the key (and CBC mode) of `<source>`. |
 | `/keyx [nick]` | Starts a DH1080 key exchange with a nick. Without a nick it uses the current query. |
 | `/FiSH.DH1080_INIT [nick]` | Same as `/keyx`. |
@@ -59,7 +59,7 @@ need a target only appear when there is a valid one.
 | Show the key | `/FiSH.showkey` |
 | Remove the key | `/FiSH.removekey` |
 | Use another contact's key | Asks for a channel or nick, then runs `/FiSH.usechankey`. |
-| Allow plain text here [On/Off] | `/FiSH.allowplain`. Appears only when the key for this name belongs to another network. |
+| Allow plain text here [On/Off] | `/FiSH.allowplain`. Appears only when the key for this name belongs to another network, or when a contact with a key changed nick to it. |
 | AEAD > Set AEAD key / Generate AEAD key / Remove AEAD key | The three AEAD commands. |
 | AEAD > Start / Accept / Decline / Cancel AEAD key exchange | The AEAD key exchange commands. Entries appear only when they apply. |
 | AEAD > Verify AEAD key | `/FiSH.aeadverify` |

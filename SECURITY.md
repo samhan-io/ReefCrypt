@@ -25,11 +25,13 @@ IRC connection for something else. All messages on that connection were then sen
 Without TLS, anybody who can change the traffic could do the same.
 
 The server also sends the name of the network. If that name was missing or not the one under which a key is stored,
-messages to that contact were sent in plain text. Messages to the operators of a channel (`@#chan`), to some lists of
+messages to that contact were sent in plain text. After a nick change, the same happened to messages to the new nick.
+Messages to the operators of a channel (`@#chan`), to some lists of
 targets and some other unusual lines did not use the key either.
 
 **Could this be fixed?** - Yes. It is fixed in 1.2.1. Update if you use an older version. If only another network has a
-key for a name, ReefCrypt now blocks the message until you set a key or allow plain text there with `/FiSH.allowplain`.
+key for a name, or if a contact changed nick and its key could not be copied, ReefCrypt now blocks the message until you
+set a key or allow plain text there with `/FiSH.allowplain`.
 
 ReefCrypt still does not work on WebSocket connections (`ws:` and `wss:`). Everything there is sent in plain text.
 
@@ -40,7 +42,8 @@ also with a key for the weaker ECB mode. No question was asked. In `blow.ini`, n
 `~` share one key, so another nick could be enough.
 
 **Could this be fixed?** - Yes. Since 1.2.1 you have to accept an exchange that replaces a key. The question shows the
-stored contact and a change from CBC to ECB. It cannot show who is really asking: check that with your contact.
+address of the sender, the stored contact and a change from CBC to ECB. It cannot show who is really asking: check that
+with your contact.
 
 ### Unsigned Distribution
 

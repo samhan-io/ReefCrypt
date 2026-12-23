@@ -46,6 +46,8 @@ Keep your `blow.ini`. See [Manual installation](manual-installation.md).
 - Since 1.2.1, a message is not sent if the contact only has a key on another network. If you want
   plain text there, type `/FiSH.allowplain <target>` once. See
   [Multi-network keys](../usage/multi-network.md#the-same-name-on-two-networks).
+- Since 1.2.1, a message to the new nick of a contact is not sent if the key could not be copied, also
+  when NickTracker is off. See [Nick changes](../usage/nick-changes.md#if-the-key-was-not-copied).
 - Since 1.2.1, ReefCrypt asks before a key exchange that somebody else starts replaces a key. See
   [DH1080 key exchange](../usage/key-exchange.md#when-you-already-have-a-key).
 - Run `/fishdebug` to confirm that everything loaded.

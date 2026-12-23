@@ -52,7 +52,14 @@ ReefCrypt stores the permission for this contact, this network and the server ad
 connected to. If you connect with another address, you have to allow it again. Another server that
 uses the same network name cannot use it. If you reach several networks through one bouncer address,
 the bouncer can. Setting a key ends the permission. It is not possible for a name that has an
-[AEAD key](aead.md) on any network.
+[AEAD key](aead.md) on any network. A permission for `@#chan` or `bob@server` is the one for `#chan` or
+`bob`.
+
+Topics use the setting *Encrypt topic* of the key. Without a key on this network, a topic is encrypted or
+blocked if the setting is on for the same name on any network.
+
+A similar message appears when a contact with a key changes nick and the key cannot be copied. See
+[Nick changes](nick-changes.md#if-the-key-was-not-copied).
 
 The plaintext prefix (`+p `) still sends a single message in plain text.
 

@@ -47,7 +47,7 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `aead_mark` | text | `[AEAD]` | Mark and a space put in front of every message that was authenticated and decrypted with an `aead_key`. Cannot be turned off; an empty value uses the default. `mark_encrypted` and `mark_position` do not apply to AEAD messages. |
 | `aead_unauthenticated_mark` | text | `[UNAUTHENTICATED]` | Mark and a space put in front of incoming PRIVMSG and actions in an AEAD conversation that are not authenticated AEAD messages. An empty value uses the default. |
 | `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages instead of marking them. If the AEAD key belongs to another network, they are only marked. |
-| `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Incoming AEAD key exchanges. `auto` answers when you have no key for the nick and asks otherwise, `ask` always asks, `off` never answers. |
+| `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Incoming AEAD key exchanges. `auto` answers when you have no key for the nick, also not on another network, and asks otherwise, `ask` always asks, `off` never answers. |
 | `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before an AEAD key exchange expires. |
 | `MyIP_service` | URL or host name | none | Used by the *Show public IP* menu entry and `/FiSH.showmyip`. Examples: `checkip.dyndns.org`, `iplookup.flashfxp.com`, `ip4.me`, `www.ipchicken.com`, `ifconfig.me`. |
 | `no_legacy` | 0 or 1 | 0 | Faster, but breaks compatibility with old `blow.ini` files. See below. Needs a restart of mIRC. |
@@ -101,7 +101,7 @@ Prefer the `[network:contact]` form.
 | `mark_encrypted` | 0 or 1 | 1 if the global `mark_encrypted` is not empty, otherwise 0 | Set to 0 to turn off the crypt mark on incoming messages for this contact. |
 | `dh1080_cbc` | 0 or 1 | 1 | Offer CBC when you start a key exchange with this contact. This option is set by the menu entry *CBC key exchange*. |
 | `Alias` | contact name on the same network | none | Legacy and no longer written. Existing entries are read and followed up to 8 hops. If an alias does not lead to a key, ReefCrypt blocks outgoing messages to the contact. Setting a key explicitly replaces the alias. |
-| `allow_plain` | server address | none | Plain text is allowed for this contact although another network has a key for the name. Written by `/FiSH.allowplain`. See [Multi-network keys](../usage/multi-network.md#the-same-name-on-two-networks). |
+| `allow_plain` | server address | none | Plain text is allowed for this contact although another network has a key for the name, or a contact with a key changed nick to it. Written by `/FiSH.allowplain`. See [Multi-network keys](../usage/multi-network.md#the-same-name-on-two-networks). |
 | `date` | DD/MM/YYYY | set automatically | Updated whenever a new key is set. Not used for anything else. |
 
 ### `aead_key`

@@ -15,11 +15,14 @@ about them. The project's own document is
 Before 1.2.1, the server or a proxy could turn off the encryption of a whole connection. Use 1.2.1 or
 later. See [Known issues](../troubleshooting/known-issues.md#before-121-a-server-could-turn-off-the-encryption).
 Version 1.2.1 also fixes [other problems](../troubleshooting/known-issues.md#other-problems-fixed-in-121):
-plain text after a changed network name or to `@#chan`, and keys that others could replace.
+plain text after a changed network name, after a nick change behind it, or to `@#chan`, and keys that
+others could replace.
 
 The server still delivers your messages and chooses names. It can tell mIRC that a contact has a new
-nick. If the key does not follow, messages to the new nick are plain text. Check that the new nick has
-a key before you go on.
+nick. If the key does not follow, ReefCrypt [does not send](../usage/nick-changes.md#if-the-key-was-not-copied)
+your messages until you decide. It remembers such nicks until you restart mIRC. A nick that the server
+or a person only tells you in a message is not known to ReefCrypt: messages to it are plain text if it
+has no key.
 Connections to [WebSocket servers](../troubleshooting/known-issues.md#websocket-servers) are still not
 encrypted.
 
@@ -62,8 +65,8 @@ IRC and FiSH cannot verify that the remote party is who they claim to be.
 ### No protection against MITM attacks
 
 FiSH does nothing to protect against man-in-the-middle attacks. This includes the DH1080 key
-exchange. ReefCrypt asks before somebody else's exchange replaces a key, but it cannot tell you who
-is asking.
+exchange. ReefCrypt asks before somebody else's exchange replaces a key and shows the address of the
+sender, but the server can change that too. It cannot tell you who is asking.
 
 ## Using ReefCrypt securely
 

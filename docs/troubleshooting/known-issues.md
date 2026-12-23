@@ -31,6 +31,10 @@ These also affect every version before 1.2.1, unless the text says otherwise.
   notices and topics to that contact were sent in plain text. This mostly affects profiles with
   `no_legacy=1`. Now ReefCrypt does not send them and tells you why. See
   [the same name on two networks](../usage/multi-network.md#the-same-name-on-two-networks).
+- **A nick change could end the encryption.** If the network name was wrong when a contact changed nick,
+  the key was not copied, and your next messages in the same query window were sent in plain text. Now
+  ReefCrypt [does not send them](../usage/nick-changes.md#if-the-key-was-not-copied) until you decide.
+  This also applies if NickTracker is off.
 - **Some lines did not use the key.** Messages and notices to the operators of a channel (`@#chan`,
   `/omsg`, `/onotice`), to `nick@server` and to some lists of targets, notices that begin with `DH`,
   topics set with `SATOPIC`, and lines that a script sends in an unusual form were sent in plain
@@ -41,6 +45,8 @@ These also affect every version before 1.2.1, unless the text says otherwise.
 - **A key exchange could replace your key.** Anybody who used the nick of a contact could replace the
   Blowfish key for that contact with a DH1080 key exchange, also with a key for the weaker ECB mode.
   Now ReefCrypt asks you first. See [Key exchange](../usage/key-exchange.md#when-you-already-have-a-key).
+  An [AEAD key exchange](../usage/aead.md) with a contact who only has a key on another network was
+  accepted without a question (since 1.2.0). Now ReefCrypt asks there too.
 - **Some plain text in an AEAD conversation had no mark** (since 1.1.0). `[UNAUTHENTICATED]` was
   missing when the network name was different or missing, when the nick was written in another way
   that IRC treats as equal, such as `bob{1}` for `bob[1]`, and for unusual lines that mIRC shows like
@@ -85,6 +91,17 @@ target. Before version 1.2.1, this was only the case if the script began with `C
 In `blow.ini`, `[` and `]` in a nick are stored as `~`. So `[bob]`, `]bob[` and `~bob~` share one
 Blowfish key. Before a key exchange replaces such a key, ReefCrypt shows the name under which it is
 stored. AEAD keys are not affected.
+
+## Names outside the Windows code page
+
+`blow.ini` is normally stored in the code page of Windows. Characters that this code page does not have,
+such as Japanese or Cyrillic letters on a Western European Windows, are stored as `?` or as a similar
+letter. This only matters with `no_legacy=1`. Such names of the same length can share one entry: `#日本`
+and `#мы` both become `#??`. A new key for one of them replaces the key of the other one, and a key on
+another network blocks plain text to both. A name cannot be stored correctly if it has a character that
+Windows replaces by `]`, or by a space at its end. Messages to it are not sent.
+
+If you use `no_legacy=1`, prefer names with letters of your code page for encrypted channels.
 
 ## AdMuncher
 

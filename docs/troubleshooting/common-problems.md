@@ -33,6 +33,9 @@ If the message says that there is a key for this name elsewhere, the key belongs
 or the server sent no network name or a different one. See
 [the same name on two networks](../usage/multi-network.md#the-same-name-on-two-networks).
 
+If the message says that a contact with a key changed nick, NickTracker could not copy the key. See
+[Nick changes](../usage/nick-changes.md#if-the-key-was-not-copied).
+
 For AEAD targets, see [what is refused](../usage/aead.md#what-is-refused-instead-of-leaked).
 
 ## Key exchange does nothing

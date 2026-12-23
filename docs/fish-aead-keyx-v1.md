@@ -187,7 +187,7 @@ The exchange MUST NOT replace an existing AEAD key without explicit consent, and
 
 `aead_keyx_accept` in `[FiSH]`:
 
-- `auto` (default): answer an `INIT` without asking, but only when no AEAD and no legacy key exists for the peer on this network. A stranger gains nothing from this. The stranger can only obtain a key for conversations with its own nick, and incoming plaintext from that nick is then marked as unauthenticated.
+- `auto` (default): answer an `INIT` without asking, but only when no AEAD and no legacy key exists for the peer. Since 1.2.1 this includes keys of other networks, and nicks that a contact with a key changed to, because the server chooses the network name. A stranger gains nothing from this. The stranger can only obtain a key for conversations with its own nick, and incoming plaintext from that nick is then marked as unauthenticated.
 - `ask`: always require `/FiSH.aeadaccept`.
 - `off`: never answer. The notice is hidden, and one local line says that a request from `<nick>` was ignored.
 

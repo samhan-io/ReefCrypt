@@ -67,8 +67,8 @@ This file explains all settings and their implications in blow.ini.
 	* Name: aead_keyx_accept
 		Value: auto, ask or off
 		Default: auto
-		Incoming AEAD key exchanges (/FiSH.aeadkeyx). auto answers if there is no key for the nick
-		and asks otherwise, ask always asks, off never answers.
+		Incoming AEAD key exchanges (/FiSH.aeadkeyx). auto answers if there is no key for the nick,
+		also not on another network, and asks otherwise, ask always asks, off never answers.
 
 	* Name: aead_keyx_timeout
 		Value: 30 to 600
@@ -140,7 +140,8 @@ This file explains all settings and their implications in blow.ini.
 		Default: (no default)
 		Written by /FiSH.allowplain <contact> in a [network:contact] section without a key. Plain text to
 		this contact is allowed on this network and server, although another network has a key for the
-		same name. Without it, FiSH does not send messages to such a contact.
+		same name, or a contact with a key changed nick to it. Without it, FiSH does not send messages
+		to such a contact.
 
 	* Name: aead_key
 		Value: a securely generated 32-byte shared key encoded as exactly 64 hexadecimal characters

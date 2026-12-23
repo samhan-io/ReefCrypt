@@ -156,7 +156,8 @@ messages to a configured AEAD target always use AEAD.
 
 ## Nick changes and storage
 
-NickTracker copies an AEAD key to a contact's new nick unless that nick already has one.
+NickTracker copies an AEAD key to a contact's new nick unless that nick already has one. If it cannot
+copy the key, [nothing is sent to the new nick](nick-changes.md#if-the-key-was-not-copied).
 AEAD keys are stored per network, and always in the explicit network section such as
 `[EFNet:#channel]`. New AEAD keys are stored as `+OK ` followed by the wrapped key, like
 legacy keys, and raw 64-character entries are still read. Treat `blow.ini` and its backups

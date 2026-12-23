@@ -205,7 +205,8 @@ manual say who is affected. 1.2.1 also fixes other cases in which messages were 
 key could be replaced by somebody else.
 
 If a contact only has a key on another network, messages to it are not sent. Set a key on this
-network, or allow plain text there with `/FiSH.allowplain <target>`.
+network, or allow plain text there with `/FiSH.allowplain <target>`. The same applies to the new nick of a
+contact if its key could not be copied.
 
 Servers with a WebSocket address (`ws:` or `wss:`) are not supported. Messages there are sent in plain
 text, also to contacts with a key.
