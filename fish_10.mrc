@@ -605,6 +605,7 @@ alias -l fish10.kx.handle {
     echo -a ReefCrypt: %peer wants to set up an AEAD key with you on $network by key exchange.
     if (%detail == aead) echo -a This replaces your current AEAD key for %peer $+ .
     elseif (%detail == legacy) echo -a You already have a Blowfish key for %peer $+ . After the exchange $+ $chr(44) private messages use AEAD.
+    elseif (%detail == other) echo -a You have a key for this name on another network $+ $chr(44) or a contact with a key changed nick to it. If you expected that key to be used here $+ $chr(44) the server may have changed its network name.
     echo -a Type /FiSH.aeadaccept %peer to accept or /FiSH.aeaddecline %peer to decline.
     fish10.kx.arm %peer
   }

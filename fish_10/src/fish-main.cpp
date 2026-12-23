@@ -1641,6 +1641,11 @@ public:
 		return l_present;
 	}
 
+	bool HasKeyElsewhere(const std::string& a_nick) override
+	{
+		return GetBlowIni()->HasAeadKeyForTarget(a_nick) || GetBlowIni()->HasBlowKeyForTarget(a_nick) || RenamedKeys(a_nick);
+	}
+
 	bool InstallAeadKey(const std::string& a_network, const std::string& a_nick, const std::string& a_hex) override
 	{
 		return s_engineRegistered.load() && GetBlowIni()->SetAeadKey(a_network, a_nick, a_hex);

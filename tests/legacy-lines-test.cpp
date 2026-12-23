@@ -614,6 +614,7 @@ static void TestNickChanges()
 		}
 		Check(l_irc.Send("PRIVMSG bob2 :+p text") == "PRIVMSG bob2 :text\n", l_mode + ": the plaintext prefix still works");
 		Check(KeyState("Renamed bob2") == "renamed" && KeyState("Renamed bob99") == "none", l_mode + ": a key exchange has to ask");
+		Check(CIniKeyStore().HasKeyElsewhere("bob2") && CIniKeyStore().HasKeyElsewhere("bob") && !CIniKeyStore().HasKeyElsewhere("carl"), l_mode + ": an AEAD key exchange has to ask");
 		// AEAD contacts: also with outgoing encryption turned off, and other requests.
 		l_irc.Receive(":alice!u@h NICK alice2");
 		for(const std::string l_text : {"secret", "\x01VERSION secret\x01", "+p secret"})
