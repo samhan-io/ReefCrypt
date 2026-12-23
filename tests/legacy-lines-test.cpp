@@ -320,7 +320,14 @@ static void TestTargetNames()
 	}
 	Check(Unchanged(l_irc, "CNOTICE Bob,Al #open :DH1080_INIT abc"), "a key exchange notice to a list");
 
+	for(const std::string l_cmd : {"WALLCHOPS", "wallhops", ":me  WALLVOICES ", "@label=1 WALLCHOPS"})
+	{
+		Check(Blocked(l_irc, l_cmd + " #ecb :secret") && Blocked(l_irc, l_cmd + " #open,@#ecb secret"), l_cmd + " is blocked");
+		Check(Unchanged(l_irc, l_cmd + " #open :text") && Unchanged(l_irc, l_cmd), l_cmd + " without a key is unchanged");
+	}
+
 	GetBlowIni()->SetInt(L"encrypt_notice", 0);
+	Check(Unchanged(l_irc, "WALLCHOPS #ecb :text"), "encrypt_notice=0 applies to WALLCHOPS");
 	for(const std::string l_target : {"@#ecb", "Bob@srv", "#ecb"})
 		Check(Unchanged(l_irc, "NOTICE " + l_target + " :text"), "encrypt_notice=0 applies to " + l_target);
 	Check(Unchanged(l_irc, "CNOTICE Bob,Al #open :text"), "encrypt_notice=0 applies to CNOTICE");
@@ -348,6 +355,8 @@ static void TestAeadTargets()
 		}
 		Check(Unchanged(l_irc, "NOTICE " + l_target + " :DHAEAD1_INIT abc"), "AEAD: key exchange notice to " + l_target);
 	}
+	const size_t l_echoes = s_echoes.size();
+	Check(Unchanged(l_irc, "WALLCHOPS #aead :text") && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "not protected by AEAD"), "AEAD: WALLCHOPS has a warning");
 	CheckSent(l_irc, "NOTICE @#dual :secret", "NOTICE @#dual :", "dual-key", false);
 	Check(l_irc.Send("PRIVMSG #aead\rPRIVMSG #aead :secret").find("secret") == std::string::npos, "AEAD: second command after a CR");
 }
