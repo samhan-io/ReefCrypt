@@ -511,6 +511,36 @@ static void TestUnauthenticatedMarks()
 }
 
 
+// blow.ini is not a Unicode file, so names outside the code page of the system change when they are stored.
+static void TestCodePage()
+{
+	const std::string l_key(64, 'a'), l_rename = ":srv 005 me NETWORK=Renamed :are supported by this server";
+	for(const bool l_noLegacy : {true, false})
+	{
+		for(const std::string l_name : {"#caf\xC3\xA9", "#\xE6\x97\xA5\xE6\x9C\xAC", "#\xD0\xBC\xD0\xB8\xD1\x80", "\xD0\xB8\xD0\xB2\xD0\xB0\xD0\xBD",
+			"#\xF0\x9F\x94\x92", "#\xC4\x80\xC5\x81", "#\xEF\xBC\xA1\xEF\xBC\x9A\xEF\xBC\xA2", "#a\xEF\xBC\xBD" "b", "#a\xEF\xBC\xBB" "b", "#a\xE3\x80\x80", "\xE3\x80\x80" "a"}) // Best fit: A, L, A:B, a]b, a[b and spaces.
+		{
+			const std::string l_mode = std::string(l_noLegacy ? "no_legacy=1: " : "no_legacy=0: ") + l_name;
+			for(const bool l_aead : {false, true})
+			{
+				WriteIni(l_noLegacy ? "[FiSH]\r\nno_legacy=1\r\n" : "[FiSH]\r\nno_legacy=0\r\n");
+				Check(l_aead ? GetBlowIni()->SetAeadKey("Net", l_name, l_key) : GetBlowIni()->WriteBlowKey("Net", l_name, std::string("key")), l_mode + ": store a key");
+				if(!l_noLegacy) // Keep only the key of the network.
+					::WritePrivateProfileStringA(l_name.c_str(), nullptr, nullptr, UnicodeToCp(CP_ACP, s_iniPath).c_str());
+				Connection l_irc(50);
+				Check(!Contains(l_irc.Send("PRIVMSG " + l_name + " :secret"), "secret"), l_mode + ": encrypted or blocked");
+				l_irc.Receive(l_rename);
+				Check(l_aead ? l_irc.Send("PRIVMSG " + l_name + " :secret").empty() : Blocked(l_irc, "PRIVMSG " + l_name + " :secret"), l_mode + ": blocked on another network");
+				if(l_aead && l_name.front() == '#')
+					Check(Contains(l_irc.Receive(":eve!e@h PRIVMSG " + l_name + " :[AEAD] text"), ":[UNAUTHENTICATED] [AEAD] text"), l_mode + ": marked on another network");
+				for(const std::string l_other : {"#open", "#cafe", "#x", "#\xE6\x97\xA5", "#\xE6\x97\xA5\xE6\x9C\xAC\xE6\x9C\xAC\xE6\x9C\xAC", "bob"})
+					Check(Unchanged(l_irc, "PRIVMSG " + l_other + " :text"), l_mode + ": does not block " + l_other);
+			}
+		}
+	}
+}
+
+
 // "[]" gives an empty name in the list of sections, which must not end it.
 static void TestEmptySection()
 {
@@ -588,6 +618,7 @@ int wmain(int argc, wchar_t** argv)
 	TestTargetNames();
 	TestAeadTargets();
 	TestOtherNetwork();
+	TestCodePage();
 	TestEmptySection();
 	TestOddTargets();
 	TestKeyState();

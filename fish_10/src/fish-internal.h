@@ -25,7 +25,7 @@ protected:
 
 	static std::string FixContactName(const std::string& a_name);
 	bool ReadSectionNames(std::vector<std::wstring>& ar_names) const;
-	std::wstring FoldTarget(const std::string& a_contact) const;
+	std::vector<std::wstring> StoredNames(const std::string& a_contact) const;
 public:
 	CBlowIni(std::wstring a_iniPath = L"");
 	void SetIniPath(std::wstring a_iniPath);

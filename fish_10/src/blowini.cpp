@@ -1,4 +1,5 @@
 #include "fish-internal.h"
+#include <algorithm>
 #include <cwchar>
 #include <string_view>
 #include <time.h>
@@ -499,9 +500,30 @@ bool CBlowIni::ReadSectionNames(std::vector<std::wstring>& ar_names) const
 }
 
 
-std::wstring CBlowIni::FoldTarget(const std::string& a_contact) const
+// The names under which a contact can be in the list of sections. Windows stores them in the code page
+// of the system, unless blow.ini is a UTF-16 file: missing characters become similar ones or "?".
+std::vector<std::wstring> CBlowIni::StoredNames(const std::string& a_contact) const
 {
-	return FoldTargetName(UnicodeFromCp(m_noLegacy ? CP_UTF8 : CP_ACP, a_contact));
+	const std::wstring l_contact = UnicodeFromCp(m_noLegacy ? CP_UTF8 : CP_ACP, a_contact);
+	std::vector<std::wstring> l_names{FoldTargetName(l_contact)};
+	std::wstring l_stored = UnicodeFromCp(CP_ACP, UnicodeToCp(CP_ACP, l_names.front()));
+	if(l_stored != l_names.front())
+	{
+		// A character that becomes "]" ends the name of the section, and spaces at its end are lost.
+		l_stored.erase(std::min(l_stored.find(L']'), l_stored.size()));
+		l_stored.erase(l_stored.find_last_not_of(L' ') + 1);
+		l_names.push_back(FoldTargetName(l_stored));
+	}
+	return l_names;
+}
+
+
+static bool IsTarget(const std::wstring& a_section, const std::vector<std::wstring>& a_names)
+{
+	const std::wstring l_section = FoldTargetName(a_section);
+	return std::any_of(a_names.begin(), a_names.end(), [&](const auto& a_name) {
+		return ::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_section.c_str(), -1, a_name.c_str(), -1) == CSTR_EQUAL;
+	});
 }
 
 
@@ -532,7 +554,7 @@ bool CBlowIni::HasBlowKeyForTarget(const std::string& a_contact, bool a_topics) 
 	std::vector<std::wstring> l_names;
 	if(!ReadSectionNames(l_names))
 		return true;
-	const std::wstring l_target = FoldTarget(a_contact);
+	const auto l_targets = StoredNames(a_contact);
 	const auto l_firstChar = [this](const wchar_t* a_section, const wchar_t* a_item) {
 		wchar_t l_value[2] = {};
 		::GetPrivateProfileStringW(a_section, a_item, L"", l_value, _countof(l_value), m_iniPath.c_str());
@@ -541,13 +563,11 @@ bool CBlowIni::HasBlowKeyForTarget(const std::string& a_contact, bool a_topics) 
 
 	for(const std::wstring& l_section : l_names)
 	{
-		// [contact] or [network:contact]. Compare the end, because a network name can contain a colon.
-		const std::wstring l_name = FoldTargetName(l_section);
-		if(l_name.size() < l_target.size())
-			continue;
-		const size_t l_start = l_name.size() - l_target.size();
-		if((l_start > 0 && l_name[l_start - 1] != L':')
-			|| ::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_name.c_str() + l_start, -1, l_target.c_str(), -1) != CSTR_EQUAL)
+		// [contact] or [network:contact]. Both parts can contain a colon.
+		bool l_match = IsTarget(l_section, l_targets);
+		for(size_t l_colon = l_section.find(L':'); !l_match && l_colon != std::wstring::npos; l_colon = l_section.find(L':', l_colon + 1))
+			l_match = IsTarget(l_section.substr(l_colon + 1), l_targets);
+		if(!l_match)
 			continue;
 		if(!l_firstChar(l_section.c_str(), L"key") && !l_firstChar(l_section.c_str(), ALIAS_ITEM))
 			continue;
@@ -578,13 +598,11 @@ bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
 	std::vector<std::wstring> l_names;
 	if(!ReadSectionNames(l_names))
 		return true;
-	const std::wstring l_target = FoldTarget(a_contact);
+	const auto l_targets = StoredNames(a_contact);
 
 	for(const std::wstring& l_section : l_names)
 	{
-		const auto l_contact = FoldTargetName(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP));
-		if(::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_contact.c_str(), -1,
-			l_target.c_str(), -1) != CSTR_EQUAL)
+		if(!IsTarget(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP), l_targets))
 			continue;
 		wchar_t l_value[2] = {};
 		if(::GetPrivateProfileStringW(l_section.c_str(), AEAD_KEY_ITEM, L"", l_value, _countof(l_value), m_iniPath.c_str()))
