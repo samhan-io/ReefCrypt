@@ -162,8 +162,6 @@ struct PrivateKeyInfo
 {
 	SecretKey key;
 	Digest contact{};
-	// Why no channel key may be exchanged under this key, or nullptr.
-	const char* distrust = nullptr;
 };
 
 struct Contact
@@ -303,11 +301,15 @@ struct Engine::Impl
 		if (!fish_aead_kx::StateOfStoredValue(usual.value, state))
 			return "crypto";
 		info.contact = state.digest;
-		if (!store.IsVerified(network, nick, hex.value))
-			info.distrust = "unverified";
-		else if (store.IsReused(network, usual.value))
-			info.distrust = "reused";
 		return nullptr;
+	}
+
+	// Why no channel key may be exchanged under the key of this contact, or nullptr. This reads all
+	// of blow.ini, so an incoming frame has to be authentic first.
+	const char* Distrust(const std::string& network, const std::string& nick, const PrivateKeyInfo& info)
+	{
+		const Secret hex(HexOf(View(info.key)));
+		return !store.IsVerified(network, nick, hex.value) ? "unverified" : store.IsReused(network, hex.value) ? "reused" : nullptr;
 	}
 
 	const char* Unavailable(const std::string& network)
@@ -416,7 +418,8 @@ std::string Engine::Check(const std::string& network, const std::string& nick)
 	PrivateKeyInfo contact;
 	if (const char* const reason = m_impl->PrivateKey(network, nick, contact))
 		return Error(reason);
-	return contact.distrust ? Error(contact.distrust) : "ok";
+	const char* const distrust = m_impl->Distrust(network, nick, contact);
+	return distrust ? Error(distrust) : "ok";
 }
 
 std::string Engine::Offer(const std::string& cid, const std::string& network, const std::string& nick,
@@ -433,8 +436,8 @@ std::string Engine::Offer(const std::string& cid, const std::string& network, co
 	PrivateKeyInfo contact;
 	if (const char* const reason = m_impl->PrivateKey(network, nick, contact))
 		return Error(reason);
-	if (contact.distrust)
-		return Error(contact.distrust);
+	if (const char* const reason = m_impl->Distrust(network, nick, contact))
+		return Error(reason);
 
 	const Secret hex(m_impl->store.ReadKey(network, channel));
 	SecretKey channelKey;
@@ -493,8 +496,8 @@ std::string Engine::Receive(const std::string& cid, const std::string& network, 
 	if (contact.frames.size() >= MaxFramesPerMinute)
 		return std::exchange(contact.floodTold, true) ? "ignore" : Error("flood");
 	contact.frames.push_back(now);
-	if (sender.distrust)
-		return m_impl->Report(nick, sender.distrust, now);
+	if (const char* const reason = m_impl->Distrust(network, nick, sender))
+		return m_impl->Report(nick, reason, now);
 
 	protocol::Message message;
 	switch (protocol::Parse(plaintext.value, message))
@@ -572,7 +575,7 @@ std::string Engine::Accept(const std::string& cid, const std::string& network, c
 	PrivateKeyInfo sender;
 	const char* reason = m_impl->PrivateKey(network, nick, sender);
 	if (!reason)
-		reason = sender.contact != offer.contact ? "replaced" : sender.distrust;
+		reason = sender.contact != offer.contact ? "replaced" : m_impl->Distrust(network, nick, sender);
 	if (reason)
 	{
 		m_impl->offers.erase(found);
