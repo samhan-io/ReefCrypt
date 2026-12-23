@@ -26,6 +26,9 @@ From version 1.2.1, only what mIRC itself sends decides.
 
 These also affect every version before 1.2.1, unless the text says otherwise.
 
+- **Messages of ReefCrypt could stop appearing.** If two or more mIRC windows ran at the same time for
+  long, ReefCrypt could lose the ability to show why a message was not sent. The message was still not
+  sent.
 - **The network name decided whether a message was encrypted.** The server sends the name of the
   network. If it was missing or not the name under which the key is stored, messages, actions,
   notices and topics to that contact were sent in plain text. This mostly affects profiles with
