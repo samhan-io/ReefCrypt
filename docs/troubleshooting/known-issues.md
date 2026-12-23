@@ -29,7 +29,8 @@ These also affect every version before 1.2.1, unless the text says otherwise.
 - **The network name decided whether a message was encrypted.** The server sends the name of the
   network. If it was missing or not the name under which the key is stored, messages, actions,
   notices and topics to that contact were sent in plain text. This mostly affects profiles with
-  `no_legacy=1`. Now ReefCrypt does not send them and tells you why. See
+  `no_legacy=1`. AEAD contacts were affected only with `no_legacy=1` and a name with letters that the
+  Windows code page lacks. Now ReefCrypt does not send them and tells you why. See
   [the same name on two networks](../usage/multi-network.md#the-same-name-on-two-networks).
 - **A nick change could end the encryption.** If the network name was wrong when a contact changed nick,
   the key was not copied, and your next messages in the same query window were sent in plain text. Now

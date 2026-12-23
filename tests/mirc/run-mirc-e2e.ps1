@@ -992,7 +992,6 @@ try {
 
         # A key that only exists for another network.
         [void](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes OtherNet Olga cbc:olga)' -Eval)
-        [void](Invoke-Mc $A '/writeini -n "$mircdirblow.ini" FiSH no_legacy 1')
         Send-Raw (& $init 'Olga' ' CBC')
         & $check 'a key on another network leads to a question' (Wait-Until { (& $said 'Olga wants to set up a Blowfish key') + (& $said "Olga $question") -eq 1 } 5)
 
@@ -1020,15 +1019,13 @@ try {
         & $check 'a request ends when the contact leaves' (Wait-Until { (& $said 'request from Jan expired') -eq 1 } 5)
         [void](Invoke-Mc $A '/FiSH.dhaccept Jan')
         & $check 'and cannot be accepted' ((& $said 'No DH1080 key exchange request from Jan') -eq 1 -and (Get-KeyValue $A 'Jan') -eq $jan)
-        # Without no_legacy=1 a new key replaces the global one as well.
-        [void](Invoke-Mc $A '/writeini -n "$mircdirblow.ini" FiSH no_legacy 0')
-        [void](Invoke-Mc $A '/dll %FiSH_dll FiSH_SetIniPath %blow_ini')
-        [void](Set-LegacyKey $A 'Kim' 'cbc:oldkey')
+        # The tests use no_legacy=1. Without it, a new key replaces the global one as well.
+        [void](Invoke-Mc $A '$dll(%FiSH_dll,INI_SetBool,no_legacy 0)' -Eval); [void](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_SetIniPath,%blow_ini)' -Eval)
+        if (-not (Set-LegacyKey $A 'Kim' 'cbc:oldkey')) { Report FAIL 'alice stored the key for Kim'; return }
         Send-Raw (& $init 'Kim' ' CBC')
         & $check 'the question names the global key' (Wait-Until { (& $said 'also replaces the key for Kim that is used on every network') -eq 1 } 5)
         foreach ($n in 'Ivy', 'Jan', 'Kim') { [void](Invoke-Mc $A "/FiSH.removekey $n") }
-        [void](Invoke-Mc $A '/writeini -n "$mircdirblow.ini" FiSH no_legacy 1')
-        [void](Invoke-Mc $A '/dll %FiSH_dll FiSH_SetIniPath %blow_ini')
+        [void](Invoke-Mc $A '$dll(%FiSH_dll,INI_SetBool,no_legacy 1)' -Eval); [void](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_SetIniPath,%blow_ini)' -Eval)
 
         [void](Wait-Until { $sent.Elapsed.TotalSeconds -gt 113 } 115)
         & $check 'a request expires' ((& $said 'request from Dave expired') -eq 1)
@@ -1041,7 +1038,6 @@ try {
     # ---- 43
     Scenario 'S43 names behind a changed network name' {
         if (-not (Test-Export $Build 'FiSH_ReportServer10')) { Report SKIP 'alice build sends plain text after a nick change'; return }
-        [void](Invoke-Mc $A '/writeini -n "$mircdirblow.ini" FiSH no_legacy 1')
         [void](Invoke-Mc $A '/window -a "Status Window"')
         $said = { param($Text) [int](Invoke-Mc $A ('$fline(Status Window,*' + $Text + '*,0)') -Eval) }
         $name = { param($Value) Send-Raw ":irc.test 005 Alice NETWORK=$Value :are supported by this server"; Start-Sleep -Milliseconds 500 }
