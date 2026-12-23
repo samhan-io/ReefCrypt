@@ -681,6 +681,7 @@ void TestNicksAndAnswers()
 	const auto accepted = p.Accept();
 	p.alice->Nick("1", "Net", "Bob", "Robert");
 	p.alice.store.Set("Robert", Private);
+	p.alice.store.unverified.insert("Net robert"); // A nick change does not copy the mark.
 	Equal(p.alice->Receive("1", "Net", "Robert", accepted.substr(3)), "accepted #reefcrypt", "accepted under a new nick");
 	Equal(p.alice->Unanswered("1"), "none", "answered");
 

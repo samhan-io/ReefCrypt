@@ -1969,6 +1969,13 @@ try {
         if (Test-Shown $A '*same key is stored for Carol*') { Report PASS 'that message names the other nick too' } else { Report FAIL 'that message does not name the other nick' }
         Set-Verified $A $peer
         [void](Expect-Share 'confirming resolves it' $A "/FiSH.aeadsharekey $chan $peer" $A "accepted $peer $chan")
+        # An answer after a nick change still belongs to the offer.
+        $hex, $code = -split (New-AeadKey $A $chan)
+        [void](Expect-Share 'an offer before a nick change' $A "/FiSH.aeadsharekey $chan $peer" $B "offer Alice replace first $code $chan")
+        [void](Send-Expect 'bob becomes Robbie' $B '/nick Robbie' $A "NICK $peer Robbie"); $B.Nick = 'Robbie'
+        [void](Expect-Share 'his answer counts' $B "/FiSH.aeadacceptkey Alice $chan $code replace" $A "accepted Robbie $chan")
+        [void](Send-Expect 'the nick is back again' $B "/nick $peer" $A "NICK Robbie $peer"); $B.Nick = $peer
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Robbie" + ')') -Eval)
         [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Carol" + ')') -Eval)
         Test-NoKeyLeak
         [void](Clear-QueryKeys)

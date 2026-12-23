@@ -576,11 +576,16 @@ std::string Engine::Receive(const std::string& cid, const std::string& network, 
 	if (contact.frames.size() >= MaxFramesPerMinute)
 		return std::exchange(contact.floodTold, true) ? "ignore" : Error("flood");
 	contact.frames.push_back(now);
-	if (const std::string reason = m_impl->Distrust(network, nick, sender); !reason.empty())
-		return m_impl->Report(Cause::Authentic, nick, reason, now);
-
 	protocol::Message message;
-	switch (protocol::Parse(plaintext.value, message))
+	const auto parsed = protocol::Parse(plaintext.value, message);
+	// An answer stores nothing and names the offer that it belongs to. The contact may have changed nick
+	// since the offer, so it needs no mark.
+	if (parsed != protocol::Parsed::Ok || message.type == protocol::OfferType)
+	{
+		if (const std::string reason = m_impl->Distrust(network, nick, sender); !reason.empty())
+			return m_impl->Report(Cause::Authentic, nick, reason, now);
+	}
+	switch (parsed)
 	{
 	case protocol::Parsed::Invalid: return m_impl->Report(Cause::Authentic, nick, "invalid", now);
 	case protocol::Parsed::Version: return m_impl->Report(Cause::Authentic, nick, "version", now);
