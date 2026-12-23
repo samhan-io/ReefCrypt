@@ -28,8 +28,9 @@ not copied. To allow plain text here, type /FiSH.allowplain bob2
 - **You want plain text:** type `/FiSH.allowplain <nick>`, or use *ReefCrypt > Allow plain text here* in
   the menu.
 
-This also applies to the next nicks of this contact, on every connection, until you restart mIRC. A
-contact to whom you allowed plain text can change nick without this. After about 1000 such nick changes,
+This also applies to the next nicks of this contact, on every connection. It ends for a nick when you set
+a key for it, allow plain text or restart mIRC. If you remove a key yourself, that nick is not blocked,
+unless there is still a key for it elsewhere. A contact to whom you allowed plain text can change nick without this. After about 1000 such nick changes,
 ReefCrypt asks for a decision for every nick without a key.
 
 ## Turn it on or off
