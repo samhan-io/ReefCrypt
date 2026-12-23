@@ -501,8 +501,47 @@ static bool NormalizeMessageLine(std::string& a_line)
 }
 
 
-static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len);
-static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_len);
+// mIRC reads a line as UTF-8. Each byte that is not part of a valid character is the Latin-1 character
+// with this number, whatever the rest of the line is. Returns the line in UTF-8, like the names in the
+// script and in outgoing lines.
+static std::string ReadLikeMirc(std::string_view a_line)
+{
+	std::string l_result;
+	l_result.reserve(a_line.size());
+	for(size_t i = 0; i < a_line.size();)
+	{
+		const auto l_byte = [&](size_t a_offset) { return i + a_offset < a_line.size() ? static_cast<unsigned char>(a_line[i + a_offset]) : 0; };
+		const unsigned char l_first = l_byte(0), l_second = l_byte(1);
+		size_t l_size = l_first < 0x80 ? 1 : l_first >= 0xC2 && l_first < 0xE0 ? 2 : l_first >= 0xE0 && l_first < 0xF0 ? 3 : l_first >= 0xF0 && l_first < 0xF5 ? 4 : 0;
+		// Too long forms, halves of a pair and numbers above U+10FFFF.
+		if((l_first == 0xE0 && l_second < 0xA0) || (l_first == 0xED && l_second > 0x9F) || (l_first == 0xF0 && l_second < 0x90) || (l_first == 0xF4 && l_second > 0x8F))
+			l_size = 0;
+		for(size_t k = 1; k < l_size; ++k)
+		{
+			if((l_byte(k) & 0xC0) != 0x80)
+				l_size = 0;
+		}
+		if(l_size)
+		{
+			l_result += a_line.substr(i, l_size);
+			i += l_size;
+			continue;
+		}
+		l_result += static_cast<char>(0xC0 | (l_first >> 6));
+		l_result += static_cast<char>(0x80 | (l_first & 0x3F));
+		++i;
+	}
+	return l_result;
+}
+
+
+// What happened to an incoming line, the most important last.
+enum class Incoming { Unchanged, Decrypted, Marked, Final };
+
+
+// a_event: also store what the line says about the connection.
+static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len, bool a_event, Incoming& ar_result);
+static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_len, bool a_event, Incoming& ar_result);
 
 
 /* called from fish_inject.dll */
@@ -516,18 +555,32 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	// way, or "PRIV\rMSG" would be a message for mIRC only.
 	const size_t l_nul = l_line.find('\0');
 	const auto l_body = WithoutIrcTerminator(l_line.substr(0, l_nul));
-	if(l_nul == std::string_view::npos && l_body.find('\r') == std::string_view::npos)
-		return OnIncomingLine(a_socket, a_line, a_len);
-	std::string l_seen(l_body);
-	std::erase(l_seen, '\r');
-	l_seen += "\r\n";
-	return OnIncomingLine(a_socket, l_seen.c_str(), l_seen.size());
+	std::string l_bytes(l_line);
+	if(l_nul != std::string_view::npos || l_body.find('\r') != std::string_view::npos)
+	{
+		l_bytes = l_body;
+		std::erase(l_bytes, '\r');
+		l_bytes += "\r\n";
+	}
+	const std::string l_read = ReadLikeMirc(l_bytes);
+	Incoming l_result = Incoming::Unchanged;
+	char* const l_shown = OnIncomingLine(a_socket, l_read.c_str(), l_read.size(), true, l_result);
+	if(l_read == l_bytes || l_result == Incoming::Final)
+		return l_shown;
+
+	// blow.ini can also have the name as the bytes in the line. Such a key still decrypts, and has
+	// priority as before, but it must not take away a mark.
+	Incoming l_bytesResult = Incoming::Unchanged;
+	char* const l_bytesShown = OnIncomingLine(a_socket, l_bytes.c_str(), l_bytes.size(), false, l_bytesResult);
+	const bool l_useBytes = l_bytesShown && (l_bytesResult > l_result || (l_bytesResult == l_result && l_result == Incoming::Decrypted));
+	delete[] (l_useBytes ? l_shown : l_bytesShown);
+	return l_useBytes ? l_bytesShown : l_shown;
 }
 
 
 // mIRC also accepts spaces in front of a line, and lines without a source. Brings these to the
 // form "[@tags ]:source command ..." that OnIncomingSourceLine reads. Needs a terminated string.
-static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len)
+static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len, bool a_event, Incoming& ar_result)
 {
 	constexpr std::string_view NoSource = ":! "; // An empty nick, which has no key.
 	const std::string_view l_line(a_line, a_len);
@@ -540,7 +593,7 @@ static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		return nullptr;
 	const bool l_hasSource = l_line[l_next] == ':';
 	if(l_start == 0 && l_hasSource)
-		return OnIncomingSourceLine(a_socket, a_line, a_len);
+		return OnIncomingSourceLine(a_socket, a_line, a_len, a_event, ar_result);
 
 	std::string l_usual(l_line.substr(l_start, l_tagEnd - l_start));
 	if(!l_usual.empty())
@@ -549,7 +602,7 @@ static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	if(!l_hasSource)
 		l_usual += NoSource;
 	l_usual += l_line.substr(l_next);
-	char* const l_result = OnIncomingSourceLine(a_socket, l_usual.c_str(), l_usual.size());
+	char* const l_result = OnIncomingSourceLine(a_socket, l_usual.c_str(), l_usual.size(), a_event, ar_result);
 	if(!l_result || l_hasSource)
 		return l_result;
 	std::string l_shown(l_result);
@@ -560,7 +613,7 @@ static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len)
 }
 
 
-static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_len)
+static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_len, bool a_event, Incoming& ar_result)
 {
 	if (!a_socket || !a_line || a_len < 1 || (*a_line != ':' && *a_line != '@'))
 		return nullptr;
@@ -580,11 +633,17 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		l_afterTag = p + 1;
 	}
 
-	StoreWelcome(a_socket, l_afterTag);
-	if (!StoreNickChange(a_socket, l_afterTag))
-		return CopyIrcLine({});
+	if (a_event)
+	{
+		StoreWelcome(a_socket, l_afterTag);
+		if (!StoreNickChange(a_socket, l_afterTag))
+		{
+			ar_result = Incoming::Final;
+			return CopyIrcLine({});
+		}
+	}
 
-	if (strstr(l_afterTag, " ") == strstr(l_afterTag, " 005 "))
+	if (a_event && strstr(l_afterTag, " ") == strstr(l_afterTag, " 005 "))
 	{
 		const std::string l_line(a_line, a_len);
 		std::string::size_type l_pos = l_line.find(" NETWORK=");
@@ -858,6 +917,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 			{
 				// Authenticated lines always carry a mark that ordinary text cannot obtain
 				// from FiSH, so that they can be told apart from injected plaintext.
+				ar_result = Incoming::Final;
 				return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + AeadMark(*l_ini) + " " + l_plaintext + "\n");
 			}
 		}
@@ -871,6 +931,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 			// Anything else in an AEAD conversation, including legacy ciphertext and
 			// frames that fail authentication, stays opaque and is marked or dropped. A key of another
 			// network can belong to somebody else with the same name, so those lines are only marked.
+			ar_result = Incoming::Marked;
 			if(l_ownKey && l_ini->GetBool(L"aead_drop_plaintext", false))
 				return CopyIrcLine({});
 			std::string l_text = l_message;
@@ -1001,6 +1062,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		(l_cmd_type == CMD_ACTION ? "\x01\n" : "\n");
 
 	// return and let fish_inject handle the rest:
+	ar_result = Incoming::Decrypted;
 	char* szResult = new char[l_newMsg.size() + 1];
 	strcpy_s(szResult, l_newMsg.size() + 1, l_newMsg.c_str());
 
@@ -1276,12 +1338,38 @@ static char* OnOutgoingWallchops(HANDLE a_socket, std::string_view a_line, const
 }
 
 
+static char* OnOutgoingLine(HANDLE a_socket, const char* a_line, size_t a_len);
+
+
 /* called from fish_inject.dll */
 char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
 	if(!a_socket || !a_line || a_len < 1)
 		return nullptr;
+	char* const l_result = OnOutgoingLine(a_socket, a_line, a_len);
+	if(l_result)
+		return l_result;
 
+	// mIRC sends UTF-8, but a script can send other bytes with its own socket. Do not send text in
+	// plain text if the name has a key in the reading of mIRC.
+	const std::string_view l_line(a_line, a_len);
+	const size_t l_command = std::min(FindCommand(l_line), l_line.size());
+	const size_t l_nameEnd = std::min(l_line.find(' ', l_line.find_first_not_of(' ', l_line.find(' ', l_command))), l_line.size());
+	const std::string l_read = ReadLikeMirc(l_line.substr(0, l_nameEnd));
+	if(l_read == l_line.substr(0, l_nameEnd))
+		return nullptr;
+	const std::string l_usual = l_read + std::string(l_line.substr(l_nameEnd));
+	char* const l_other = OnOutgoingLine(a_socket, l_usual.c_str(), l_usual.size());
+	if(!l_other || !*l_other)
+		return l_other;
+	delete[] l_other;
+	EchoToMirc("*** ReefCrypt: message NOT sent: there is a key for the target, but its name is not sent as UTF-8.");
+	return CopyIrcLine({});
+}
+
+
+static char* OnOutgoingLine(HANDLE a_socket, const char* a_line, size_t a_len)
+{
 
 	const auto l_ini = GetBlowIni();
 

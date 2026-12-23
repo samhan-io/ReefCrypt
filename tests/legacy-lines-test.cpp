@@ -737,6 +737,201 @@ static void TestNamesThatAreNotNicks()
 }
 
 
+// A name on the wire, and how mIRC reads and sends it (tested with mIRC 7.86).
+struct Name { std::string wire, mirc; };
+static std::vector<Name> Nicks()
+{
+	using namespace std::string_literals;
+	return {{"zed", "zed"}, {"ZeD", "ZeD"}, {"z\xC3\xB6" "d", "z\xC3\xB6" "d"}, {"z\xF6" "d", "z\xC3\xB6" "d"}, {"z\xD6" "d", "z\xC3\x96" "d"},
+		{"z\x80\x81\x9D" "b", "z\xC2\x80\xC2\x81\xC2\x9D" "b"}, {"z\xC3", "z\xC3\x83"}, {"\xC3\xA9\xF6", "\xC3\xA9\xC3\xB6"},
+		{"\xC0\xAFz", "\xC3\x80\xC2\xAFz"}, {"\xE0\x80\xAFz", "\xC3\xA0\xC2\x80\xC2\xAFz"}, {"\xED\xA0\x80z", "\xC3\xAD\xC2\xA0\xC2\x80z"},
+		{"\xE3\x81z", "\xC3\xA3\xC2\x81z"}, {"\xF4\x90\x80\x80z", "\xC3\xB4\xC2\x90\xC2\x80\xC2\x80z"}, {"\xF8\x88\x80\x80\x80", "\xC3\xB8\xC2\x88\xC2\x80\xC2\x80\xC2\x80"},
+		{"\xF0\x9F\x98\x80z", "\xF0\x9F\x98\x80z"}, {"\xD0\xB8\xD0\xB2", "\xD0\xB8\xD0\xB2"}, {"\xE6\x97\xA5\xE6\x9C\xAC", "\xE6\x97\xA5\xE6\x9C\xAC"},
+		{"z\xEF\xBC\xBD" "b", "z\xEF\xBC\xBD" "b"}, {"\xEF\xBC\xBDz", "\xEF\xBC\xBDz"}, {"\xC5\x82z", "\xC5\x82z"}, {"z\xE3\x80\x80", "z\xE3\x80\x80"}, {"z\xC2\xA0", "z\xC2\xA0"},
+		{"[zed]", "[zed]"}, {"{zed}^", "{zed}^"}, {"zed|\\", "zed|\\"}, {"zed~", "zed~"}, {"$zed", "$zed"}, {"-zed", "-zed"}, {"zed.x/y", "zed.x/y"},
+		{std::string(150, 'z'), std::string(150, 'z')}};
+}
+static std::vector<Name> OddNicks()
+{
+	std::vector<Name> l_names;
+	for(const std::string l_name : {"zed@x", "zed!x", "zed%x", "zed!u@h", "zed,yy", "yy,zed", ",zed", "zed,", "#zed", "&zed", "@#zed", "%#zed", "+#zed", "&#zed", "~&#zed", "!#zed", "@&zed", "#zed,yy", "@zed,yy", "@zed", "+zed", "~zed",
+		"!zed", "%zed", "@+zed", "+zed@x", "=zed", "zed:x", "zed#1", "z\x01" "d", "z\x02" "d", "\tzed", "*zed", "?zed", "0", "$$zed", "#", "&", "@", "+", "~&@%+"})
+		l_names.push_back({l_name, l_name});
+	l_names.push_back({"z\xF6" "d@x", "z\xC3\xB6" "d@x"});
+	l_names.push_back({"#z\xF6" "d", "#z\xC3\xB6" "d"});
+	l_names.push_back({"@#z\xF6" "d", "@#z\xC3\xB6" "d"});
+	return l_names;
+}
+static std::string Upper(std::string a_name)
+{
+	for(char& l_char : a_name)
+		if(l_char >= 'a' && l_char <= 'z') l_char -= 32;
+	return a_name;
+}
+
+
+// Every form of a name in every place where a name is read.
+static void TestNameMatrix()
+{
+	const std::string l_key(64, 'a'), l_renamed = ":srv 005 me NETWORK=Renamed :are supported", l_same = ":srv 005 me NETWORK=Net :are supported";
+	const std::string l_mark = "[UNAUTHENTICATED] [AEAD] fake";
+	SOCKET l_socket = 2000;
+	auto l_nicks = Nicks(), l_all = l_nicks;
+	for(const auto& l_name : OddNicks())
+		l_all.push_back(l_name);
+	size_t l_cases = 0;
+	for(const bool l_aead : {false, true})
+	for(const std::string l_legacy : {"0", "1"})
+	for(const std::string& l_network : {l_same, l_renamed, std::string()})
+	{
+		const std::string l_mode = std::string(l_aead ? "AEAD" : "Blowfish") + ", no_legacy=" + l_legacy + ", '" + l_network.substr(0, 26) + "', ";
+		const auto l_reset = [&] {
+			s_renamed.clear();
+			WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\nencrypt_notice=1\r\nencrypt_action=1\r\nplain_prefix=\"+p \"\r\n").c_str());
+		};
+		const auto l_set = [&](const std::string& a_name) {
+			return l_aead ? GetBlowIni()->SetAeadKey("Net", a_name, l_key) : GetBlowIni()->WriteBlowKey("Net", a_name, std::string("k"));
+		};
+		const auto l_noText = [&](Connection& a_irc, const std::string& a_target, const std::string& a_what) {
+			for(const std::string l_text : {"secret", "\x01""ACTION secret\x01", "\x01""action secret\x01"})
+			{
+				++l_cases;
+				const std::string l_wire = a_irc.Send("PRIVMSG " + a_target + " :" + l_text);
+				Check(!Contains(l_wire, "secret"), l_mode + a_what + ": plain text: " + l_wire);
+			}
+			if(!l_aead)
+				Check(!Contains(a_irc.Send("NOTICE " + a_target + " :secret"), "secret"), l_mode + a_what + ": plain text in a notice");
+		};
+
+		for(const auto& l_name : l_all)
+		{
+			// The new nick, without a copied key. mIRC renames the window unless it does not see the line.
+			l_reset();
+			l_set("Bob");
+			Connection l_irc(l_socket++, l_network), l_other(l_socket++, ":srv 005 me NETWORK=Third :are supported");
+			std::string l_window = l_irc.Receive(":Bob!b@h NICK :" + l_name.wire).empty() ? "Bob" : l_name.mirc;
+			l_noText(l_irc, l_window, "new nick " + l_name.mirc);
+			l_noText(l_irc, Upper(l_window), "new nick in capitals " + l_name.mirc);
+			for(const std::string l_channel : {"#zed", "&zed", "#z\xC3\xB6" "d", "#open", "yy", "x"})
+				Check(Unchanged(l_other, "PRIVMSG " + l_channel + " :text") && Unchanged(l_irc, "PRIVMSG " + l_channel + " :text"), l_mode + "a nick change to " + l_name.mirc + " does not block " + l_channel);
+			// The next nick.
+			if(!l_irc.Receive(":" + (l_window == "Bob" ? l_window : l_name.wire) + "!b@h NICK Next").empty())
+				l_window = "Next";
+			l_noText(l_irc, l_window, "nick after " + l_name.mirc);
+		}
+
+		for(const auto& l_name : l_nicks)
+		{
+			// The old nick.
+			l_reset();
+			l_set(l_name.mirc);
+			Connection l_irc(l_socket++, l_network);
+			l_irc.Receive(":" + l_name.wire + "!b@h NICK Next");
+			l_noText(l_irc, "Next", "old nick " + l_name.mirc);
+
+			// The contact and channels, also as a script would send the bytes.
+			for(const std::string l_prefix : {"", "#", "&"})
+			{
+				l_reset();
+				l_set(l_prefix + l_name.mirc);
+				std::vector<std::string> l_targets;
+				for(const std::string& l_target : {l_name.mirc, Upper(l_name.mirc), l_name.wire})
+				{
+					l_targets.push_back(l_prefix + l_target);
+					if(l_prefix == "#")
+						for(const std::string l_status : {"@", "+", "~&@%+"})
+							l_targets.push_back(l_status + "#" + l_target);
+					if(l_prefix.empty() && l_target.find_first_of("$-") != 0)
+						l_targets.insert(l_targets.end(), {l_target + "@srv", l_target + "%h", l_target + "!u@h", ":" + l_target, "nobody," + l_target, l_target + ",nobody"});
+				}
+				for(const auto& l_target : l_targets)
+				{
+					++l_cases;
+					const std::string l_wire = l_irc.Send("PRIVMSG " + l_target + " :secret");
+					// The part for "nobody" may leave.
+					for(const auto& l_line : Lines(l_wire))
+						Check(!Contains(l_line, "secret") || l_line == "PRIVMSG nobody :secret\r", l_mode + "target " + l_target + ": " + l_line);
+				}
+				if(!l_aead)
+					continue;
+
+				// Forged marks.
+				for(const std::string& l_wireName : {l_name.wire, Upper(l_name.wire)})
+				{
+					std::vector<std::string> l_lines;
+					if(l_prefix.empty())
+						l_lines = {":" + l_wireName + "!e@h PRIVMSG me :", ":" + l_wireName + " PRIVMSG me :", ":" + l_wireName + "@h PRIVMSG +me :", " :" + l_wireName + "!\xFF@h PRIVMSG @me,x :", "@a=\xFF :" + l_wireName + "!e@h  privmsg  me "};
+					else
+						l_lines = {":eve!e@h PRIVMSG " + l_prefix + l_wireName + " :", ":\xF6!e@h PRIVMSG @" + l_prefix + l_wireName + " ", ":eve!e@h PRIVMSG x," + l_prefix + l_wireName + " :", "PRIVMSG " + l_prefix + l_wireName + " :"};
+					for(const auto& l_line : l_lines)
+					{
+						++l_cases;
+						Check(Contains(l_irc.Receive(l_line + "[AEAD] fake"), l_mark), l_mode + "no mark: " + l_line);
+						Check(Contains(l_irc.Receive(l_line + "\x01""action [AEAD] fake\x01"), l_mark), l_mode + "no mark on an action: " + l_line);
+					}
+				}
+			}
+		}
+	}
+	std::printf("%zu combinations of names\n", l_cases);
+}
+
+
+// Keys decrypt for every form of a name, and entries of older versions or other programs still do.
+static void TestNameKeys()
+{
+	const std::string l_hex(64, 'a');
+	for(const std::string l_legacy : {"0", "1"})
+	for(const auto& l_name : Nicks())
+	{
+		if(Contains(l_name.wire, "\xEF\xBC\xBD") || Contains(l_name.wire, "\xE3\x80\x80"))
+			continue; // "]" or a space at the end in the code page: cannot be stored.
+		for(const bool l_cbc : {false, true})
+		for(const std::string l_prefix : {"", "#"})
+		{
+			const std::string l_what = "no_legacy=" + l_legacy + (l_cbc ? ", CBC: " : ", ECB: ") + l_prefix + l_name.mirc, l_value = l_cbc ? "cbc:k" : "k";
+			WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\nmark_position=0\r\n").c_str());
+			Connection l_irc(3000);
+			const std::string l_head = l_prefix.empty() ? ":" + l_name.wire + "!e@h PRIVMSG me :" : ":\xE9ve!e@h PRIVMSG " + l_prefix + l_name.wire + " :";
+			Check(GetBlowIni()->WriteBlowKey("Net", l_prefix + l_name.mirc, l_value), "store the key: " + l_what);
+			Check(Contains(l_irc.Receive(l_head + Encrypted("hello", "k", l_cbc)), " :hello\n"), "decrypted: " + l_what);
+			CheckSent(l_irc, "PRIVMSG " + l_prefix + l_name.mirc + " :secret", "PRIVMSG " + l_prefix + l_name.mirc + " :", "k", l_cbc);
+			if(l_legacy == "0" && l_name.wire != l_name.mirc)
+			{
+				// The bytes of the line, which 1.2.0 used, together with another key for the name of mIRC.
+				Check(GetBlowIni()->WriteBlowKey("Net", l_prefix + l_name.mirc, std::string("another"))
+					&& GetBlowIni()->WriteBlowKey("Net", l_prefix + l_name.wire, l_value), "store the key for the bytes: " + l_what);
+				Check(l_irc.Receive(l_head + Encrypted("hello", "k", l_cbc)) == l_head + "hello\n", "the key for the bytes decrypts: " + l_what);
+				WriteIni("[FiSH]\r\nno_legacy=0\r\nmark_position=0\r\n");
+				Check(GetBlowIni()->WriteBlowKey("Net", l_prefix + l_name.wire, l_value), "store only the key for the bytes");
+				Check(l_irc.Receive(l_head + Encrypted("hello", "k", l_cbc)) == l_head + "hello\n", "only the key for the bytes: " + l_what);
+			}
+		}
+
+		// AEAD: a real message is authentic in every form of the name.
+		WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\n").c_str());
+		Connection l_irc(3001);
+		Check(GetBlowIni()->SetAeadKey("Net", l_name.mirc, l_hex), "store the AEAD key");
+		fish_aead::Key l_key{};
+		std::string l_frame;
+		fish_aead::test::UsePeer(1);
+		Check(fish_aead::ParseKey(l_hex, l_key) && fish_aead::Seal(l_key, "hello", l_frame), "seal");
+		fish_aead::test::UsePeer(0);
+		const std::string l_shown = l_irc.Receive(":" + l_name.wire + "!e@h PRIVMSG me :" + l_frame);
+		Check(Contains(l_shown, " :[AEAD] hello\n"), "no_legacy=" + l_legacy + ": AEAD from " + l_name.mirc + ": " + l_shown);
+	}
+	// An entry in the code page, for example from another program. Text to the name of mIRC is not sent.
+	for(const std::string l_legacy : {"0", "1"})
+	{
+		s_renamed.clear();
+		WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\n[Net:#caf\xE9]\r\nkey=k\r\n[Net:b\xF6" "b]\r\nkey=k\r\n").c_str());
+		Connection l_irc(3002);
+		for(const std::string l_target : {"#caf\xC3\xA9", "b\xC3\xB6" "b"})
+			Check(!Contains(l_irc.Send("PRIVMSG " + l_target + " :secret"), "secret"), "an entry in the code page: " + l_target);
+	}
+}
+
+
 // What the script shows before a key exchange replaces a key.
 static void TestKeyState()
 {
@@ -949,6 +1144,8 @@ int wmain(int argc, wchar_t** argv)
 	TestTopicSetting();
 	TestNickChanges();
 	TestNamesThatAreNotNicks();
+	TestNameMatrix();
+	TestNameKeys();
 	TestServerReport();
 	TestCommandAfterCr();
 	TestCodePage();

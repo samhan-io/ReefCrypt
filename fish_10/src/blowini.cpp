@@ -504,15 +504,21 @@ bool CBlowIni::ReadSectionNames(std::vector<std::wstring>& ar_names) const
 // of the system, unless blow.ini is a UTF-16 file: missing characters become similar ones or "?".
 std::vector<std::wstring> CBlowIni::StoredNames(const std::string& a_contact) const
 {
-	const std::wstring l_contact = UnicodeFromCp(m_noLegacy ? CP_UTF8 : CP_ACP, a_contact);
-	std::vector<std::wstring> l_names{FoldTargetName(l_contact)};
-	std::wstring l_stored = UnicodeFromCp(CP_ACP, UnicodeToCp(CP_ACP, l_names.front()));
-	if(l_stored != l_names.front())
+	std::vector<std::wstring> l_names;
+	// no_legacy=0 stores the bytes of the UTF-8 name. The user or another program can also have written
+	// the name itself, or have changed no_legacy.
+	for(const UINT l_codePage : {CP_UTF8, CP_ACP})
 	{
-		// A character that becomes "]" ends the name of the section, and spaces at its end are lost.
-		l_stored.erase(std::min(l_stored.find(L']'), l_stored.size()));
-		l_stored.erase(l_stored.find_last_not_of(L' ') + 1);
-		l_names.push_back(FoldTargetName(l_stored));
+		const std::wstring l_name = FoldTargetName(UnicodeFromCp(l_codePage, a_contact));
+		l_names.push_back(l_name);
+		std::wstring l_stored = UnicodeFromCp(CP_ACP, UnicodeToCp(CP_ACP, l_name));
+		if(l_stored != l_name)
+		{
+			// A character that becomes "]" ends the name of the section, and spaces at its end are lost.
+			l_stored.erase(std::min(l_stored.find(L']'), l_stored.size()));
+			l_stored.erase(l_stored.find_last_not_of(L' ') + 1);
+			l_names.push_back(FoldTargetName(l_stored));
+		}
 	}
 	return l_names;
 }
@@ -520,10 +526,17 @@ std::vector<std::wstring> CBlowIni::StoredNames(const std::string& a_contact) co
 
 static bool IsTarget(const std::wstring& a_section, const std::vector<std::wstring>& a_names)
 {
-	const std::wstring l_section = FoldTargetName(a_section);
-	return std::any_of(a_names.begin(), a_names.end(), [&](const auto& a_name) {
-		return ::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_section.c_str(), -1, a_name.c_str(), -1) == CSTR_EQUAL;
-	});
+	const auto l_matches = [&](const std::wstring& a_text) {
+		const std::wstring l_section = FoldTargetName(a_text);
+		return std::any_of(a_names.begin(), a_names.end(), [&](const auto& a_name) {
+			return ::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_section.c_str(), -1, a_name.c_str(), -1) == CSTR_EQUAL;
+		});
+	};
+	if(l_matches(a_section))
+		return true;
+	// The bytes of a UTF-8 name: only the name itself tells that two spellings differ in case only.
+	return std::any_of(a_section.begin(), a_section.end(), [](wchar_t a_char) { return a_char >= 0x80; })
+		&& l_matches(UnicodeFromCp(CP_UTF8, UnicodeToCp(CP_ACP, a_section)));
 }
 
 
