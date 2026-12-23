@@ -1909,6 +1909,7 @@ try {
         [void](Join-Chan $chan)
         $oldNick = $B.Nick; $odd = '#x$me|{%y}[1]$read(blow.ini)'; $oddNick = '[b]{o}|^b'
         [void](Send-Expect 'a nick with brackets' $B "/nick $oddNick" $A "NICK $peer $([regex]::Escape($oddNick))"); $B.Nick = $oddNick
+        [void](Invoke-Mc $A "/FiSH.aeadverify $oddNick confirm") # A new nick is not verified.
         [void](Invoke-Mc $A "/FiSH.genaeadkey $odd")
         [void](Expect-Share 'an offer with odd names' $A "/FiSH.aeadsharekey $odd $oddNick" $B "offer Alice new first \d{12} $([regex]::Escape($odd))")
         $oddCode = [regex]::Match(@(Get-Events $B | Where-Object { $_ -match 'AEADSHARE offer ' })[-1], ' (\d{12}) ').Groups[1].Value
@@ -1943,7 +1944,7 @@ try {
     # ---- 48
     Scenario 'S48 a nick change does not pass on the verified mark' {
         if (-not ($aliceShares -and $bobShares)) { Report SKIP 'needs sharing of channel keys on both sides'; return }
-        $peer = $B.Nick; $chan = '#ops'
+        $peer = $B.Nick; $chan = '#renamed'
         Initialize-Share $chan
         Set-Verified $A $peer; Set-Verified $B 'Alice'
         $hex, $code = -split (New-AeadKey $A $chan)
@@ -2247,6 +2248,7 @@ on ^*:LOGON:*:{
         [void](Invoke-Mc $A "/FiSH.setkey $($B.Nick) ecb:mpquerykey789"); [void](Invoke-Mc $B '/FiSH.setkey Alice ecb:mpquerykey789')
         if ($aeadBoth -and -not (Share-AeadKey '#mpaead' '#mpaead')) { Report FAIL 'could not install the AEAD key'; return }
 
+        if ($aliceShares) { [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_GenAeadKey10,' + "$Net Keyed" + ')') -Eval) }
         [void](Invoke-Mc $A '/FiSH.masterpassword set')
         $d = Wait-PasswordDialog $A
         $m = New-Marker 'dlg' -Plain
@@ -2306,8 +2308,8 @@ on ^*:LOGON:*:{
         else { Report FAIL 'locked: a key exchange was started or answered' }
         if ($aliceShares) {
             $from = @(Get-Events $A).Count
-            Send-Raw ":$($B.Nick)!u@h NOTICE Alice :+FISH-AEAD1K abc"
-            if (Wait-Event $A $from "AEADSHARE error $($B.Nick) locked$") { Report PASS 'locked: a channel key is not taken' } else { Report FAIL 'locked: no answer to a channel key' }
+            Send-Raw ":$($B.Nick)!u@h NOTICE Alice :+FISH-AEAD1K abc", ':Keyed!u@h NOTICE Alice :+FISH-AEAD1K abc'
+            if ((Wait-Event $A $from 'AEADSHARE error Keyed locked$') -and (Wait-Event $A $from "AEADSHARE error $($B.Nick) none$")) { Report PASS 'locked: a channel key is not taken' } else { Report FAIL 'locked: no answer to a channel key' }
             $n0 = [int](Invoke-Mc $A '$fline($active,*ReefCrypt cannot do this now: the keys are locked*,0)' -Eval)
             [void](Invoke-Mc $A "/FiSH.aeadsharekey #mpaead $($B.Nick)"); [void](Invoke-Mc $A "/FiSH.aeadrekey #mpaead $($B.Nick)"); [void](Invoke-Mc $A "/FiSH.aeadacceptkey $($B.Nick) #mpaead 000000000000")
             if ([int](Invoke-Mc $A '$fline($active,*ReefCrypt cannot do this now: the keys are locked*,0)' -Eval) -eq $n0 + 3) { Report PASS 'locked: no channel key is offered, changed or accepted' } else { Report FAIL 'locked: a command for channel keys was not refused' }
