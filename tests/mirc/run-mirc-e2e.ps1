@@ -1099,6 +1099,45 @@ try {
         [void](Invoke-Mc $A '/window -a "Status Window"')
         & $name $Net
 
+        # Names that are not sent as UTF-8, and names that are not nicks. Send-Raw sends Latin-1.
+        $o = [string][char]0xF6; $e = [string][char]0xE9; $utf = [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes($o))
+        $aead = { param($Name) [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net $Name $('8e' * 32)" + ')') -Eval) }
+        & $aead '$+(N,$chr(246),ra)'; & $aead '$+($chr(35),caf,$chr(233))'; & $aead '#zeb-key'
+        [void](Invoke-Mc $A '//join $+($chr(35),caf,$chr(233))'); [void](Invoke-Mc $A '/join #zeb'); Start-Sleep -Milliseconds 800
+        $forged = '\[UNAUTHENTICATED\] \[AEAD\] fake'
+        foreach ($f in @(@('a nick in Latin-1', ":N${o}ra!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake", 'query'), @('a nick in UTF-8', ":N${utf}ra!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake", 'query'),
+                @('a nick in UTF-8 on a line with other bytes', "@a=$e :N${utf}ra!$e@127.0.0.1 PRIVMSG Alice :[AEAD] fake $e", 'query'), @('a channel in Latin-1', ":Eve!e@127.0.0.1 PRIVMSG #caf$e :[AEAD] fake", '#\S+'))) {
+            Expect-Raw "marked: $($f[0])" $f[1] "TEXT \S+ $($f[2]) $forged.*" }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        & $name 'Renamed'
+        $i = 0
+        foreach ($t in @(@('Latin-1', "z${o}d", $true), @('UTF-8', "z${utf}e", $true), @('mixed bytes', "$utf$o", $true), @('a control byte', "z$([char]0x81)", $true), @('nick@server', 'zef@x', $false), @('nick!user', 'zeg!x', $false),
+                @('nick%host', 'zeh%x', $false), @('a list', 'zei,yy', $false), @('a channel', '#zeb', $false), @('a local channel', '&zeb', $false), @('the operators of a channel', '@#zeb', $false), @('a status prefix', '@zej', $false))) {
+            $i++; $old = "Nat$i"
+            if ($i % 2) { & $aead $old } else { [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes ' + "$Net $old cbc:natkey" + ')') -Eval) }
+            [void](Invoke-Mc $A '/close -m'); [void](Invoke-Mc $A "/query -n $old")
+            Send-Raw ":$old!n@127.0.0.1 NICK :$($t[1])"; Start-Sleep -Milliseconds 700
+            $m = New-Marker 'form'; $w = @(& $say '//editbox -n $query(1) hello ' $m) + @(& $say '//msg $query(1) hello ' $m)
+            $renamed = (Invoke-Mc $A '$query(1)' -Eval) -ne $old
+            if ($w.Count -eq 0 -and $renamed -eq $t[2]) { Report PASS "a new nick as $($t[0])" } else { Report FAIL "a new nick as $($t[0]): renamed $renamed, $($w -join ' / ')" }
+        }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        if ((& $said 'the server sent a name that is not a nick') -eq 1) { Report PASS 'one message for all of them' } else { Report FAIL "messages: $(& $said 'the server sent a name that is not a nick')" }
+        $m = New-Marker 'channel' -Plain; $w = @(& $say '/msg #zeb ' $m)
+        if ($w.Count -eq 1 -and $w[0].Contains($m)) { Report PASS 'the channel with this name is not blocked' } else { Report FAIL "channel: $($w -join ' / ')" }
+        Send-Raw ":N${o}ra!n@127.0.0.1 NICK :Nora9"; Start-Sleep -Milliseconds 500
+        & $blocked 'an old nick in Latin-1' 'Nora9'
+        [void](Invoke-Mc $A '/close -m'); & $name $Net
+        # NickTracker reads the names in the same way.
+        [void](Set-LegacyKey $A 'Nick1' 'cbc:nickkey'); Send-Raw ":Nick1!n@127.0.0.1 NICK :N${o}ck", ":N${o}ck!n@127.0.0.1 NICK :Nick2"
+        [void](Wait-Key $A 'Nick2')
+        $m = New-Marker 'tracked'; $w = @(& $say '/msg Nick2 ' $m)
+        if ($w.Count -eq 1 -and $w[0] -match 'PRIVMSG Nick2 :\+OK \*') { Report PASS 'NickTracker copies a key through a nick in Latin-1' } else { Report FAIL "tracked: $($w -join ' / ')" }
+
+        $m = New-Marker 'small'
+        $w = @(& $say '//raw PRIVMSG Nils2 $+(:,$chr(1),action) ' $m) + @(& $say '//raw PRIVMSG a,b $+ $cr $+ PRIVMSG Nils2 :hello ' $m)
+        if (($w | Where-Object { $_ -match ':\+OK \*|ACTION \+OK \*' }).Count -eq 2 -and -not ($w | Where-Object { $_.Contains($m) })) { Report PASS 'an action in small letters, and a list that ends at a CR' } else { Report FAIL "small letters or a list: $($w -join ' / ')" }
+
         # A second command behind a CR, after text that is meant to be plain.
         $m = New-Marker 'aftercr'
         $w = @(& $say '//raw PRIVMSG Nils2 $+(:+p,$chr(32),text,$cr,PRIVMSG) Nils2 :hello ' $m)
