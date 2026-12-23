@@ -24,7 +24,7 @@ protected:
 	bool SetSectionValue(const std::string& a_name, const wchar_t* a_key, const wchar_t* a_value) const;
 
 	static std::string FixContactName(const std::string& a_name);
-	bool ReadSectionNames(std::vector<wchar_t>& ar_names) const;
+	bool ReadSectionNames(std::vector<std::wstring>& ar_names) const;
 	std::wstring FoldTarget(const std::string& a_contact) const;
 public:
 	CBlowIni(std::wstring a_iniPath = L"");

@@ -466,14 +466,14 @@ std::string CBlowIni::GetAeadKey(const std::string& a_network, const std::string
 
 
 // Returns false if the list is incomplete, so that it cannot rule out a contact.
-bool CBlowIni::ReadSectionNames(std::vector<wchar_t>& ar_names) const
+bool CBlowIni::ReadSectionNames(std::vector<std::wstring>& ar_names) const
 {
 	constexpr DWORD l_maxSize = 1024 * 1024;
-	ar_names.assign(4096, L'\0');
+	std::vector<wchar_t> l_buffer(4096);
 	for(;;)
 	{
-		const DWORD l_size = static_cast<DWORD>(ar_names.size());
-		const DWORD l_length = ::GetPrivateProfileSectionNamesW(ar_names.data(), l_size, m_iniPath.c_str());
+		const DWORD l_size = static_cast<DWORD>(l_buffer.size());
+		const DWORD l_length = ::GetPrivateProfileSectionNamesW(l_buffer.data(), l_size, m_iniPath.c_str());
 		if(l_length == 0 && !m_iniPath.empty())
 		{
 			// A temporarily unreadable profile is not evidence that a target is unprotected.
@@ -485,10 +485,16 @@ bool CBlowIni::ReadSectionNames(std::vector<wchar_t>& ar_names) const
 			::CloseHandle(l_file);
 		}
 		if(l_length < l_size - 2)
+		{
+			// "[]" gives an empty name in the middle of the list, so only the length tells its end.
+			ar_names.clear();
+			for(DWORD l_start = 0; l_start < l_length; l_start += static_cast<DWORD>(ar_names.back().size()) + 1)
+				ar_names.emplace_back(l_buffer.data() + l_start);
 			return true;
+		}
 		if(l_size == l_maxSize)
 			return false;
-		ar_names.resize(l_size * 2);
+		l_buffer.resize(l_size * 2);
 	}
 }
 
@@ -523,7 +529,7 @@ bool CBlowIni::HasBlowKeyForTarget(const std::string& a_contact, bool a_topics) 
 {
 	if(a_contact.empty())
 		return false;
-	std::vector<wchar_t> l_names;
+	std::vector<std::wstring> l_names;
 	if(!ReadSectionNames(l_names))
 		return true;
 	const std::wstring l_target = FoldTarget(a_contact);
@@ -533,7 +539,7 @@ bool CBlowIni::HasBlowKeyForTarget(const std::string& a_contact, bool a_topics) 
 		return l_value[0];
 	};
 
-	for(const wchar_t* l_section = l_names.data(); *l_section; l_section += std::wcslen(l_section) + 1)
+	for(const std::wstring& l_section : l_names)
 	{
 		// [contact] or [network:contact]. Compare the end, because a network name can contain a colon.
 		const std::wstring l_name = FoldTargetName(l_section);
@@ -543,9 +549,9 @@ bool CBlowIni::HasBlowKeyForTarget(const std::string& a_contact, bool a_topics) 
 		if((l_start > 0 && l_name[l_start - 1] != L':')
 			|| ::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_name.c_str() + l_start, -1, l_target.c_str(), -1) != CSTR_EQUAL)
 			continue;
-		if(!l_firstChar(l_section, L"key") && !l_firstChar(l_section, ALIAS_ITEM))
+		if(!l_firstChar(l_section.c_str(), L"key") && !l_firstChar(l_section.c_str(), ALIAS_ITEM))
 			continue;
-		if(!a_topics || !std::wcschr(L"0nN", l_firstChar(l_section, L"encrypt_topic"))) // Also finds an empty value.
+		if(!a_topics || !std::wcschr(L"0nN", l_firstChar(l_section.c_str(), L"encrypt_topic"))) // Also finds an empty value.
 			return true;
 	}
 	return false;
@@ -569,19 +575,19 @@ bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
 {
 	if(!IsAeadName(a_contact))
 		return false;
-	std::vector<wchar_t> l_names;
+	std::vector<std::wstring> l_names;
 	if(!ReadSectionNames(l_names))
 		return true;
 	const std::wstring l_target = FoldTarget(a_contact);
 
-	for(const wchar_t* l_section = l_names.data(); *l_section; l_section += std::wcslen(l_section) + 1)
+	for(const std::wstring& l_section : l_names)
 	{
 		const auto l_contact = FoldTargetName(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP));
 		if(::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_contact.c_str(), -1,
 			l_target.c_str(), -1) != CSTR_EQUAL)
 			continue;
 		wchar_t l_value[2] = {};
-		if(::GetPrivateProfileStringW(l_section, AEAD_KEY_ITEM, L"", l_value, _countof(l_value), m_iniPath.c_str()))
+		if(::GetPrivateProfileStringW(l_section.c_str(), AEAD_KEY_ITEM, L"", l_value, _countof(l_value), m_iniPath.c_str()))
 			return true;
 	}
 	return false;

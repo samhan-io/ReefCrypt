@@ -511,6 +511,17 @@ static void TestUnauthenticatedMarks()
 }
 
 
+// "[]" gives an empty name in the list of sections, which must not end it.
+static void TestEmptySection()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n[]\r\nx=1\r\n[Net:#c]\r\nkey=ckey\r\n");
+	Check(GetBlowIni()->SetAeadKey("Net", "#a", std::string(64, 'a')), "store the AEAD key");
+	Check(GetBlowIni()->HasAeadKeyForTarget("#a") && GetBlowIni()->HasBlowKeyForTarget("#c") && !GetBlowIni()->HasBlowKeyForTarget("#x"), "contacts after an empty section are found");
+	Connection l_irc(41, "");
+	Check(l_irc.Send("PRIVMSG #a :secret").empty() && Blocked(l_irc, "PRIVMSG #c :secret"), "contacts after an empty section are protected");
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -541,6 +552,7 @@ int wmain(int argc, wchar_t** argv)
 	TestTargetNames();
 	TestAeadTargets();
 	TestOtherNetwork();
+	TestEmptySection();
 	TestKeyState();
 	TestUnauthenticatedMarks();
 
