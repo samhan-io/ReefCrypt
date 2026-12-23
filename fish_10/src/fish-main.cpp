@@ -1257,14 +1257,11 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	if(l_message.empty())
 		return nullptr;
 
-	// check topic encryption setting:
+	// check topic encryption setting. Without a key on this network, the one of another network counts as
+	// well: the server chooses the network name, so it must not choose the setting.
 	const auto l_encrypts = [&](const std::string& a_name) {
-		if(l_cmd_type != CMD_TOPIC || l_ini->GetSectionBool(l_networkName, a_name, L"encrypt_topic", false))
-			return true;
-		// Without a key on this network, the setting that belongs to the key of another one counts.
-		const bool l_turnedOff = !l_ini->GetSectionBool(l_networkName, a_name, L"encrypt_topic", true);
-		return !l_ini->HasNetworkKey(l_networkName, a_name) && !(l_turnedOff && FindTargetKey(*l_ini, l_networkName, a_name).Exists())
-			&& HasKeyElsewhere(*l_ini, a_name, true);
+		return l_cmd_type != CMD_TOPIC || l_ini->GetSectionBool(l_networkName, a_name, L"encrypt_topic", false)
+			|| (!l_ini->HasNetworkKey(l_networkName, a_name) && HasKeyElsewhere(*l_ini, a_name, true));
 	};
 	// "#chan," and ":#chan" are not names with a key, but the server would still read the text.
 	const bool l_isList = l_target.find(',') != std::string::npos || l_target.front() == ':';

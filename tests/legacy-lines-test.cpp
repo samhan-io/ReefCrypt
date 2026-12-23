@@ -575,6 +575,22 @@ static void TestPermissionNames()
 }
 
 
+// The topic setting of the key counts, whatever the server says about its network.
+static void TestTopicSetting()
+{
+	WriteIni("[FiSH]\r\nno_legacy=0\r\n[Net:#t]\r\nkey=netkey\r\nencrypt_topic=1\r\n[#t]\r\nkey=globalkey\r\nencrypt_topic=0\r\n"
+		"[Net:#off]\r\nkey=k\r\nencrypt_topic=0\r\n[#off]\r\nkey=k\r\nencrypt_topic=0\r\n[Own:#t]\r\nkey=ownkey\r\nencrypt_topic=0\r\n");
+	for(const std::string l_name : {"", ":srv 005 me NETWORK=Other :are supported", ":srv 005 me NETWORK=Net :are supported"})
+	{
+		Connection l_irc(82, l_name);
+		CheckSent(l_irc, "TOPIC #t :secret", "TOPIC #t :", Contains(l_name, "=Net ") ? "netkey" : "globalkey", false);
+		Check(Unchanged(l_irc, "TOPIC #off :text"), "topics are off everywhere");
+	}
+	Connection l_own(83, ":srv 005 me NETWORK=Own :are supported");
+	Check(Unchanged(l_own, "TOPIC #t :text"), "a key on this network has its own topic setting");
+}
+
+
 // What the script shows before a key exchange replaces a key.
 static void TestKeyState()
 {
@@ -784,6 +800,7 @@ int wmain(int argc, wchar_t** argv)
 	TestAeadTargets();
 	TestOtherNetwork();
 	TestPermissionNames();
+	TestTopicSetting();
 	TestServerReport();
 	TestCommandAfterCr();
 	TestCodePage();
