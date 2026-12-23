@@ -45,16 +45,15 @@ What you can do:
 - **It should be encrypted here:** set a key on this network with `/FiSH.setkey` or `/keyx`.
 - **It is another channel or person, and you want plain text:** type `/FiSH.allowplain #chan`, or
   use *ReefCrypt > Allow plain text here* in the menu. `/FiSH.allowplain #chan off` blocks it again.
-  The permission is for the server address to which you connect. If two connections begin within ten
-  seconds and their servers send the same first line, ReefCrypt cannot tell them apart, and messages
-  are not sent there until you connect again. Another server could cause this on purpose.
 - **You did not expect this message:** the server may have changed its network name. Do not allow
   plain text.
 
 ReefCrypt stores the permission for this contact, this network and the server address that you
 connected to. If you connect with another address, you have to allow it again. Another server that
 uses the same network name cannot use it. If you reach several networks through one bouncer address,
-the bouncer can. Setting a key ends the permission. It is not possible for a name that has an
+the bouncer can. If two connections begin within ten seconds, with the same nick and the same server name
+in the welcome message, ReefCrypt cannot tell them apart. The permission then does not work there until
+you connect again. Another server could cause this on purpose. Setting a key ends the permission. It is not possible for a name that has an
 [AEAD key](aead.md) on any network. A permission for `@#chan` or `bob@server` is the one for `#chan` or
 `bob`.
 
