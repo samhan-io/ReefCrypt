@@ -1574,8 +1574,12 @@ try {
         [void](Wait-Until { (Invoke-Mc $A '$nick(#top,Alice,o)' -Eval) -match '^[1-9]' } 5)
         $e = New-Marker 'topedit'; $from = @(Get-Events $A).Count; $w0 = @(Get-WireOut).Count
         [void](Invoke-Mc $A '/channel #top')
-        Start-Sleep -Milliseconds 800
-        $shown = [E2EWin]::EditTopic([uint32]$A.Pid, " $e")
+        # The dialog may take a while when several runs share the desktop.
+        for ($try = 0; $try -lt 12; $try++) {
+            Start-Sleep -Milliseconds 800
+            $shown = [E2EWin]::EditTopic([uint32]$A.Pid, " $e")
+            if ($null -ne $shown) { break }
+        }
         if ($null -eq $shown) { Report FAIL 'the channel dialog did not open' }
         else {
             if ($shown -match "^\[AEAD $date\] hello $m$") { Report PASS 'the channel dialog shows the topic with its mark' } else { Report FAIL "the channel dialog shows '$shown'" }
