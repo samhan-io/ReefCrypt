@@ -366,6 +366,15 @@ void TestNewerOffer()
 	Require(p.bob.store.writes == 0, "nothing stored");
 	Require(StartsWith(p.Accept(false, newKey), "ok "), "accept the newer one");
 
+	// Two channels on servers that do not follow RFC 1459.
+	Pair b;
+	b.alice.store.keys["Net #a["] = b.alice.store.keys["Net #a{"] = Channel;
+	b.ToBob(b.Offer("#a["));
+	Equal(b.ToBob(b.Offer("#a{")), "offered new first " + Code(Channel) + " #a{", "another channel");
+	Equal(b.bob->Pending("2", "Net", "Alice", "0"), "2", "both offers wait");
+	Require(StartsWith(b.Accept(false, Channel, "#A["), "ok "), "accept one of them");
+	Equal(b.bob->Pending("2", "Net", "Alice", "1"), "#a{", "the other one still waits");
+
 	// The server delivers them in the other order.
 	Pair q;
 	const auto older = q.Offer();

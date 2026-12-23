@@ -127,10 +127,18 @@ std::string HexOf(std::string_view bytes)
 	return hex;
 }
 
-// Nicks and channels are compared like the server does (RFC 1459).
-std::string Fold(const std::string& name)
+// Nicks are compared like most servers do (RFC 1459).
+std::string Fold(const std::string& nick)
 {
-	return fish_aead_kx::FoldNick(name);
+	return fish_aead_kx::FoldNick(nick);
+}
+
+// On some servers #a[ and #a{ are two channels, so only the case of letters is ignored. The user
+// must never get a key for another channel than the question named.
+bool SameChannel(const std::string& a, const std::string& b)
+{
+	const auto lower = [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; };
+	return std::equal(a.begin(), a.end(), b.begin(), b.end(), [&](char x, char y) { return lower(x) == lower(y); });
 }
 
 // One offer that waits for the user.
@@ -327,7 +335,7 @@ struct Engine::Impl
 	auto Find(const std::string& cid, const std::string& network, const std::string& nick, const std::string& channel)
 	{
 		return std::find_if(offers.begin(), offers.end(), [&](const auto& offer) {
-			return offer->cid == cid && offer->network == network && Fold(offer->nick) == Fold(nick) && Fold(offer->channel) == Fold(channel); });
+			return offer->cid == cid && offer->network == network && Fold(offer->nick) == Fold(nick) && SameChannel(offer->channel, channel); });
 	}
 
 	// What the user has to know about the channel, and the state that belongs to this answer.
@@ -354,7 +362,7 @@ struct Engine::Impl
 	void ForgetHolder(const std::string& network, const std::string& nick, const std::string& channel)
 	{
 		std::erase_if(holders, [&](const Holder& holder) {
-			return holder.network == network && Fold(holder.nick) == Fold(nick) && Fold(holder.channel) == Fold(channel); });
+			return holder.network == network && Fold(holder.nick) == Fold(nick) && SameChannel(holder.channel, channel); });
 	}
 
 	std::string ReceiveOffer(const std::string& cid, const std::string& network, const std::string& nick,
@@ -451,7 +459,7 @@ std::string Engine::Offer(const std::string& cid, const std::string& network, co
 
 	// An offer to the same nick for the same channel takes the place of the old one.
 	auto& sent = m_impl->sent;
-	std::erase_if(sent, [&](const Sent& item) { return item.cid == cid && Fold(item.nick) == Fold(nick) && Fold(item.channel) == Fold(channel); });
+	std::erase_if(sent, [&](const Sent& item) { return item.cid == cid && Fold(item.nick) == Fold(nick) && SameChannel(item.channel, channel); });
 	if (sent.size() >= MaxSent)
 		return Error("full");
 	Sent entry{ cid, nick, channel, std::string(protocol::ShareIdSize, '\0'), contact.contact, now + AnswerSeconds * 1000ull };
@@ -693,7 +701,7 @@ std::string Engine::Left(const std::string& network, const std::string& nick, co
 	const std::lock_guard lock(m_impl->mutex);
 	for (auto& holder : m_impl->holders)
 	{
-		if (holder.told || holder.network != network || Fold(holder.nick) != Fold(nick) || Fold(holder.channel) != Fold(channel))
+		if (holder.told || holder.network != network || Fold(holder.nick) != Fold(nick) || !SameChannel(holder.channel, channel))
 			continue;
 		const Secret current(m_impl->store.ReadKey(network, channel));
 		std::string tag;
