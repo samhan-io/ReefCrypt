@@ -48,8 +48,13 @@ alias -l fish10.warn.connected {
 }
 
 on *:UNLOAD:{
-  if ($hget(reefcrypt.fish.runtime,initialized)) .dll %FiSH_dll FiSH_AeadKx_Reset all
+  if ($hget(reefcrypt.fish.runtime,initialized)) {
+    .dll %FiSH_dll FiSH_AeadKx_Reset all
+    .dll %FiSH_dll FiSH_AeadShare_Reset all
+  }
   .timerfish10aeadkx.* off
+  .timerfish10aeadshare.* off
+  if ($hget(reefcrypt.fish.share)) hfree reefcrypt.fish.share
   .timerfish10master off
   if ($hget(reefcrypt.fish.kx)) hfree reefcrypt.fish.kx
   if ($hget(reefcrypt.fish.reminded)) hfree reefcrypt.fish.reminded
@@ -66,8 +71,13 @@ raw 005:*:{
 }
 
 on *:DISCONNECT:{
-  if ($hget(reefcrypt.fish.runtime,initialized)) .dll %FiSH_dll FiSH_AeadKx_Reset $cid
+  if ($hget(reefcrypt.fish.runtime,initialized)) {
+    .dll %FiSH_dll FiSH_AeadKx_Reset $cid
+    .dll %FiSH_dll FiSH_AeadShare_Reset $cid
+  }
   .timerfish10aeadkx. $+ $cid $+ .* off
+  .timerfish10aeadshare. $+ $cid $+ .* off
+  if ($hget(reefcrypt.fish.share)) hdel -w reefcrypt.fish.share $+($cid,.*)
   if ($hget(reefcrypt.fish.kx)) hdel -w reefcrypt.fish.kx $+($cid,.*)
   if ($hget(reefcrypt.fish.reminded)) hdel -w reefcrypt.fish.reminded $+($cid,.*)
   if ($hget(reefcrypt.fish.runtime)) hdel reefcrypt.fish.runtime $+(network.,$cid)
@@ -141,11 +151,11 @@ alias -l fish10.readonly.told {
   return $true
 }
 
-; Anybody can ask for a key exchange, so this shows at most one line a minute.
+; Anybody can ask for a key exchange, so this shows at most one line a minute. $1 nick, $2- what came
 alias -l fish10.locked.peer {
   if ($hget(reefcrypt.fish.runtime,locked.told)) return
   hadd -mu60 reefcrypt.fish.runtime locked.told 1
-  echo -a ReefCrypt did not answer a key exchange message from $1 $+ : $fish10.locked.reason
+  echo -a ReefCrypt did not answer $iif($2 != $null,$2-,a key exchange message) from $1 $+ : $fish10.locked.reason
 }
 
 alias -l fish10.master.start {
@@ -247,6 +257,8 @@ alias FiSH.lock {
   if ($hget(reefcrypt.fish.kx)) hfree reefcrypt.fish.kx
   .timerfish10dh.* off
   .timerfish10aeadkx.* off
+  .timerfish10aeadshare.* off
+  if ($hget(reefcrypt.fish.share)) hfree reefcrypt.fish.share
   if ($window(@FiSH-Key)) window -c @FiSH-Key
   echo -a ReefCrypt locked the keys. Type /FiSH.unlock to unlock them.
 }
@@ -924,6 +936,334 @@ alias -l fish10.kx.remind {
   fish10.kx.signal reminder $1
 }
 
+; Sharing the AEAD key of a channel (+FISH-AEAD1K). The DLL keeps every key and answers
+; "<event> <details>". The script sends the notice text, asks the user and shows what happened.
+; Offers leave one every 2 seconds. The table reefcrypt.fish.share holds the queue of each
+; connection, so that timers never get a nick or a channel.
+
+alias -l fish10.share.signal {
+  .signal -n reefcrypt.aeadshare $1-
+}
+
+alias -l fish10.share.timer {
+  return $+(fish10aeadshare.,$cid,.,$1)
+}
+
+alias -l fish10.share.channel.valid {
+  return $iif($regex($1,/^[#&][^\x00-\x20\x7f\x2c:]*$/),$true,$false)
+}
+
+; $1 command, $2 channel, $3 first nick
+alias -l fish10.share.ready {
+  if ($status != connected) || (!$fish10.share.channel.valid($2)) || ($3 == $null) {
+    echo -a Usage $+ $chr(58) /FiSH. $+ $1 <#channel> <nick> [nick ...]
+    return $false
+  }
+  if (!$fish10.kx.ready) || ($fish10.readonly.told) return $false
+  return $true
+}
+
+; The code of the AEAD key of a channel, or none.
+alias -l fish10.share.code {
+  var %code = $gettok($dll(%FiSH_dll,FiSH_AeadVerify,$network $1),1,32)
+  if (%code == none) || (($len(%code) == 12) && (%code isnum)) return %code
+}
+
+; Why something is not possible. $1 reason, $2 nick, $3 channel
+alias -l fish10.share.reason {
+  if ($1 == locked) return $fish10.locked.reason
+  if ($1 == connection) return ReefCrypt cannot encrypt on this connection. WebSocket addresses (ws: and wss:) are not supported, and a connection made before ReefCrypt was loaded has to be opened again.
+  if ($1 == none) return you have no AEAD key for $2 $+ . Type /FiSH.aeadkeyx $2 to set one up.
+  if ($1 == unverified) return your AEAD key for $2 is not verified. Compare the code with $2 first: /FiSH.aeadverify $2
+  if ($1 == reused) return your AEAD key for $2 is also stored for a channel or on another network, so it does not show who sent a key. Type /FiSH.aeadkeyx $2 to set up a new one.
+  if ($1 == unreadable) return an AEAD key in blow.ini cannot be read.
+  if ($1 == nokey) return you have no AEAD key for $3 $+ .
+  if ($1 == changed) return the AEAD key for $3 has changed in the meantime.
+  if ($1 == channel) return the name of the channel cannot be used.
+  if ($1 == long) return the names are too long for one IRC line.
+  if ($1 == full) return too many offers are waiting.
+  if ($1 == invalid) return the message is not authentic, was already received, or is older than 10 minutes.
+  if ($1 == old) return it is older than another offer, or than the start of this mIRC. If that is wrong, check the clocks of both computers and ask $2 to share the key again.
+  if ($1 == version) return it needs a newer version of ReefCrypt.
+  if ($1 == flood) return $2 sends too many of them.
+  if ($1 == store) return the key could not be saved. Check that blow.ini is writable and that Windows can store the name of the channel.
+  if ($1 == replaced) return your AEAD key for $2 has changed since the offer. Ask $2 to share the key again.
+  return an internal error occurred.
+}
+
+; /FiSH.aeadsharekey <#channel> <nick> [nick ...]
+alias FiSH.aeadsharekey {
+  if (!$fish10.share.ready(aeadsharekey,$1,$2)) return
+  var %code = $fish10.share.code($1)
+  if (%code == none) echo -a ReefCrypt has no AEAD key for $1 on $network $+ . Type /FiSH.genaeadkey $1 to create one.
+  elseif (%code == $null) echo -a ReefCrypt could not read the AEAD key for $1 $+ .
+  else fish10.share.queue $1 %code $2-
+}
+
+; $1 channel, $2 code of its key, $3- nicks
+alias -l fish10.share.queue {
+  var %i = 3, %last = $calc($hget(reefcrypt.fish.share,$+($cid,.last)) + 0), %sent = $calc($hget(reefcrypt.fish.share,$+($cid,.sent)) + 0)
+  if ($calc(%last - %sent + $0 - 2) > 20) {
+    echo -a ReefCrypt offers a key to at most 20 nicks at once. Nothing was sent.
+    return
+  }
+  while (%i <= $0) {
+    inc %last
+    hadd -m reefcrypt.fish.share $+($cid,.,%last) $1-2 $gettok($1-,%i,32)
+    inc %i
+  }
+  hadd -m reefcrypt.fish.share $+($cid,.last) %last
+  echo -a ReefCrypt offers the AEAD key for $1 on $network (code $fish10.kx.code($2) $+ ). The others need ReefCrypt 1.3 or later and have to accept it.
+  if (!$timer($fish10.share.timer(next))) fish10.share.next
+}
+
+alias -l fish10.share.next {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) || ($status != connected) || (!$hget(reefcrypt.fish.share)) return
+  var %n = $calc($hget(reefcrypt.fish.share,$+($cid,.sent)) + 1)
+  tokenize 32 $hget(reefcrypt.fish.share,$+($cid,.,%n))
+  if ($3 == $null) {
+    hdel -w reefcrypt.fish.share $+($cid,.*)
+    return
+  }
+  hdel reefcrypt.fish.share $+($cid,.,%n)
+  hadd reefcrypt.fish.share $+($cid,.sent) %n
+  .timer $+ $fish10.share.timer(next) 1 2 fish10.share.next
+  fish10.share.offer $1-3
+}
+
+; $1 channel, $2 code, $3 nick
+alias -l fish10.share.offer {
+  var %result = error invalid
+  if ($fish10.dh.peer.valid($3)) var %result = $dll(%FiSH_dll,FiSH_AeadShare_Offer,$cid $network $3 $1 $2)
+  if ($gettok(%result,1,32) != offer) {
+    var %reason = $gettok(%result,2,32)
+    echo -a ReefCrypt did not offer the AEAD key for $1 to $3 $+ : $iif(%reason == invalid,this is not a nick of somebody else.,$fish10.share.reason(%reason,$3,$1))
+    fish10.share.signal refused $3 $1 %reason
+    return
+  }
+  .notice $3 $gettok(%result,2-,32)
+  echo -a ReefCrypt offered the AEAD key for $1 to $3 $+ . Waiting for an answer.
+  fish10.share.signal offered $3 $1
+  fish10.share.wait
+}
+
+; Reports offers without an answer, and waits for the next one.
+alias -l fish10.share.wait {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) return
+  tokenize 32 $dll(%FiSH_dll,FiSH_AeadShare_Unanswered,$cid)
+  while ($1 == late) {
+    echo -a $2 has not answered the offer of the AEAD key for $3 $+ . $2 may use a version before 1.3, which shows the offer as unreadable text.
+    fish10.share.signal unanswered $2-3
+    tokenize 32 $dll(%FiSH_dll,FiSH_AeadShare_Unanswered,$cid)
+  }
+  if ($1 == wait) .timer $+ $fish10.share.timer(late) 1 $calc($2 + 1) fish10.share.wait
+}
+
+on ^*:NOTICE:+FISH-AEAD1K *:?:{
+  if ($0 != 2) || (!$hget(reefcrypt.fish.runtime,initialized)) || ($network == $null) return
+  if (!$fish10.dh.peer.valid($nick)) return
+  haltdef
+  fish10.share.handle $nick $dll(%FiSH_dll,FiSH_AeadShare_Receive,$cid $network $nick $1-)
+}
+
+; $1 nick, $2- answer of FiSH_AeadShare_Receive
+alias -l fish10.share.handle {
+  if ($2 == offered) {
+    if ($4 == newer) echo -a ReefCrypt: $1 now offers another key for $7 $+ . The code of the earlier offer is no longer accepted.
+    fish10.share.question $1 $3 $5-6
+    fish10.share.signal offer $1 $3-6
+  }
+  elseif ($2 == same) {
+    if ($5 != $null) .notice $1 $5-
+    echo -a ReefCrypt: $1 offered the AEAD key for $4 on $network that you already have (code $fish10.kx.code($3) $+ ).
+    fish10.share.signal same $1 $4 $3
+  }
+  elseif ($2 == accepted) {
+    echo -a ReefCrypt: $1 accepted the AEAD key for $3 on $network $+ .
+    fish10.share.signal accepted $1 $3
+  }
+  elseif ($2 == declined) {
+    echo -a ReefCrypt: $1 declined the AEAD key for $3 on $network $+ .
+    fish10.share.signal declined $1 $3
+  }
+  elseif ($2 == error) {
+    if ($3 == locked) fish10.locked.peer $1 a channel key message
+    else echo -a ReefCrypt ignored a channel key message from $1 $+ : $fish10.share.reason($3,$1)
+    fish10.share.signal error $1 $3
+  }
+}
+
+; The situation in words. $1 nick, $2 new, legacy or replace, $3 code, $4 channel
+alias -l fish10.share.text {
+  return $1 offers you the AEAD key for $4 on $network (code $fish10.kx.code($3) $+ ). Your AEAD key for $1 is verified. $iif($2 == replace,This REPLACES your current AEAD key for $4 $+ .)
+}
+
+alias -l fish10.share.question {
+  echo -a $fish10.share.text($1,$2,$3,$4)
+  if ($2 == legacy) echo -a You have a Blowfish key for $4 $+ . It is kept, but messages will use the AEAD key.
+  if ($me !ison $4) echo -a You are not in $4 $+ .
+  echo -a Type /FiSH.aeadacceptkey $1 $4 $3 $iif($2 == replace,replace) to save the key or /FiSH.aeaddeclinekey $1 $4 to decline.
+}
+
+; Shows an offer as it is now. $1 nick, $2 channel
+alias -l fish10.share.show {
+  var %offer = $dll(%FiSH_dll,FiSH_AeadShare_Pending,$cid $network $1-2)
+  if ($gettok(%offer,1,32) != error) fish10.share.question $1 %offer
+  else echo -a No offer of an AEAD key for $2 from $1 is waiting.
+}
+
+; $1 command, $2 nick, $3 channel
+alias -l fish10.share.answer.ready {
+  if ($status != connected) || (!$fish10.dh.peer.valid($2)) || (!$fish10.share.channel.valid($3)) {
+    echo -a Usage $+ $chr(58) /FiSH. $+ $1 <nick> <#channel> $iif($1 == aeadacceptkey,<code> [replace])
+    return $false
+  }
+  return $fish10.kx.ready
+}
+
+; /FiSH.aeadacceptkey <nick> <#channel> <code> [replace]
+; The code ties the answer to the key that the question was about.
+alias FiSH.aeadacceptkey {
+  if (!$fish10.share.answer.ready(aeadacceptkey,$1,$2)) || ($fish10.readonly.told) return
+  var %replace = $iif($gettok($3-,-1,32) == replace,1,0)
+  var %code = $remove($iif(%replace,$deltok($3-,-1,32),$3-),$chr(32))
+  if (%code == $null) {
+    fish10.share.show $1-2
+    return
+  }
+  if ($len(%code) != 12) || (%code !isnum) {
+    echo -a The code has 12 digits.
+    return
+  }
+  var %result = $dll(%FiSH_dll,FiSH_AeadShare_Accept,$cid $network $1-2 %code %replace)
+  var %reason = $gettok(%result,2,32)
+  if ($gettok(%result,1,32) == ok) {
+    if (%reason != $null) .notice $1 $gettok(%result,2-,32)
+    fish10.kx.forget $2
+    echo -a ReefCrypt saved the AEAD key for $2 on $network that $1 offered (code $fish10.kx.code(%code) $+ ).
+    fish10.share.signal saved $1-2 %code
+    return
+  }
+  if (%reason == exists) echo -a ReefCrypt did not save the key: you already have another AEAD key for $2 $+ . Add the word replace to replace it.
+  elseif (%reason == changed) echo -a ReefCrypt did not save the key: $1 has offered another key than the one with this code.
+  elseif (%reason == conflict) echo -a ReefCrypt did not save the key: your own AEAD key for $2 has changed since the question.
+  elseif (%reason != none) echo -a ReefCrypt did not save the AEAD key for $2 $+ : $fish10.share.reason(%reason,$1,$2)
+  if ($istok(none exists changed conflict,%reason,32)) fish10.share.show $1-2
+  fish10.share.signal kept $1-2 %reason
+}
+
+; /FiSH.aeaddeclinekey <nick> <#channel>
+alias FiSH.aeaddeclinekey {
+  if (!$fish10.share.answer.ready(aeaddeclinekey,$1,$2)) return
+  var %result = $dll(%FiSH_dll,FiSH_AeadShare_Decline,$cid $network $1-2)
+  if ($gettok(%result,1,32) != ok) {
+    echo -a No offer of an AEAD key for $2 from $1 is waiting.
+    return
+  }
+  if ($gettok(%result,2,32) != $null) .notice $1 $gettok(%result,2-,32)
+  echo -a ReefCrypt declined the AEAD key for $2 from $1 $+ .
+  fish10.share.signal decline $1-2
+}
+
+; /FiSH.aeadrekey <#channel> <nick> [nick ...]: a new key for the channel, offered to these nicks.
+alias FiSH.aeadrekey {
+  if (!$fish10.share.ready(aeadrekey,$1,$2)) return
+  if ($0 > 21) {
+    echo -a ReefCrypt offers a key to at most 20 nicks at once. Nothing was changed.
+    return
+  }
+  var %code = $fish10.share.code($1)
+  if (%code == $null) {
+    echo -a ReefCrypt could not read the AEAD key for $1 $+ .
+    return
+  }
+  var %i = 2, %can, %cannot
+  while (%i <= $0) {
+    var %nick = $gettok($1-,%i,32), %result = error invalid
+    if ($fish10.dh.peer.valid(%nick)) var %result = $dll(%FiSH_dll,FiSH_AeadShare_Check,$network %nick)
+    if (%result == ok) var %can = %can %nick
+    else {
+      var %cannot = %cannot %nick
+      echo -a %nick cannot get the new key: $iif($gettok(%result,2,32) == invalid,this is not a nick of somebody else.,$fish10.share.reason($gettok(%result,2,32),%nick,$1))
+    }
+    inc %i
+  }
+  if (%can == $null) {
+    echo -a ReefCrypt kept the AEAD key for $1 $+ : nobody could get the new one.
+    fish10.share.signal kept - $1 nobody
+    return
+  }
+  if (!$input($iif(%code == none,Create an AEAD key,Replace the AEAD key) for $1 on $network $+ ? The new key is offered to $+ $chr(58) %can $+ . $iif(%cannot != $null,These cannot get it $+ $chr(58) %cannot $+ .) From now on you write with the new key only. Until somebody accepts it $+ $chr(44) you cannot read each other in $1 $+ .,yw,$active,ReefCrypt)) {
+    echo -a ReefCrypt kept the AEAD key for $1 $+ .
+    return
+  }
+  var %result = $dll(%FiSH_dll,FiSH_AeadShare_Rekey,$network $1 %code)
+  if ($gettok(%result,1,32) != ok) {
+    echo -a ReefCrypt kept the AEAD key for $1 $+ : $fish10.share.reason($gettok(%result,2,32),%can,$1)
+    fish10.share.signal kept - $1 $gettok(%result,2,32)
+    return
+  }
+  fish10.kx.forget $1
+  echo -a ReefCrypt saved a new AEAD key for $1 on $network $+ .
+  fish10.share.signal rekeyed - $1 $gettok(%result,2,32)
+  fish10.share.queue $1 $gettok(%result,2,32) %can
+}
+
+; Somebody left who got the key from here. $1 nick, $2 channel
+alias -l fish10.share.left {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) || ($network == $null) || ($1 == $me) return
+  if ($dll(%FiSH_dll,FiSH_AeadShare_Left,$network $1-2) != 1) return
+  echo -a $1 left $2 and still has its AEAD key. To replace the key $+ $chr(58) /FiSH.aeadrekey $2 <nicks>
+  fish10.share.signal left $1-2
+}
+
+on *:PART:#:fish10.share.left $nick $chan
+on *:KICK:#:fish10.share.left $knick $chan
+
+; $1 nick, $2 new nick
+alias -l fish10.share.nick {
+  if ($network == $null) || ($gettok($dll(%FiSH_dll,FiSH_AeadShare_Nick,$cid $network $1-2),1,32) != dropped) return
+  echo -a ReefCrypt dropped the channel key offered by $1 because $1 changed nick to $2 $+ . Ask $2 to share it again.
+  fish10.share.signal dropped $1-2
+}
+
+; The number of offers of a nick that wait, for the menus.
+alias -l fish10.share.waiting {
+  if (!$hget(reefcrypt.fish.runtime,initialized)) || (!$fish10.dh.peer.valid($1)) || ($network == $null) return 0
+  return $dll(%FiSH_dll,FiSH_AeadShare_Pending,$cid $network $1 0)
+}
+
+; Asks about each offer of a nick. The answer counts for the key that the question shows.
+alias -l fish10.menu.share.answer {
+  if ($fish10.readonly.told) return
+  var %i = $fish10.share.waiting($1), %channels
+  while (%i > 0) {
+    var %channels = $dll(%FiSH_dll,FiSH_AeadShare_Pending,$cid $network $1 %i) %channels
+    dec %i
+  }
+  var %i = 1
+  while (%i <= $numtok(%channels,32)) {
+    var %channel = $gettok(%channels,%i,32), %offer = $dll(%FiSH_dll,FiSH_AeadShare_Pending,$cid $network $1 %channel)
+    var %kind = $gettok(%offer,1,32), %code = $gettok(%offer,2,32)
+    if (%kind != error) {
+      if ($input($fish10.share.text($1,%kind,%code,%channel) Save this key?,yq,$active,ReefCrypt)) FiSH.aeadacceptkey $1 %channel %code $iif(%kind == replace,replace)
+      else echo -a ReefCrypt did not save the key. Type /FiSH.aeaddeclinekey $1 %channel to tell $1 $+ .
+    }
+    inc %i
+  }
+}
+
+alias -l fish10.menu.share.query {
+  var %channel = $input(Share the AEAD key of which channel with $1 $+ ?,e,$active,ReefCrypt)
+  if (%channel != $null) FiSH.aeadsharekey %channel $1
+}
+
+; $1 command, $2 channel
+alias -l fish10.menu.share.nicks {
+  var %nicks = $input(Offer the $iif($1 == aeadrekey,new) AEAD key for $2 to which nicks? Separate them with spaces.,e,$active,ReefCrypt)
+  if (%nicks != $null) FiSH. $+ $1 $2 %nicks
+}
+
 alias -l fish10.kx.forget {
   if ($hget(reefcrypt.fish.reminded)) hdel reefcrypt.fish.reminded $fish10.kx.item($1)
 }
@@ -946,6 +1286,7 @@ on ^*:NICK:{
       echo -a ReefCrypt cancelled the AEAD key exchange with $nick because $nick changed nick to $newnick $+ .
       fish10.kx.signal cancel $nick nick
     }
+    fish10.share.nick $nick $newnick
   }
   if (%NickTrack != $null) && (!$fish10.enabled(%NickTrack)) return
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
@@ -1071,6 +1412,9 @@ alias fishdebug {
     fish10.debug.capture NetworkDebugInfo %FiSH_dll
     fish10.debug.capture InjectDebugInfo $qt(%f10inj)
     fish10.debug.line Master password $fish10.master.status $+ $chr(44) Argon2id $dll(%FiSH_dll,FiSH_Master_Status,argon2id)
+    ; "none" is the answer for a nick without a key where sharing is possible.
+    var %share = $gettok($dll(%FiSH_dll,FiSH_AeadShare_Check,$iif($network != $null,$network,-) -),2,32)
+    fish10.debug.line Channel key sharing on this connection $iif(%share == none,possible,not possible $+($chr(40),%share,$chr(41)))
     if ($fish10.readonly) {
       fish10.debug.line Test result $fish10.master.status $+ $chr(44) no key can be saved in this state
       goto tested
@@ -1227,6 +1571,11 @@ menu status,channel,query,nicklist {
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start key exchange with an older client):FiSH.DH1080_INIT $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Verify AEAD key):FiSH.aeadverify $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Mark AEAD key as verified):fish10.menu.aeadverify $fish10.menu.target($1)
+  .$iif($fish10.share.waiting($fish10.menu.target($1)) > 0,Answer an offered channel key):fish10.menu.share.answer $fish10.menu.target($1)
+  .$iif($menu == nicklist && $fish10.menu.aeadkey($chan),Share the AEAD key of this channel):FiSH.aeadsharekey $chan $1-
+  .$iif($menu == query,Share the AEAD key of a channel):fish10.menu.share.query $fish10.menu.target($1)
+  .$iif($menu == channel && $fish10.menu.aeadkey($chan),Share this AEAD key):fish10.menu.share.nicks aeadsharekey $chan
+  .$iif($menu == channel,New AEAD key for the members):fish10.menu.share.nicks aeadrekey $chan
   .$iif($fish10.menu.target($1),Show the key):FiSH.showkey $fish10.menu.target($1)
   .$iif($fish10.menu.target($1),Remove the key):FiSH.removekey $fish10.menu.target($1)
   .$iif($fish10.menu.aeadkey($fish10.menu.target($1)),Remove AEAD key):FiSH.removeaeadkey $fish10.menu.target($1)
@@ -1260,6 +1609,12 @@ menu status,channel,query,nicklist {
   ..$iif($istok(wait_reply wait_ct wait_confirm wait_ek wait_reveal,$fish10.kx.status($fish10.menu.target($1)),32),Cancel AEAD key exchange):FiSH.aeadcancel $fish10.menu.target($1)
   ..Verify AEAD key:FiSH.aeadverify $fish10.menu.target($1)
   ..Mark AEAD key as verified:fish10.menu.aeadverify $fish10.menu.target($1)
+  ..-
+  ..$iif($fish10.share.waiting($fish10.menu.target($1)) > 0,Answer an offered channel key):fish10.menu.share.answer $fish10.menu.target($1)
+  ..$iif($menu == nicklist && $fish10.menu.aeadkey($chan),Share the AEAD key of this channel):FiSH.aeadsharekey $chan $1-
+  ..$iif($menu == query,Share the AEAD key of a channel):fish10.menu.share.query $fish10.menu.target($1)
+  ..$iif($menu == channel && $fish10.menu.aeadkey($chan),Share this AEAD key):fish10.menu.share.nicks aeadsharekey $chan
+  ..$iif($menu == channel,New AEAD key for the members):fish10.menu.share.nicks aeadrekey $chan
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),Start key exchange):keyx $fish10.menu.target($1)
   .$iif($fish10.dh.peer.valid($fish10.menu.target($1)),CBC key exchange $fish10.contact.state($fish10.menu.target($1),dh1080_cbc,1)):fish10.contact.toggle $fish10.menu.target($1) dh1080_cbc 1
   .$iif($menu == channel,Topic encryption $fish10.contact.state($fish10.menu.target($1),encrypt_topic,0)):fish10.contact.toggle $fish10.menu.target($1) encrypt_topic 0
