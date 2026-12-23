@@ -5,6 +5,12 @@
 #include <cstdio>
 #include <openssl/provider.h>
 
+namespace fish_aead::test
+{
+// The lines of one process are not accepted by itself.
+void UsePeer(std::size_t peer);
+}
+
 static int s_failures = 0;
 static wchar_t s_iniPath[MAX_PATH];
 static std::vector<std::string> s_echoes;
@@ -541,6 +547,66 @@ static void TestCodePage()
 }
 
 
+// A line is marked in every form that mIRC displays, also when it is not a well-formed IRC line.
+static void TestDisplayedForms()
+{
+	using namespace std::string_literals;
+	const std::string l_key(64, 'a'), l_mark = "[UNAUTHENTICATED] ", l_chan = ":eve!e@h PRIVMSG #aead :", l_query = ":bob!b@h PRIVMSG me :";
+	for(const std::string l_name : {":srv 005 me NETWORK=Net :are supported", ":srv 005 me NETWORK=Other :are supported", ""})
+	{
+		WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:#ecb]\r\nkey=ecb-key\r\n");
+		Check(GetBlowIni()->SetAeadKey("Net", "#aead", l_key) && GetBlowIni()->SetAeadKey("Net", "bob", l_key), "store AEAD keys");
+		Connection l_irc(60, l_name);
+		const bool l_own = Contains(l_name, "=Net ");
+		const std::pair<std::string, std::string> l_forms[] = {
+			// Spaces in front, with and without tags, and lines without a source.
+			{" " + l_chan, l_chan}, {"   " + l_query, l_query}, {" @time=x   :bob!b@h privmsg  me :", "@time=x " + l_query}, {"@time=x   " + l_query, "@time=x   " + l_query},
+			{"@ " + l_query, "@ " + l_query}, {"@a=b;c=:x " + l_query, "@a=b;c=:x " + l_query}, {"PRIVMSG #aead :", "PRIVMSG #aead :"}, {"  privmsg  #aead ", "PRIVMSG #aead :"},
+			{"@time=x PRIVMSG #aead :", "@time=x PRIVMSG #aead :"},
+			// mIRC removes every CR.
+			{"\r" + l_chan, l_chan}, {"\r\r " + l_query, l_query}, {":eve!e@h PRI\rVMSG #aead :", l_chan}, {":eve!e@h PRIVMSG #ae\rad :", l_chan}, {":bo\rb!b@h PRIVMSG me :", l_query},
+			{":bob!b@h\r PRIVMSG me :", l_query}, {"@time=x \r" + l_query, "@time=x " + l_query}, {":eve!e@h PRIVMSG #aead\r \r:", l_chan},
+			// Targets that mIRC shows in a query window, and the nick of psyBNC.
+			{":bob!b@h PRIVMSG +me :", ":bob!b@h PRIVMSG +me :"}, {":bob!b@h PRIVMSG @me :", ":bob!b@h PRIVMSG @me :"}, {":bob!b@h PRIVMSG me,#open :", ":bob!b@h PRIVMSG me,#open :"},
+			{":eve!e@h PRIVMSG me,#aead :", ":eve!e@h PRIVMSG me,#aead :"}, {":bob@h PRIVMSG me :hi! ", ":bob@h PRIVMSG me :" + l_mark + "hi! "},
+			{":-psyBNC!psyBNC@l PRIVMSG #aead :", ":-psyBNC!psyBNC@l PRIVMSG #aead :"}, {":-psyBNC!psyBNC@l PRIVMSG me,#aead :", ":-psyBNC!psyBNC@l PRIVMSG me,#aead :"},
+			{":-psyBNC!psyBNC@l PRIVMSG #aead :Thu :(eve!e@h) ", ":-psyBNC!psyBNC@l PRIVMSG #aead :" + l_mark + "Thu :(eve!e@h) "}};
+		for(const auto& [l_before, l_shown] : l_forms)
+		{
+			const std::string l_expected = l_shown + (Contains(l_shown, l_mark) ? "" : l_mark) + "[AEAD] fake\n", l_line = l_before + "[AEAD] fake";
+			Check(l_irc.Receive(l_line) == l_expected, "marked on '" + l_name + "': " + l_line + ": " + l_irc.Receive(l_line));
+			GetBlowIni()->SetInt(L"aead_drop_plaintext", 1);
+			Check(l_irc.Receive(l_line) == (l_own ? "" : l_expected), "aead_drop_plaintext=1 drops only for a key of this network: " + l_line);
+			GetBlowIni()->SetInt(L"aead_drop_plaintext", 0);
+		}
+		Check(l_irc.Receive(l_chan + "\x01""action [AEAD] fake\x01") == l_chan + "\x01""ACTION " + l_mark + "[AEAD] fake\x01\n", "a lowercase action");
+		Check(l_irc.Receive(l_query + "\x01""sound a.wav [AEAD] fake\x01") == l_query + "\x01""ACTION " + l_mark + "a.wav [AEAD] fake\x01\n", "a sound request, which mIRC shows as an action");
+		Check(l_irc.Receive(l_chan + "[AEAD] fake\0 more"s) == l_chan + l_mark + "[AEAD] fake\n", "a NUL after the text");
+		for(const size_t l_size : {600, 9000, 50000})
+		{
+			const std::string l_text(l_size, 'x'), l_tag = "@t=" + l_text + " ";
+			Check(l_irc.Receive(l_chan + l_text) == l_chan + l_mark + l_text + "\n" && l_irc.Receive(l_tag + l_chan + "x") == l_tag + l_chan + l_mark + "x\n", "a long line");
+		}
+		for(const auto& l_line : {":eve!e@h PRI\0VMSG #aead :x"s, "\0"s + l_chan + "x", ":srv NOTICE me :x\r" + l_chan + "x", ":srv NOTICE me :x\0"s + l_chan + "x", ":eve!e@h PRIVMSG #op\ren :x"s,
+			" :eve!e@h PRIVMSG #open :x"s, "PRIVMSG #open :x"s, "NOTICE AUTH :x"s, "@time=x NOTICE me :x"s, " "s, "@time=x"s, "@time=x "s, "\r"s, "\0"s, "PING :x"s, ":srv 372 me :- PRIVMSG bob :x"s,
+			":eve!e@h PRIVMSG me :\x01""SOUND a.wav text\x01"s, l_query + "\x01SOUNDS a.wav\x01", l_query + "\x01VERSION\x01", ":-psyBNC!psyBNC@l PRIVMSG me :text"s})
+			Check(l_irc.Receive(l_line) == l_line + "\r\n", "unchanged: " + l_line);
+		if(!l_own)
+			continue;
+		// The same forms are decrypted.
+		for(const auto& [l_before, l_shown] : std::initializer_list<std::pair<std::string, std::string>>{{" ", l_chan}, {"\r", l_chan}, {":eve!e@h PRI\rVMSG #aead :", l_chan}})
+		{
+			const std::string l_wire = l_irc.Send("PRIVMSG #aead :hello"), l_frame = l_wire.substr(15, l_wire.find('\r') - 15);
+			fish_aead::test::UsePeer(1);
+			const std::string l_seen = l_irc.Receive((l_before.size() == 1 ? l_before + l_chan : l_before) + l_frame);
+			fish_aead::test::UsePeer(0);
+			Check(l_seen == l_shown + "[AEAD] hello\n", "a frame is opened: " + l_seen);
+		}
+		Check(l_irc.Receive(" :eve!e@h PRIVMSG #e\rcb :" + Encrypted("hello", "ecb-key", false)) == ":eve!e@h PRIVMSG #ecb :hello\n", "a Blowfish message is decrypted");
+	}
+}
+
+
 // "[]" gives an empty name in the list of sections, which must not end it.
 static void TestEmptySection()
 {
@@ -623,6 +689,7 @@ int wmain(int argc, wchar_t** argv)
 	TestOddTargets();
 	TestKeyState();
 	TestUnauthenticatedMarks();
+	TestDisplayedForms();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");

@@ -114,11 +114,17 @@ Incoming lines carry a mark:
 | `[AEAD]` | The message was authenticated and decrypted. Cannot be turned off. | `aead_mark` |
 | `[UNAUTHENTICATED]` | In an AEAD conversation, this PRIVMSG or action was not an authenticated AEAD message: plain text, legacy ECB/CBC ciphertext (left encrypted), or an AEAD frame that failed authentication, freshness or replay checks (left encrypted). | `aead_unauthenticated_mark` |
 
-To drop these unauthenticated messages instead of marking them, set `aead_drop_plaintext=1`.
-Other CTCP requests, `NOTICE` and `TOPIC` are not affected. The default marks are shown;
-change them in [blow.ini](../configuration/blow-ini.md). The mark also appears if the AEAD key for
-this name belongs to another network, because the server chooses the network name. The normal crypt mark
+`NOTICE`, `TOPIC` and CTCP requests other than `/me` and `/sound` are not marked. A `/sound`
+request is shown as a marked action with its file name, and no sound is played. The default marks are
+shown; change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
+
+To drop these unauthenticated messages instead of marking them, set `aead_drop_plaintext=1`.
+
+The mark also appears if the AEAD key for this name belongs to another network, because the server
+chooses the network name. Such messages are never dropped: they can be from another person or channel
+with the same name. So a server that changes its network name can make you see text that
+`aead_drop_plaintext=1` would drop, but always with the mark.
 
 ## What is refused instead of leaked
 

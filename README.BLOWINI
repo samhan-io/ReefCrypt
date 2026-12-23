@@ -80,6 +80,7 @@ This file explains all settings and their implications in blow.ini.
 		Default: 0
 		Set to 1 to drop, instead of marking, the incoming messages described for
 		aead_unauthenticated_mark. Other CTCP requests, NOTICE and TOPIC are not affected.
+		Messages are only marked, not dropped, if the AEAD key belongs to another network.
 
 	* Name: MyIP_service
 		Value: a URL

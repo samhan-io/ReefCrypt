@@ -46,7 +46,7 @@ The file `blow.ini-EXAMPLE` is a starting point for a new installation.
 | `mark_position` | 0, 1 or 2 | 0 | Where `mark_encrypted` goes: 1 appends, 2 prepends, 0 turns the mark off. |
 | `aead_mark` | text | `[AEAD]` | Mark and a space put in front of every message that was authenticated and decrypted with an `aead_key`. Cannot be turned off; an empty value uses the default. `mark_encrypted` and `mark_position` do not apply to AEAD messages. |
 | `aead_unauthenticated_mark` | text | `[UNAUTHENTICATED]` | Mark and a space put in front of incoming PRIVMSG and actions in an AEAD conversation that are not authenticated AEAD messages. An empty value uses the default. |
-| `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages instead of marking them. |
+| `aead_drop_plaintext` | 0 or 1 | 0 | Drop those unauthenticated messages instead of marking them. If the AEAD key belongs to another network, they are only marked. |
 | `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Incoming AEAD key exchanges. `auto` answers when you have no key for the nick and asks otherwise, `ask` always asks, `off` never answers. |
 | `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before an AEAD key exchange expires. |
 | `MyIP_service` | URL or host name | none | Used by the *Show public IP* menu entry and `/FiSH.showmyip`. Examples: `checkip.dyndns.org`, `iplookup.flashfxp.com`, `ip4.me`, `www.ipchicken.com`, `ifconfig.me`. |

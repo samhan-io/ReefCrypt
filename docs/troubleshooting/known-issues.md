@@ -43,10 +43,25 @@ These also affect every version before 1.2.1, unless the text says otherwise.
   Now ReefCrypt asks you first. See [Key exchange](../usage/key-exchange.md#when-you-already-have-a-key).
 - **Some plain text in an AEAD conversation had no mark** (since 1.1.0). `[UNAUTHENTICATED]` was
   missing when the network name was different or missing, when the nick was written in another way
-  that IRC treats as equal, such as `bob{1}` for `bob[1]`, and for some unusual lines.
+  that IRC treats as equal, such as `bob{1}` for `bob[1]`, and for unusual lines that mIRC shows like
+  a normal message. So another person could show you a message with a false `[AEAD]` mark.
 
 If one of these can have affected you, treat the messages as read by others. If a key was replaced
 without your knowledge, agree on a new one and compare it with your contact.
+
+## AEAD: lines without a mark
+
+In an AEAD conversation, `[UNAUTHENTICATED]` marks messages and actions. ReefCrypt does not mark, and
+does not encrypt with the AEAD key:
+
+- notices, also those to the channel;
+- topics;
+- CTCP requests other than `/me` and `/sound`, CTCP replies, and DCC chats;
+- lines that arrive before the registration, see [below](#lines-before-the-registration);
+- all other lines of the server, such as errors, `MOTD`, away texts and quit messages.
+
+An `[AEAD]` mark in one of these is not authentic, whoever sends it. ReefCrypt shows the real mark only
+at the start of a message in a channel or a query.
 
 ## WebSocket servers
 
