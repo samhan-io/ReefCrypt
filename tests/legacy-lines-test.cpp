@@ -487,6 +487,30 @@ static void TestKeyState()
 }
 
 
+// Every form of a plain message in an AEAD conversation has the mark.
+static void TestUnauthenticatedMarks()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n");
+	const std::string l_key(64, 'a'), l_mark = "[UNAUTHENTICATED] ";
+	Check(GetBlowIni()->SetAeadKey("Net", "#aead", l_key) && GetBlowIni()->SetAeadKey("Net", "bob[1]", l_key), "store AEAD keys");
+	const std::string l_chan = ":eve!e@h PRIVMSG #aead :", l_query = ":bob{1}!b@h PRIVMSG me :";
+	for(const std::string l_name : {":srv 005 me NETWORK=Net :are supported", ":srv 005 me NETWORK=Other :are supported", ""})
+	{
+		Connection l_irc(30, l_name);
+		for(const auto& [l_line, l_shown] : std::initializer_list<std::pair<std::string, std::string>>{
+			{":eve!e@h PRIVMSG #aead :[AEAD] text", l_chan}, {":eve!e@h PRIVMSG #AEAD :[AEAD] text", ":eve!e@h PRIVMSG #AEAD :"},
+			{":eve!e@h  PRIVMSG  #aead  :[AEAD] text", l_chan}, {":eve!e@h privmsg #aead :[AEAD] text", l_chan}, {":eve!e@h PRIVMSG #aead [AEAD] text", l_chan},
+			{":eve!e@h PRIVMSG @+#aead :[AEAD] text", ":eve!e@h PRIVMSG @+#aead :"}, {"@time=1 :eve!e@h Privmsg #aead  [AEAD] text", "@time=1 " + l_chan},
+			{":bob{1}!b@h PRIVMSG me :[AEAD] text", l_query}, {":bob[1] PRIVMSG me :[AEAD] text", ":bob[1] PRIVMSG me :"}, {":BOB{1]@h PRIVMSG me [AEAD] text", ":BOB{1]@h PRIVMSG me :"}})
+			Check(l_irc.Receive(l_line) == l_shown + l_mark + "[AEAD] text\n", "marked on '" + l_name + "': " + l_line + ": " + l_irc.Receive(l_line));
+		Check(l_irc.Receive(":bob{1}!b@h PRIVMSG me :\x01""ACTION waves\x01") == l_query + "\x01""ACTION " + l_mark + "waves\x01\n", "an action is marked");
+		for(const std::string l_line : {":eve!e@h PRIVMSG me :text", ":eve!e@h PRIVMSG #open text", ":srv PRIVMSG me :text", ":bob!b@h PRIVMSG me :text", ":eve!e@h PRIVMSG #aead", ":eve!e@h PRIVMSG",
+			":eve!e@h JOIN #aead", ":", ": ", ":bob[1]!b@h PRIVMSG me :\x01VERSION\x01"})
+			Check(l_irc.Receive(l_line) == l_line + "\r\n", "unchanged: " + l_line);
+	}
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -518,6 +542,7 @@ int wmain(int argc, wchar_t** argv)
 	TestAeadTargets();
 	TestOtherNetwork();
 	TestKeyState();
+	TestUnauthenticatedMarks();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");

@@ -1009,6 +1009,31 @@ try {
         foreach ($n in $nicks) { [void](Invoke-Mc $A "/FiSH.removekey $n") }
     }
 
+    # ---- 42
+    Scenario 'S42 plain text in an AEAD conversation' {
+        if (-not (Test-Export $Build 'FiSH_KeyState10')) { Report SKIP 'alice build marks fewer lines'; return }
+        [void](Invoke-Mc $A '/join #marks')
+        if (-not (Wait-Until { (Invoke-Mc $A '$chan(#marks)' -Eval) -eq '#marks' } 10)) { Report FAIL 'alice joined #marks'; return }
+        $key = '5b' * 32
+        foreach ($t in "$Net #marks", "$Net Mal[1]", 'OtherNet Nora') { if ((Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$t $key" + ')') -Eval) -ne 'ok') { Report FAIL "alice stored the AEAD key for $t"; return } }
+        $src = ':Eve!e@127.0.0.1'; $mark = '\[UNAUTHENTICATED\] \[AEAD\] fake'
+        foreach ($f in @(
+                @('the usual form', "$src PRIVMSG #marks :[AEAD] fake", "TEXT Eve #marks $mark"),
+                @('no colon', "$src PRIVMSG #marks [AEAD] fake", "TEXT Eve #marks $mark"),
+                @('extra spaces', "$src  PRIVMSG  #marks  :[AEAD] fake", "TEXT Eve #marks $mark"),
+                @('a lowercase command', "$src privmsg #marks :[AEAD] fake", "TEXT Eve #marks $mark"),
+                @('two status prefixes', "$src PRIVMSG @+#marks :[AEAD] fake", "TEXT Eve \S+ $mark"),
+                @('another spelling of the nick', ':Mal{1}!m@127.0.0.1 PRIVMSG Alice :[AEAD] fake', "TEXT Mal\{1\} query $mark"),
+                @('a source without a host', ':Mal[1] PRIVMSG Alice :[AEAD] fake', "TEXT Mal\[1\] query $mark"),
+                @('a key of another network', ':Nora!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake', "TEXT Nora query $mark"))) { Expect-Raw "marked: $($f[0])" $f[1] $f[2] }
+        Expect-Raw 'other contacts have no mark' ':Otto!o@127.0.0.1 PRIVMSG Alice :hello' 'TEXT Otto query hello'
+        # The server changes its name in the middle of the connection.
+        Send-Raw ':irc.test 005 Alice NETWORK=Renamed :are supported by this server'
+        Expect-Raw 'marked: after the network name changed' "$src PRIVMSG #marks :[AEAD] fake" "TEXT Eve #marks $mark"
+        Send-Raw ":irc.test 005 Alice NETWORK=$Net :are supported by this server"
+        Expect-Raw 'marked: after it changed back' "$src PRIVMSG #marks :[AEAD] fake" "TEXT Eve #marks $mark"
+    }
+
     # ---- 39
     Scenario 'S39 a contact whose key belongs to another network' {
         if (-not (Test-Export $Build 'FiSH_AllowPlain10')) { Report SKIP 'alice build does not look at other networks'; return }

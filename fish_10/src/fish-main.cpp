@@ -271,6 +271,28 @@ static bool NeedsEncryption(const CBlowIni& a_ini, HANDLE a_socket, const std::s
 }
 
 
+// mIRC also shows a message with extra spaces, without the colon or with a lowercase command.
+// Rewrites one to the usual form, so that it cannot avoid the marks. Returns false for other commands.
+static bool NormalizeMessageLine(std::string& a_line)
+{
+	const std::string_view l_line = a_line;
+	const size_t l_sourceEnd = l_line.find(' ');
+	const size_t l_command = l_line.find_first_not_of(' ', l_sourceEnd);
+	if(l_command == std::string_view::npos || _strnicmp(l_line.data() + l_command, "PRIVMSG ", 8))
+		return false;
+	const size_t l_target = l_line.find_first_not_of(' ', l_command + 8);
+	const size_t l_targetEnd = l_line.find(' ', l_target);
+	const size_t l_text = l_line.find_first_not_of(' ', l_targetEnd);
+	if(l_target == std::string_view::npos || l_targetEnd == std::string_view::npos || l_text == std::string_view::npos)
+		return false;
+	std::string l_result(l_line.substr(0, l_sourceEnd));
+	l_result.append(" PRIVMSG ").append(l_line.substr(l_target, l_targetEnd - l_target));
+	l_result.append(" :").append(l_line.substr(l_text + (l_line[l_text] == ':' ? 1 : 0)));
+	a_line = std::move(l_result);
+	return true;
+}
+
+
 /* called from fish_inject.dll */
 char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 {
@@ -325,8 +347,9 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 
 	// quick exit to save some CPU cycles. Plaintext PRIVMSG lines continue
 	// so that plaintext in an AEAD conversation can be marked as unauthenticated.
-	if(!strstr(a_line, "+OK ") && !strstr(a_line, "mcps ")
-		&& !strstr(a_line, fish_aead::Marker.data()) && !strstr(l_afterTag, " PRIVMSG "))
+	std::string l_line(l_afterTag, a_len - static_cast<size_t>(l_afterTag - a_line));
+	if(!NormalizeMessageLine(l_line) && !strstr(a_line, "+OK ") && !strstr(a_line, "mcps ")
+		&& !strstr(a_line, fish_aead::Marker.data()))
 		return nullptr;
 
 	const auto l_ini = GetBlowIni();
@@ -354,18 +377,8 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	*/
 
 	// back up message tag, then process without it:
-	std::string l_tag;
-	std::string l_line;
-
-	if (l_hasTag)
-	{
-		l_tag = std::string(a_line, static_cast<size_t>(l_afterTag - a_line));
-		l_line = std::string(l_afterTag, a_len - l_tag.size());
-	}
-	else
-	{
-		l_line = std::string(a_line, a_len);
-	}
+	const std::string l_tag(a_line, static_cast<size_t>(l_afterTag - a_line));
+	const std::string l_untrimmed = l_line;
 
 	std::string l_cmd, l_contact, l_message, l_ircTarget;
 	std::string::size_type l_cmdPos, l_tmpPos, l_msgPos;
@@ -543,7 +556,9 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		}
 	}
 
-	if(l_contact.empty())
+	// A sender without user@host must not avoid the AEAD rules.
+	const std::string l_aeadContact = !l_contact.empty() ? l_contact : l_line.substr(1, l_line.find_first_of("@ ", 1) - 1);
+	if(l_contact.empty() && l_cmd_type != CMD_PRIVMSG)
 		return nullptr;
 
 	const std::string l_networkName = SocketNetwork(a_socket);
@@ -553,12 +568,11 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		const bool l_explicitChannel = l_ircTarget.starts_with('#') || l_ircTarget.starts_with('&');
 		std::string l_aeadKey = l_explicitChannel ? l_ini->GetAeadKey(l_network, l_ircTarget) : std::string();
 		if(l_aeadKey.empty())
-			l_aeadKey = l_ini->GetAeadKey(l_network, l_contact);
+			l_aeadKey = l_ini->GetAeadKey(l_network, l_aeadContact);
 		const bool l_aeadFrame = l_message.starts_with(fish_aead::Marker);
 		if(l_aeadFrame)
 		{
-			const size_t l_payload = l_tag.size() + l_msgPos;
-			const auto l_frame = WithoutIrcTerminator(std::string_view(a_line + l_payload, a_len - l_payload));
+			const auto l_frame = WithoutIrcTerminator(std::string_view(l_untrimmed).substr(l_msgPos));
 			fish_aead::Key l_key{};
 			std::string l_plaintext;
 			const bool l_opened = l_leading.empty() && l_line.size() + 2 <= 512
@@ -573,10 +587,9 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 				return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + AeadMark(*l_ini) + " " + l_plaintext + "\n");
 			}
 		}
-		// Plaintext lookups stay cheap. Ciphertext also checks for keys on other networks.
-		const bool l_aeadConversation = !l_aeadKey.empty() || ((l_legacyCipher || l_aeadFrame)
-			&& (l_ini->HasAeadKeyForTarget(l_contact)
-			|| (l_explicitChannel && l_ircTarget != l_contact && l_ini->HasAeadKeyForTarget(l_ircTarget))));
+		// Keys of other networks and similar spellings count too: the server chooses the network name.
+		const bool l_aeadConversation = !l_aeadKey.empty() || l_ini->HasAeadKeyForTarget(l_aeadContact)
+			|| (l_explicitChannel && l_ircTarget != l_aeadContact && l_ini->HasAeadKeyForTarget(l_ircTarget));
 		OPENSSL_cleanse(l_aeadKey.data(), l_aeadKey.size());
 		if(l_aeadConversation)
 		{
@@ -596,7 +609,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 			return CopyIrcLine(l_tag + l_line.substr(0, l_msgPos) + l_leading + l_action
 				+ UnauthenticatedMark(*l_ini) + " " + l_text + "\n");
 		}
-		if(l_aeadFrame || !l_legacyCipher)
+		if(l_contact.empty() || l_aeadFrame || !l_legacyCipher)
 			return nullptr;
 	}
 
