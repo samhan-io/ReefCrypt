@@ -30,8 +30,16 @@ static std::shared_ptr<CBlowIni> GetBlowIni()
 
 
 std::map<HANDLE, std::string> s_socketMap;
-// The address that the user connected to, as reported by the script on the connection itself.
+// The address that the user connected to, as reported by the script.
 static std::map<HANDLE, std::string> s_serverMap;
+struct Welcome
+{
+	std::string nick, source;
+	DWORD time = 0;
+};
+// The last 001 line of each connection, until the script has reported the address of its server.
+static std::map<HANDLE, Welcome> s_welcomeMap;
+constexpr DWORD s_welcomeMs = 10000;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
 static HWND s_mircWindow = nullptr;
@@ -69,6 +77,46 @@ static std::vector<std::string> SplitTargets(std::string_view a_targets)
 		l_start = l_end;
 	}
 	return l_names;
+}
+
+
+// The nick of ":source 001 nick :text", which the script also gets.
+static void StoreWelcome(HANDLE a_socket, std::string_view a_line)
+{
+	const size_t l_sourceEnd = a_line.find(' ');
+	const size_t l_nick = a_line.find_first_not_of(' ', l_sourceEnd + 4);
+	if(l_sourceEnd == std::string_view::npos || a_line.substr(l_sourceEnd, 5) != " 001 " || l_nick == std::string_view::npos)
+		return;
+	Welcome l_welcome;
+	l_welcome.nick = a_line.substr(l_nick, a_line.find_first_of(" \r\n", l_nick) - l_nick);
+	l_welcome.source = a_line.substr(1, a_line.find_first_of("!@ ") - 1);
+	l_welcome.time = ::GetTickCount();
+	::EnterCriticalSection(&s_socketMapLock);
+	s_welcomeMap[a_socket] = std::move(l_welcome);
+	::LeaveCriticalSection(&s_socketMapLock);
+}
+
+
+// Finds the connection that just received this 001 line. If it could be one of several, none gets the address.
+static bool ReportServer(const std::string& a_nick, const std::string& a_source, const std::string& a_server)
+{
+	std::vector<HANDLE> l_found;
+	const DWORD l_now = ::GetTickCount();
+	::EnterCriticalSection(&s_socketMapLock);
+	for(const auto& [l_socket, l_welcome] : s_welcomeMap)
+	{
+		if(l_now - l_welcome.time <= s_welcomeMs && l_welcome.nick == a_nick && l_welcome.source == a_source)
+			l_found.push_back(l_socket);
+	}
+	for(const HANDLE l_socket : l_found)
+	{
+		s_welcomeMap.erase(l_socket);
+		s_serverMap.erase(l_socket);
+	}
+	if(l_found.size() == 1)
+		s_serverMap[l_found.front()] = a_server;
+	::LeaveCriticalSection(&s_socketMapLock);
+	return l_found.size() == 1;
 }
 
 
@@ -426,6 +474,8 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 
 		l_afterTag = p + 1;
 	}
+
+	StoreWelcome(a_socket, l_afterTag);
 
 	if (strstr(l_afterTag, " ") == strstr(l_afterTag, " 005 "))
 	{
@@ -1108,15 +1158,6 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	if(!a_socket || !a_line || a_len < 1)
 		return nullptr;
 
-	// Only for this DLL: the script reports the address that the user connected to.
-	constexpr std::string_view ServerReport = "REEFCRYPT-SERVER ";
-	if(const auto l_line = WithoutIrcTerminator(std::string_view(a_line, a_len)); l_line.starts_with(ServerReport))
-	{
-		::EnterCriticalSection(&s_socketMapLock);
-		s_serverMap[a_socket] = l_line.substr(ServerReport.size());
-		::LeaveCriticalSection(&s_socketMapLock);
-		return CopyIrcLine({});
-	}
 
 	const auto l_ini = GetBlowIni();
 
@@ -1255,6 +1296,9 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	const auto [l_blowKey, l_cbc, l_keyUnreadable, l_aliasBroken] = FindTargetKey(*l_ini, l_networkName, l_target);
 	const std::string l_plainPrefix = PlainPrefix(*l_ini);
 	const bool l_plain = !l_plainPrefix.empty() && l_message.starts_with(l_plainPrefix);
+	// The injector splits a line that is not changed at the CR. Another command can follow it.
+	if(l_plain && l_message.find('\r') != std::string::npos)
+		return nullptr;
 
 	// Fail closed: a contact that should be encrypted is never sent plaintext.
 	if(l_aliasBroken)
@@ -1310,6 +1354,7 @@ void _OnSocketClosed(HANDLE a_socket)
 	::EnterCriticalSection(&s_socketMapLock);
 	s_socketMap.erase(a_socket);
 	s_serverMap.erase(a_socket);
+	s_welcomeMap.erase(a_socket);
 	::LeaveCriticalSection(&s_socketMapLock);
 }
 
@@ -1803,6 +1848,18 @@ MIRC_DLL_EXPORT(FiSH_KeyState10)
 	if(l_args.size() != 2)
 		return MIRC_RET_HALT;
 	strcpy_s(data, s_maxMircReturnBytes, GetBlowIni()->GetKeyState(l_args[0], l_args[1]).c_str());
+	return MIRC_RET_DATA_RETURN;
+}
+
+
+// The address that the user connected to, when mIRC gets the 001 line of that connection.
+// in: "<nick> <source of the line> <server>". out: "ok" or "error".
+MIRC_DLL_EXPORT(FiSH_ReportServer10)
+{
+	if(!data || !*data)
+		return MIRC_RET_HALT;
+	const auto l_args = SplitString(data, " ");
+	strcpy_s(data, s_maxMircReturnBytes, l_args.size() == 3 && ReportServer(l_args[0], l_args[1], l_args[2]) ? "ok" : "error");
 	return MIRC_RET_DATA_RETURN;
 }
 

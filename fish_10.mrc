@@ -64,11 +64,9 @@ raw 005:*:{
 }
 
 ; The DLL allows plain text for a contact with a key elsewhere (/FiSH.allowplain) only on the server
-; where the user allowed it. It takes this line off the connection, so it never reaches the server.
-raw 001:*:fish10.report.server
-
-alias -l fish10.report.server {
-  if ($hget(reefcrypt.fish.runtime,initialized)) && ($servertarget != $null) .raw -q REEFCRYPT-SERVER $servertarget
+; where the user allowed it. It finds the connection by the nick and the source of this line.
+raw 001:*:{
+  if ($hget(reefcrypt.fish.runtime,initialized)) && ($nick != $null) && ($servertarget != $null) .dll %FiSH_dll FiSH_ReportServer10 $1 $nick $servertarget
 }
 
 on *:DISCONNECT:{

@@ -9,6 +9,7 @@ EXPORTS
 	FiSH_GetKey10
 	FiSH_DelKey10
 	FiSH_AllowPlain10
+	FiSH_ReportServer10
 	FiSH_KeyState10
 	FiSH_GetMyIP
 	FiSH_decrypt_msg

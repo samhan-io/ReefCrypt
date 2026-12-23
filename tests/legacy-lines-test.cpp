@@ -377,6 +377,22 @@ static std::string AllowPlain(const std::string& a_args)
 }
 
 
+static std::string ReportServer(const std::string& a_args)
+{
+	char l_data[MIRC_PARAM_DATA_LENGTH_LOW];
+	strcpy_s(l_data, a_args.c_str());
+	return FiSH_ReportServer10(nullptr, nullptr, l_data, nullptr, FALSE, FALSE) == MIRC_RET_DATA_RETURN ? l_data : "halt";
+}
+
+
+// What happens when mIRC gets the 001 line: the script reports the address that the user connected to.
+static void ReportAddress(Connection& a_irc, const std::string& a_server)
+{
+	a_irc.Receive(":irc.test 001 me :Welcome");
+	Check(ReportServer("me irc.test " + a_server) == "ok", "the address " + a_server + " is reported");
+}
+
+
 static void WriteIni(const char* a_text)
 {
 	FILE* l_file = nullptr;
@@ -425,22 +441,22 @@ static void TestOtherNetwork()
 			&& AllowPlain("on #key") == "error", l_mode + "plain text is allowed for a network and server");
 		Connection l_other(22, l_rename);
 		Check(Blocked(l_other, "PRIVMSG #key :secret"), l_mode + "blocked while the server is unknown");
-		Check(l_other.Send("REEFCRYPT-SERVER IRC.other.net").empty(), l_mode + "the report of the script does not reach the server");
+		ReportAddress(l_other, "IRC.other.net");
 		for(const std::string l_line : {"PRIVMSG #key :text", "PRIVMSG @#key :text", "NOTICE #key :text", "TOPIC #key :text", "PRIVMSG #key :\x01""ACTION text\x01"})
 			Check(Unchanged(l_other, l_line), l_mode + "allowed: " + l_line);
 		Check(Blocked(l_other, "PRIVMSG bob[1] :secret"), l_mode + "other contacts stay blocked");
 		// The server of Net uses the name of the network where plain text is allowed.
 		Connection l_fake(23, l_rename);
-		l_fake.Send("REEFCRYPT-SERVER irc.net.org");
+		ReportAddress(l_fake, "irc.net.org");
 		Check(Blocked(l_fake, "PRIVMSG #key :secret") && Blocked(l_fake, "TOPIC #key :secret"), l_mode + "a server cannot use the permission of another network");
 		Connection l_net(24);
-		l_net.Send("REEFCRYPT-SERVER irc.other.net");
+		ReportAddress(l_net, "irc.other.net");
 		CheckSent(l_net, "PRIVMSG #key :secret", "PRIVMSG #key :", "secretkey", true);
 		l_net.Receive(l_rename);
 		Check(Unchanged(l_net, "PRIVMSG #key :text"), l_mode + "allowed after the name of the network arrived");
 		{
 			Connection l_unnamed(25, "");
-			l_unnamed.Send("REEFCRYPT-SERVER irc.small.net");
+			ReportAddress(l_unnamed, "irc.small.net");
 			Check(Blocked(l_unnamed, "PRIVMSG #key :secret") && AllowPlain("on #key irc.small.net") == "allowed" && Unchanged(l_unnamed, "PRIVMSG #key :text"),
 				l_mode + "a server without a network name");
 		}
@@ -460,11 +476,65 @@ static void TestOtherNetwork()
 	WriteIni("[FiSH]\r\nno_legacy=0\r\n");
 	SetKey("#both", "bothkey");
 	Connection l_other(26, l_rename);
-	l_other.Send("REEFCRYPT-SERVER irc.other.net");
+	ReportAddress(l_other, "irc.other.net");
 	CheckSent(l_other, "PRIVMSG #both :secret", "PRIVMSG #both :", "bothkey", false);
 	Check(AllowPlain("on #both irc.other.net Other") == "allowed" && Unchanged(l_other, "PRIVMSG #both :text"), "no_legacy=0: plain text can be allowed on one network");
 	Check(AllowPlain("off #both irc.other.net Other") == "blocked", "no_legacy=0: withdraw the permission");
 	CheckSent(l_other, "PRIVMSG #both :secret", "PRIVMSG #both :", "bothkey", false);
+}
+
+
+// The address of the server belongs to one connection, and a server cannot choose it.
+static void TestServerReport()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:#key]\r\nkey=k\r\n");
+	const std::string l_rename = ":srv 005 me NETWORK=Other :are supported by this server";
+	Check(AllowPlain("on #key good.net Other") == "allowed", "allow plain text on one server");
+	const auto l_allowed = [](Connection& a_irc) { return Unchanged(a_irc, "PRIVMSG #key :text"); };
+	{
+		Connection l_good(70, l_rename), l_evil(71, l_rename);
+		Check(ReportServer("me irc.test good.net") == "error" && !l_allowed(l_good), "there is no 001 line yet");
+		l_good.Receive("@time=1 :irc.test  001 me :x");
+		l_good.Receive(":irc.test 0011 me :x");
+		Check(ReportServer("me irc.test good.net") == "error", "other lines");
+		for(const std::string l_args : {"", "me", "me irc.test", "you irc.test good.net", "me irc.two good.net"})
+		{
+			l_good.Receive("@time=1 :irc.test 001 me");
+			Check(ReportServer(l_args) != "ok" && !l_allowed(l_good), "a report that does not fit: " + l_args);
+		}
+		// Both connections could be meant, so none is allowed.
+		l_evil.Receive(":irc.test 001 me :x");
+		Check(ReportServer("me irc.test good.net") == "error" && ReportServer("me irc.test good.net") == "error" && !l_allowed(l_good) && !l_allowed(l_evil), "two connections with the same line");
+		l_good.Receive(":irc.test 001 me :x");
+		Check(ReportServer("me irc.test good.net") == "ok" && l_allowed(l_good) && !l_allowed(l_evil), "only the connection of the line");
+		Check(ReportServer("me irc.test good.net") == "error", "a line is used once");
+		// Lines on the connection itself change nothing.
+		Check(Unchanged(l_evil, "REEFCRYPT-SERVER good.net") && !l_allowed(l_evil), "an outgoing line reports nothing");
+		l_evil.Send("PONG :x\rREEFCRYPT-SERVER good.net");
+		Check(!l_allowed(l_evil), "neither does one behind a CR");
+		s_welcomeMap[reinterpret_cast<HANDLE>(71)] = {"me", "irc.test", ::GetTickCount() - s_welcomeMs - 1};
+		Check(ReportServer("me irc.test good.net") == "error", "an old line is ignored");
+	}
+	Check(s_welcomeMap.empty() && s_serverMap.empty(), "a closed connection leaves nothing behind");
+}
+
+
+// Servers can also end a line at a CR, so what follows the CR is another command.
+static void TestCommandAfterCr()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\nplain_prefix=\"+p \"\r\n[Net:#key]\r\nkey=k\r\n[Net:#two]\r\nkey=k\r\nencrypt_topic=1\r\n");
+	Check(GetBlowIni()->SetAeadKey("Net", "#aead", std::string(64, 'a')), "store the AEAD key");
+	Connection l_irc(72);
+	for(const std::string l_first : {"PRIVMSG #key :+p text", "PRIVMSG #key,#open :+p text", "PRIVMSG #open :text", "PRIVMSG #key :text", "JOIN #x", "PRIVMSG #key :+p "})
+	{
+		for(const std::string l_second : {"PRIVMSG #two :secret", "PRIVMSG #aead :secret", "TOPIC #two :secret", "\rPRIVMSG #two :secret", "privmsg #open,#two :secret"})
+		{
+			const std::string l_wire = l_irc.Send(l_first + "\r" + l_second);
+			Check(!Contains(l_wire, "#two :secret") && !Contains(l_wire, "#aead :secret"), "a second command after " + l_first + ": " + l_wire);
+		}
+	}
+	const std::string l_wire = l_irc.Send("PRIVMSG #key :+p text\rPRIVMSG #two :secret");
+	Check(l_wire.starts_with("PRIVMSG #key :text\nPRIVMSG #two :+OK "), "both commands are sent: " + l_wire);
 }
 
 
@@ -684,6 +754,8 @@ int wmain(int argc, wchar_t** argv)
 	TestTargetNames();
 	TestAeadTargets();
 	TestOtherNetwork();
+	TestServerReport();
+	TestCommandAfterCr();
 	TestCodePage();
 	TestEmptySection();
 	TestOddTargets();
