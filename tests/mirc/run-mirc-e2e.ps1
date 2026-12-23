@@ -106,7 +106,12 @@ public static class E2EWin {
 
     // Clicks one button of the first visible dialog-like top-level window of the process.
     // 'prefer' lists button captions in priority order. Returns the caption clicked, or "".
+    // Seen keeps the texts of the dialogs that were clicked away.
+    public static readonly List<string> Seen = new List<string>();
+    // Leaves every dialog open.
+    public static bool Hold = false;
     public static string Click(uint pid, string[] prefer) {
+        if (Hold) return "";
         var tops = new List<IntPtr>();
         EnumWindows((h, l) => {
             uint p; GetWindowThreadProcessId(h, out p);
@@ -121,7 +126,14 @@ public static class E2EWin {
             }, IntPtr.Zero);
             foreach (var want in prefer) {
                 IntPtr b;
-                if (buttons.TryGetValue(want, out b)) { PostMessage(b, 0x00F5, IntPtr.Zero, IntPtr.Zero); return want; }
+                if (buttons.TryGetValue(want, out b)) {
+                    EnumChildWindows(t, (h, l) => {
+                        var s = new StringBuilder(2048); ReadText(h, 0x000D, (IntPtr)2048, s); // WM_GETTEXT
+                        if (s.Length > 0) Seen.Add(s.ToString());
+                        return true;
+                    }, IntPtr.Zero);
+                    PostMessage(b, 0x00F5, IntPtr.Zero, IntPtr.Zero); return want;
+                }
             }
         }
         return "";
@@ -571,6 +583,8 @@ function New-Instance([string]$Name, [string]$BuildDir, [string]$Nick) {
     $mrcText = [IO.File]::ReadAllText($mrcFile, [Text.Encoding]::Latin1)
     $mrcText = $mrcText.Replace('https://api.github.com/repos/samhan-io/ReefCrypt/releases/latest', $script:UpdateUrl)
     $mrcText = $mrcText.Replace('var %installed = $dll(%FiSH_dll,FiSH_GetReleaseVersion,$null)', 'var %installed = %e2e.version')
+    # S50 opens the question of the menu, which is a local alias.
+    if ($mrcText.Contains('alias -l fish10.menu.share.answer')) { $mrcText += "`r`nalias e2e.answer fish10.menu.share.answer `$1`r`n" }
     [IO.File]::WriteAllText($mrcFile, $mrcText, [Text.Encoding]::Latin1)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'testhook.mrc') -Destination $dir -Force
     New-Item -ItemType File -Force -Path (Join-Path $dir 'events.log') | Out-Null
@@ -1922,6 +1936,119 @@ try {
         if ($shown -match '\+FISH-AEAD1K [A-Za-z0-9_-]+' -and $shown -notmatch '\[AEAD\]') { Report PASS 'the older version shows ciphertext' } else { Report FAIL "the older version shows '$shown'" }
         if (Test-Shown $A '*need ReefCrypt 1.3 or later*') { Report PASS 'the sender is told which version is needed' } else { Report FAIL 'the sender is not told which version is needed' }
         if ((Get-Code $A $chan) -like "$code *") { Report PASS 'the key of alice is unchanged' } else { Report FAIL 'the key of alice changed' }
+        Test-NoKeyLeak
+        [void](Clear-QueryKeys)
+    }
+
+    # ---- 48
+    Scenario 'S48 a nick change does not pass on the verified mark' {
+        if (-not ($aliceShares -and $bobShares)) { Report SKIP 'needs sharing of channel keys on both sides'; return }
+        $peer = $B.Nick; $chan = '#ops'
+        Initialize-Share $chan
+        Set-Verified $A $peer; Set-Verified $B 'Alice'
+        $hex, $code = -split (New-AeadKey $A $chan)
+        # The server can invent both changes.
+        [void](Send-Expect 'bob becomes Carol' $B '/nick Carol' $A "NICK $peer Carol"); $B.Nick = 'Carol'
+        $m = New-Marker 'renamed'; [void](Send-Expect 'messages stay encrypted under the new nick' $B "/msg Alice hello $m" $A "TEXT Carol query .*$m" -Also '\[AEAD\]')
+        if ((Get-Code $A 'Carol') -match ' unverified$' -and (Get-Code $A $peer) -match ' verified$') { Report PASS 'the new nick is not verified, the old one still is' } else { Report FAIL "Carol: '$(Get-Code $A 'Carol')', ${peer}: '$(Get-Code $A $peer)'" }
+        [void](Expect-Share 'no key is shared with the new nick' $A "/FiSH.aeadsharekey $chan Carol" $A "refused Carol $chan unverified")
+        if (Test-Shown $A "*Carol is not verified*same key is stored for $peer*") { Report PASS 'the message names the other nick' } else { Report FAIL 'the message does not name the other nick' }
+        [void](New-AeadKey $B '#evil')
+        [void](Expect-Share 'no key is taken from the new nick' $B '/FiSH.aeadsharekey #evil Alice' $A 'error Carol unverified')
+        # One person with two nicks: comparing the code for this nick is enough, for both nicks.
+        Set-Verified $A 'Carol'
+        [void](Expect-Share 'shared after the code was confirmed for this nick' $A "/FiSH.aeadsharekey $chan Carol" $B "offer Alice new first $code $chan")
+        [void](Expect-Share 'and accepted' $B "/FiSH.aeadacceptkey Alice $chan $code" $A "accepted Carol $chan")
+        [void](Send-Expect 'the nick is back' $B "/nick $peer" $A "NICK Carol $peer"); $B.Nick = $peer
+        [void](Expect-Share 'the first nick needs no new confirmation' $A "/FiSH.aeadsharekey $chan $peer" $A "accepted $peer $chan")
+        # What 1.2 left behind: a mark that names the key, but not the nick.
+        $ini = Join-Path $A.Dir 'blow.ini'
+        $text = [IO.File]::ReadAllText($ini, [Text.Encoding]::Latin1)
+        [IO.File]::WriteAllText($ini, ($text -replace '(?m)^aead_verified_nick=.*\r?\n', ''), [Text.Encoding]::Latin1)
+        [void](Expect-Share 'the mark of an older version is not enough' $A "/FiSH.aeadsharekey $chan $peer" $A "refused $peer $chan unconfirmed")
+        if (Test-Shown $A '*same key is stored for Carol*') { Report PASS 'that message names the other nick too' } else { Report FAIL 'that message does not name the other nick' }
+        Set-Verified $A $peer
+        [void](Expect-Share 'confirming resolves it' $A "/FiSH.aeadsharekey $chan $peer" $A "accepted $peer $chan")
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Carol" + ')') -Eval)
+        Test-NoKeyLeak
+        [void](Clear-QueryKeys)
+    }
+
+    # ---- 49
+    Scenario 'S49 a new key needs room for its offers' {
+        if (-not ($aliceShares -and $bobShares)) { Report SKIP 'needs sharing of channel keys on both sides'; return }
+        $peer = $B.Nick; $chan = '#queue'
+        Initialize-Share $chan
+        Set-Verified $A $peer; Set-Verified $B 'Alice'
+        $hex, $code = -split (New-AeadKey $A $chan)
+        [void](New-AeadKey $A '#busy')
+        # Nobody has these nicks. Their keys only make them receivers.
+        $more = 1..5 | ForEach-Object { "Dave$_" }
+        foreach ($n in $more) { [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_GenAeadKey10,' + "$Net $n" + ')') -Eval); Set-Verified $A $n }
+        [void](Invoke-Mc $A "/FiSH.aeadsharekey #busy $((1..20 | ForEach-Object { "Nn$_" }) -join ' ')")
+        [void](Expect-Share 'no new key while other offers fill the queue' $A "/FiSH.aeadrekey $chan $peer $more" $A "kept - $chan full")
+        if ((Get-Code $A $chan) -like "$code *") { Report PASS 'the key is unchanged' } else { Report FAIL 'the key was replaced, but nobody gets it' }
+        if (-not (Wait-Until { @(Get-Events $A | Where-Object { $_ -match 'AEADSHARE refused Nn20 #busy' }).Count } 60)) { Report FAIL 'the queue did not get empty'; return }
+        Start-Sleep -Seconds 3
+        # Offers of the old key that still wait would only be refused.
+        [void](Invoke-Mc $A "/FiSH.aeadsharekey $chan $((1..15 | ForEach-Object { "Mm$_" }) -join ' ') $peer")
+        [void](Expect-Share 'offers of the old key make room' $A "/FiSH.aeadrekey $chan $peer" $B "offer Alice new first \d{12} $chan")
+        $new = (-split (Get-Code $A $chan))[0]
+        Start-Sleep -Seconds 5
+        $old = @(Get-Events $A | Where-Object { $_ -match "AEADSHARE refused Mm15 $chan" })
+        foreach ($n in $more) { [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net $n" + ')') -Eval) }
+        if ($new -ne $code -and -not $old) { Report PASS 'only the new key is offered' } else { Report FAIL "code $new after ${code}; $($old -join ' / ')" }
+        [void](Expect-Share 'bob accepts the new key' $B "/FiSH.aeadacceptkey Alice $chan $new" $A "accepted $peer $chan")
+        # The connection ends while the question is open.
+        $from = @(Get-Events $A).Count
+        [E2EWin]::Hold = $true
+        try {
+            [void](Invoke-Mc $A "/.timer 1 0 FiSH.aeadrekey $chan $peer")
+            Start-Sleep -Seconds 2
+            [void](Invoke-Mc $A '/disconnect')
+            Start-Sleep -Seconds 1
+        }
+        finally { [E2EWin]::Hold = $false }
+        if ((Wait-Event $A $from "AEADSHARE kept - $chan network") -and (Get-Code $A $chan) -like "$new *") { Report PASS 'no new key after the connection has ended' } else { Report FAIL "events: $(@(Get-Events $A | Select-Object -Skip $from) -join ' / '); code $(Get-Code $A $chan)" }
+        Connect-Inst $A
+        [void](Clear-QueryKeys)
+    }
+
+    # ---- 50
+    Scenario 'S50 names of channels in offers' {
+        if (-not ($aliceShares -and $bobShares)) { Report SKIP 'needs sharing of channel keys on both sides'; return }
+        $peer = $B.Nick
+        Initialize-Share '#names'
+        Set-Verified $A $peer; Set-Verified $B 'Alice'
+        # A name with letters that are not plain ASCII: allowed, with a warning.
+        $cafe = '$+(#caf,$chr(233))'
+        [void](Invoke-Mc $A "//.dll %FiSH_dll FiSH_GenAeadKey10 $Net $cafe")
+        [void](Expect-Share 'a name with an accent is offered' $A "//FiSH.aeadsharekey $cafe $peer" $B 'offer Alice new first \d{12} #caf\S+')
+        $code = [regex]::Match(@(Get-Events $B | Where-Object { $_ -match 'AEADSHARE offer ' })[-1], ' (\d{12}) ').Groups[1].Value
+        if (Test-Shown $B '*letters that are not plain ASCII*') { Report PASS 'the question warns about the name' } else { Report FAIL 'the question does not warn about the name' }
+        # The question of the menu shows the same.
+        [void](Invoke-Mc $B '/FiSH.setkey #names cbc:namestestkey')
+        [E2EWin]::Seen.Clear()
+        [void](Invoke-Mc $B '/e2e.answer Alice')
+        $window = @([E2EWin]::Seen | Where-Object { $_ -match 'offers you the AEAD key' }) -join ' '
+        $missing = @('verified', 'You are not in #caf', 'letters that are not plain ASCII', 'Save this key\?' | Where-Object { $window -notmatch $_ })
+        if ($window -and -not $missing) { Report PASS 'the window of the menu shows every line' } else { Report FAIL "missing in the window: $($missing -join ', '); it shows '$window'" }
+        if (Wait-Event $B 0 "AEADSHARE saved Alice #caf\S+ $code") { Report PASS 'saved from the menu' } else { Report FAIL 'not saved from the menu' }
+        # A channel with a Blowfish key.
+        $hex, $code = -split (New-AeadKey $A '#names')
+        [void](Expect-Share 'an offer for a channel with a Blowfish key' $A "/FiSH.aeadsharekey #names $peer" $B "offer Alice legacy first $code #names")
+        [E2EWin]::Seen.Clear()
+        [void](Invoke-Mc $B '/e2e.answer Alice')
+        $window = @([E2EWin]::Seen | Where-Object { $_ -match 'offers you the AEAD key' }) -join ' '
+        if ($window -match 'You have a Blowfish key for #names' -and $window -notmatch 'not in|ASCII') { Report PASS 'the window tells about the Blowfish key' } else { Report FAIL "the window shows '$window'" }
+        [void](Invoke-Mc $B '/FiSH.removekey #names')
+        # Characters that nobody can see.
+        foreach ($c in @(@('a zero width space', 8203), @('a right-to-left override', 8238), @('a no-break space', 160))) {
+            $name = "`$+(#na,`$chr($($c[1])),mes)"
+            [void](Invoke-Mc $A "//.dll %FiSH_dll FiSH_GenAeadKey10 $Net $name")
+            [void](Expect-Share "$($c[0]) is refused" $A "//FiSH.aeadsharekey $name $peer" $A "refused $peer .+ channel")
+            [void](Invoke-Mc $A "//.dll %FiSH_dll FiSH_DelAeadKey10 $Net $name")
+        }
         Test-NoKeyLeak
         [void](Clear-QueryKeys)
     }
