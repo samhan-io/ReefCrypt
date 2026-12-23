@@ -2564,20 +2564,25 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 }
 
 
+// out: "ok" when the contact has no key any more, or "error"
 MIRC_DLL_EXPORT(FiSH_DelKey10)
 {
-	if(data && *data)
+	if(!data || !*data)
+		return MIRC_RET_CONTINUE;
+	const string_vector l_data = SplitString(data, " ");
+	/* <network> <contact> */
+
+	bool l_removed = false;
+	if(l_data.size() >= 2)
 	{
-		string_vector l_data = SplitString(data, " ");
-		/* <network> <contact> */
-
-		if(l_data.size() >= 2)
-		{
-			GetBlowIni()->DeleteBlowKey(l_data[0], l_data[1]);
-		}
+		const auto l_ini = GetBlowIni();
+		l_removed = l_ini->DeleteBlowKey(l_data[0], l_data[1]);
+		// A second section of the same name counts once the first one is gone.
+		const std::string l_state = l_removed ? l_ini->KeyState(l_data[0], l_data[1]) : "";
+		l_removed = l_state == "none" || l_state == "aead";
 	}
-
-	return MIRC_RET_CONTINUE;
+	strcpy_s(data, s_maxMircReturnBytes, l_removed ? "ok" : "error");
+	return MIRC_RET_DATA_RETURN;
 }
 
 

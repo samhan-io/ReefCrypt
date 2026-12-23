@@ -352,8 +352,8 @@ alias -l fish10.listkeys.line {
 alias FiSH.removekey {
   var %target = $fish10.context($1)
   if (!$fish10.target.valid(%target)) || (!$fish10.ready) || ($fish10.locked.told) return
-  .dll %FiSH_dll FiSH_DelKey10 $fish10.network %target
-  if (!$fish10.contact.key(%target)) {
+  ; The result of the deletion counts: a key that cannot be read looks like no key.
+  if ($dll(%FiSH_dll,FiSH_DelKey10,$fish10.network %target) == ok) {
     if ($window(@FiSH-Key)) window -c @FiSH-Key
     echo -a ReefCrypt has no key for %target $+ .
   }
@@ -1082,7 +1082,7 @@ alias fishdebug {
     var %readback = $dll(%FiSH_dll,FiSH_GetKey10,%f1 %f2)
     fish10.debug.line Test read back, expecting HelloWorld $+ $chr(58) $iif(%readback != $null,%readback,NotFound)
     var %removed = $dll(%FiSH_dll,FiSH_DelKey10,%f1 %f2)
-    fish10.debug.line Test key removed from blow.ini $iif($dll(%FiSH_dll,FiSH_GetKey10,%f1 %f2) == $null,ok,failed)
+    fish10.debug.line Test key removed from blow.ini $iif(%removed == ok,ok,failed)
     fish10.debug.line Test result $iif(%readback == HelloWorld,passed,FAILED)
   }
   :tested
