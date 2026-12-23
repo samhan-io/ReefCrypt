@@ -18,6 +18,16 @@ mIRC versions, what an attacker can do, and the steps to reproduce it. Never sen
 The following sections describe a number of known attack vectors that FiSH 10 and/or FiSH
 in general are susceptible to.
 
+### Plain Text Caused by the Server (Before 1.2.1)
+
+In all versions before 1.2.1, and in FiSH 10, the IRC server, a bouncer or a proxy could make ReefCrypt take an
+IRC connection for something else. All messages on that connection were then sent in plain text without a warning.
+Without TLS, anybody who can change the traffic could do the same.
+
+**Could this be fixed?** - Yes. It is fixed in 1.2.1. Update if you use an older version.
+
+ReefCrypt still does not work on WebSocket connections (`ws:` and `wss:`). Everything there is sent in plain text.
+
 ### Unsigned Distribution
 
 The binaries provided are not signed. This means that a third party could provide
@@ -99,6 +109,7 @@ users compare the code by voice or in person. Without that comparison it is as o
 
 Here's an (incomplete) list of steps that you can take to maximize the level of security provided by ReefCrypt.
 
+* Use ReefCrypt 1.2.1 or later.
 * Connect to IRC servers using SSL/TLS-encrypted connections exclusively.
 * Try to verify the identity of your IRC server. Storing the certificate's hash on first use is a reasonable middle ground.
 * Immediately assume compromise if the certificate hash changes. Verify the hash with other parties.

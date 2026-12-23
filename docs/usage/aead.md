@@ -29,7 +29,8 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
 
 - Every participant needs software that implements FiSH AEAD v1, and must configure the
   **same** key.
-- ReefCrypt must be loaded and intercepting a native IRC TCP or TLS connection.
+- ReefCrypt must be loaded and intercepting a native IRC TCP or TLS connection. A connection to a
+  WebSocket address (`ws:` or `wss:`) is [not encrypted](../troubleshooting/known-issues.md#websocket-servers).
 - Everybody's clock must be within about 10 minutes of the others. Messages that are older
   or newer are rejected. Keep Windows time synchronised.
 

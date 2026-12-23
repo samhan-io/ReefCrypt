@@ -10,6 +10,13 @@ about them. The project's own document is
 
 ## Known weaknesses
 
+### Plain text caused by the server (before 1.2.1)
+
+Before 1.2.1, the server or a proxy could turn off the encryption of a whole connection. Use 1.2.1 or
+later. See [Known issues](../troubleshooting/known-issues.md#before-121-a-server-could-turn-off-the-encryption).
+Connections to [WebSocket servers](../troubleshooting/known-issues.md#websocket-servers) are still not
+encrypted.
+
 ### Unsigned distribution
 
 The binaries are not signed. A third party could provide similar, malicious files, and there is

@@ -197,6 +197,14 @@ that cannot be converted without changing the input.
 
 ## KNOWN ISSUES
 
+**Update to 1.2.1 or later.** In every version before 1.2.1, and in FiSH 10, an IRC server or proxy could
+make the plug-in send all messages of a connection in plain text, also to contacts with a key. The
+[known issues](https://samhan-io.github.io/ReefCrypt/manual/troubleshooting/known-issues/) in the
+manual say who is affected.
+
+Servers with a WebSocket address (`ws:` or `wss:`) are not supported. Messages there are sent in plain
+text, also to contacts with a key.
+
 FiSH 10 documented an incompatibility with AdMuncher because both integrate with mIRC.
 If you encounter this conflict, whitelist mirc.exe in AdMuncher.
 

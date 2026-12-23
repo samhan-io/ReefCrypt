@@ -1,8 +1,13 @@
 # Upgrading
 
+!!! danger "Versions before 1.2.1"
+    A server could make ReefCrypt send your messages in plain text. Update if you use an older
+    version or FiSH 10. See
+    [Known issues](../troubleshooting/known-issues.md#before-121-a-server-could-turn-off-the-encryption).
+
 ## Check for a new version
 
-With ReefCrypt 1.3 or later, right-click in mIRC and choose **ReefCrypt > Check for a new version**, or type
+With ReefCrypt 1.2.1 or later, right-click in mIRC and choose **ReefCrypt > Check for a new version**, or type
 `/FiSH.checkupdate`. ReefCrypt shows the installed version, the latest stable version and the
 download link. It does not download or install anything.
 
