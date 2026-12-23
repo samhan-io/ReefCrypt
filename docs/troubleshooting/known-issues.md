@@ -55,8 +55,8 @@ These also affect every version before 1.2.1, unless the text says otherwise.
   accepted without a question (since 1.2.0). Now ReefCrypt asks there too.
 - **Some plain text in an AEAD conversation had no mark** (since 1.1.0). `[UNAUTHENTICATED]` was
   missing when the network name was different or missing, when the nick was written in another way
-  that IRC treats as equal, such as `bob{1}` for `bob[1]`, when a name was not sent as UTF-8, and for
-  unusual lines that mIRC shows like a normal message. So another person could show you a message with a false `[AEAD]` mark.
+  that IRC treats as equal, such as `bob{1}` for `bob[1]`, when a name was not sent as UTF-8, in
+  channels that begin with `+` or `!`, and for unusual lines that mIRC shows like a normal message. So another person could show you a message with a false `[AEAD]` mark.
 
 If one of these can have affected you, treat the messages as read by others. If a key was replaced
 without your knowledge, agree on a new one and compare it with your contact.

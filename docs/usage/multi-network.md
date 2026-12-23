@@ -48,14 +48,14 @@ What you can do:
 - **You did not expect this message:** the server may have changed its network name. Do not allow
   plain text.
 
-ReefCrypt stores the permission for this contact, this network and the server address that you
-connected to. If you connect with another address, you have to allow it again. Another server that
-uses the same network name cannot use it. If you reach several networks through one bouncer address,
-the bouncer can. If two connections begin within ten seconds, with the same nick and the same server name
-in the welcome message, ReefCrypt cannot tell them apart. The permission then does not work there until
-you connect again. Another server could cause this on purpose. Setting a key ends the permission. It is not possible for a name that has an
-[AEAD key](aead.md) on any network. A permission for `@#chan` or `bob@server` is the one for `#chan` or
-`bob`.
+ReefCrypt stores the permission for this contact, this network and the server address that you connected
+to. If you connect with another address, you have to allow it again. Another server that uses the same
+network name cannot use it. If you reach several networks through one bouncer address, the bouncer can.
+If two connections begin within ten seconds, with the same nick and the same server name in the welcome
+message, ReefCrypt cannot tell them apart. The permission then does not work there until you connect
+again. Another server could cause this on purpose. Setting a key ends the permission. It is not possible
+for a name that has an [AEAD key](aead.md) on any network. A permission for `@#chan` or `bob@server` is
+the one for `#chan` or `bob`.
 
 Topics use the setting *Encrypt topic* of the key. Without a key on this network, a topic is encrypted or
 blocked if the setting is on for the same name on any network.

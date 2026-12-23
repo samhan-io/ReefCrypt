@@ -654,6 +654,9 @@ static void TestNickChanges()
 		Check(AllowPlain("on alice2 irc.net Renamed") == "allowed" && Unchanged(l_irc, "PRIVMSG alice2 :text"), l_mode + ": AEAD: the user allows plain text");
 		l_irc.Receive(":bob2!u@h NICK dora");
 		Check(Unchanged(l_irc, "PRIVMSG dora :text"), l_mode + ": the next nick of a contact with plain text");
+		// It does not hold for another contact who gets the nick.
+		l_irc.Receive(":carl!u@h NICK bob2");
+		Check(Blocked(l_irc, "PRIVMSG bob2 :secret") && AllowPlain("on bob2 irc.net Renamed") == "allowed" && Unchanged(l_irc, "PRIVMSG bob2 :text"), l_mode + ": the user decides again");
 		Check(GetBlowIni()->WriteBlowKey("Renamed", "bob3", std::string("new")), "set a key");
 		CheckSent(l_irc, "PRIVMSG bob3 :secret", "PRIVMSG bob3 :", "new", false);
 		Check(GetBlowIni()->SetAeadKey("Renamed", "bob4", l_key) && Contains(l_irc.Send("PRIVMSG bob4 :secret"), ":+FISH-AEAD1 "), l_mode + ": set an AEAD key");

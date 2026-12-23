@@ -31,7 +31,7 @@ not copied. To allow plain text here, type /FiSH.allowplain bob2
 This also applies to the next nicks of this contact, on every connection. It ends for a nick when you set
 a key for it, allow plain text or restart mIRC. If you remove a key yourself, that nick is not blocked,
 unless there is still a key for it elsewhere. A contact to whom you allowed plain text can change nick
-without this.
+without this. If a contact with a key gets a nick to which you allowed plain text, the permission ends.
 
 If you have a key for your own nick, ReefCrypt treats your own nick changes in the same way. It only
 affects messages that you send to yourself.

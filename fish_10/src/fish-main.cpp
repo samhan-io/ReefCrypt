@@ -422,6 +422,9 @@ static bool StoreNickChange(HANDLE a_socket, std::string_view a_line)
 	}
 	const bool l_tell = !l_store && s_hiddenNickMap.insert(a_socket).second;
 	::LeaveCriticalSection(&s_socketMapLock);
+	// The user allowed plain text for somebody else, or before this contact had the nick.
+	if(l_store && PlainTextAllowed(*l_ini, a_socket, l_new))
+		l_ini->SetPlainTextServer(SocketNetwork(a_socket), l_new, {});
 	if(l_tell)
 		EchoToMirc("*** ReefCrypt: a nick change of " + SafeName(l_old) + " is not shown, because "
 			+ (l_isNick ? "contacts with a key changed nick too often on this connection" : "the server sent a name that is not a nick")
