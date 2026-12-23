@@ -122,7 +122,8 @@ Prefer the `[network:contact]` form.
 
 Set this only in a network-specific section such as `[EFNet:#fish10]`. Do not edit it by hand
 when you can use the commands: `/FiSH.setaeadkey`, `/FiSH.genaeadkey` and
-`/FiSH.removeaeadkey`. New AEAD keys are stored as `+OK ` followed by the wrapped key, or as
+`/FiSH.removeaeadkey`. A [shared channel key](../usage/sharing-keys.md) is written here once you accept
+it. New AEAD keys are stored as `+OK ` followed by the wrapped key, or as
 `+MP1 ` followed by the encrypted key when there is a master password.
 Existing entries with 64 raw hexadecimal characters are still read. All details are in
 [AEAD channels and queries](../usage/aead.md).

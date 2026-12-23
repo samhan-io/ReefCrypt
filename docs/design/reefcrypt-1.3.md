@@ -1,6 +1,6 @@
 # ReefCrypt 1.3 security design
 
-Status: section 1 (`/me`, `NOTICE` and `TOPIC`) and section 5 (`aead_show_old`) are implemented and specified in [AEAD v1](../fish-aead-v1.md). The master password of section 4 is implemented, see [Master password](../usage/master-password.md) and *Changes in the implementation* below. The rest is a proposal. It covers five features: AEAD for `/me`, `NOTICE` and `TOPIC`, a hybrid post-quantum key exchange, sharing a channel key, a master password for `blow.ini`, and old messages replayed by bouncers.
+Status: section 1 (`/me`, `NOTICE` and `TOPIC`) and section 5 (`aead_show_old`) are implemented and specified in [AEAD v1](../fish-aead-v1.md). Section 3 (sharing a channel key) is implemented, see [Share a channel key](../usage/sharing-keys.md) and its part *Changes in the implementation*. The master password of section 4 is implemented, see [Master password](../usage/master-password.md) and its part with the same name. The rest is a proposal. It covers five features: AEAD for `/me`, `NOTICE` and `TOPIC`, a hybrid post-quantum key exchange, sharing a channel key, a master password for `blow.ini`, and old messages replayed by bouncers.
 
 MUST, MUST NOT, SHOULD and MAY are used as in RFC 2119. Quoted strings are ASCII without a terminating NUL. `||` is concatenation. Binary values are hex. `b64u` is the unpadded Base64url with zero unused bits that AEAD v1 uses. File and line references are to commit 576e771.
 
@@ -371,7 +371,7 @@ Offers leave one every 2 seconds. The sender sees the 12-digit code of the chann
 ```text
 Bob offers you the AEAD key for #reefcrypt on EFNet (code 419 321 591 930).
 This REPLACES your current AEAD key for #reefcrypt.                        (only if there is one)
-Type /FiSH.aeadacceptkey Bob #reefcrypt [replace] or /FiSH.aeaddeclinekey Bob #reefcrypt.
+Type /FiSH.aeadacceptkey Bob #reefcrypt <code> [replace] or /FiSH.aeaddeclinekey Bob #reefcrypt.
 ```
 
 - When an AEAD key exists, accepting without the word `replace` does nothing and explains why. At acceptance the DLL checks that the stored key is still the one the user was told about (the same compare-and-set as the key exchange, `aead_keyx.cpp:719-728`).
@@ -404,19 +404,45 @@ The script remembers, in a hash table and only until mIRC closes, to whom it sen
 | Somebody takes over the nick | Cannot open or create the frame without the private key. |
 | A member gives the key to others | Cannot be prevented. |
 
+### Changes in the implementation
+
+The frame, the plaintext and the vectors are unchanged. The text above had gaps that a hostile server could use, so these points differ:
+
+- **Consent is tied to the key.** `/FiSH.aeadacceptkey <nick> <#channel> <code> [replace]` takes the 12-digit code that the question shows. As designed first, a newer offer could take the place of the one in the question just before the user answered it. The menu asks in a window and uses the code from that question. Without a code, the command only shows the question again.
+- **Stale and reordered offers.** Under one private key, an offer that is older than the newest opened one is refused. Otherwise the server could hold back an offer and deliver it after the one that replaced it. The replay windows and own sessions are lost when mIRC restarts, so offers with a timestamp before the start are refused too. The 600 seconds alone would leave a gap. A contact whose clock is behind may have to share the key again.
+- **One private key for one contact.** Sharing is refused on both sides if the private key is also stored for a channel or on another network. The frame names neither sender nor network. With a reused key, members of that channel could read or forge offers, and an offer could be moved to the other network. Other nicks on the same network are allowed, because NickTracker makes such copies.
+- **Connection.** Sending, receiving and new keys need a connection that ReefCrypt encrypts. If one of several connections to a network is a WebSocket, sharing is refused for that network. A `+FISH-AEAD1K` notice is also blocked on a WebSocket connection by the hook.
+- **At acceptance**, the private key must still be the same and verified. The comparison with the stored channel key and the write happen under the `blow.ini` mutex, so two mIRC cannot overwrite each other's key. After a conflict, the question is shown again with the new situation.
+- **The sender** passes the code of the key that the user saw. If the key has changed since, for example in another mIRC, nothing is sent. The same goes for a new key.
+- **Answers** count once, on the connection of the offer, and only under the private key that sealed the offer. They still count after a nick change.
+- **A quit does not drop an offer.** The code and the check of the private key protect the user. A nick change does drop it, and the user is told.
+- **Limits:** 8 authentic frames per contact and minute, 64 sent offers that wait for an answer, 256 remembered receivers, and 20 nicks per command. Problems that anybody can cause give one line per nick, reason and minute, and at most 8 lines per minute in total.
+- **Who has a key** is remembered in the DLL and not in a script table. It keeps a one-way tag of the key, so there is no reminder about a key that is no longer in use. The reminder is not repeated.
+- **Locked keys:** the hook passes key notices to the script without `[LOCKED]`, and the script says why the offer cannot be taken.
+- `/FiSH.aeadrekey` does nothing if nobody can receive the new key. It does not show the key, so members with an older version need `/FiSH.genaeadkey`.
+- The scenarios are S45 to S47 in `tests/mirc`.
+
+Known limit: a user with the same private key on two computers has two sessions that do not know each other. The server can send the offer of one computer to the other, where it looks like an offer of the contact. It names the user's own channel key and still needs consent.
+
 ### Exports
 
 ```text
-FiSH_AeadShare_Offer    "<cid> <network> <nick> <channel>"         offer <code> <notice text> | error <reason>
-FiSH_AeadShare_Receive  "<cid> <network> <nick> <notice text>"     offered <new|legacy|replace|same> <code> <channel> |
-                                                                   accepted|declined <channel> | ignore | error <reason>
-FiSH_AeadShare_Accept   "<cid> <network> <nick> <channel> <0|1>"   ok <notice text> | error <none|exists|conflict|store|locked>
-FiSH_AeadShare_Decline  "<cid> <nick> <channel>"                   ok <notice text> | error none
-FiSH_AeadShare_Rekey    "<network> <channel>"                      ok <code> | error <reason>
-FiSH_AeadShare_Reset    "<cid>|all"                                ok
+FiSH_AeadShare_Check       "<network> <nick>"                                 ok | error <reason>
+FiSH_AeadShare_Offer       "<cid> <network> <nick> <channel> <code>"          offer <notice text> | error <reason>
+FiSH_AeadShare_Receive     "<cid> <network> <nick> <notice text>"             offered <new|legacy|replace> <first|again|newer> <code> <channel> |
+                                                                              same <code> <channel> <notice text> |
+                                                                              accepted|declined <channel> | ignore | error <reason>
+FiSH_AeadShare_Pending     "<cid> <network> <nick> <0|number|channel>"        <count> | <channel> | <new|legacy|replace> <code> <channel> | error <reason>
+FiSH_AeadShare_Accept      "<cid> <network> <nick> <channel> <code> <0|1>"    ok [<notice text>] | error <reason>
+FiSH_AeadShare_Decline     "<cid> <network> <nick> <channel>"                 ok [<notice text>] | error none
+FiSH_AeadShare_Rekey       "<network> <channel> <code|none>"                  ok <new code> | error <reason>
+FiSH_AeadShare_Unanswered  "<cid>"                                            late <nick> <channel> | wait <seconds> | none
+FiSH_AeadShare_Nick        "<cid> <network> <old nick> <new nick>"            ok | dropped <count>
+FiSH_AeadShare_Left        "<network> <nick> <channel>"                       1 | 0
+FiSH_AeadShare_Reset       "<cid>|all"                                        ok
 ```
 
-No result contains a key.
+The reasons are listed in `aead_share.h`. No result contains a key.
 
 ### Test vectors
 
@@ -693,11 +719,11 @@ A and C can be done in parallel. D changes how every key is read, so it needs th
 | Question | Recommendation |
 | --- | --- |
 | Encrypt `NOTICE` to AEAD targets by default, although 1.1 and 1.2 peers then see ciphertext? | **Decided: yes.** Today it is plaintext in a protected conversation. `aead_notice=0` restores it. |
-| Refuse to share a channel key when the private key is not verified, without an override? | Yes, on both sides. |
+| Refuse to share a channel key when the private key is not verified, without an override? | **Implemented: yes**, on both sides. |
 | Accept that an old topic can be served again, with only the date as protection? | Yes. The alternative is no AEAD topic. |
 | Show old AEAD messages from bouncers by default? | No, opt-in. |
 | No recovery at all for a lost master password? | Yes. Any recovery is a way around the password. |
-| Remind on part and kick, but not on quit? | Yes. |
+| Remind on part and kick, but not on quit? | **Implemented: yes.** |
 
 ## References
 

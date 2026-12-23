@@ -135,7 +135,8 @@ The format is public: [docs/fish-aead-v1.md](docs/fish-aead-v1.md).
 * Private chat: run `/FiSH.aeadkeyx nick`, then compare the 12-digit code by voice and confirm it
   with `/FiSH.aeadverify nick confirm`.
 * Channel: one person runs `/FiSH.genaeadkey #channel` and passes the key on through a safe
-  channel. The others enter it with `/FiSH.setaeadkey #channel`.
+  channel. The others enter it with `/FiSH.setaeadkey #channel`. From version 1.3, the key can be
+  sent in a private chat, see below.
 
 New in version 1.3:
 
@@ -144,6 +145,11 @@ New in version 1.3:
 * The key exchange combines X25519 with ML-KEM-768 when both sides have version 1.3, so that it
   also resists quantum computers. With 1.2 clients, it works as before.
   See [docs/fish-aead-keyx-v2.md](docs/fish-aead-keyx-v2.md).
+* `/FiSH.aeadsharekey #channel nick` offers the AEAD key of a channel to a contact, encrypted in the
+  private chat. Both sides need 1.3 and a verified key for the private chat. The contact sees who
+  offers which key and accepts with `/FiSH.aeadacceptkey` or declines with `/FiSH.aeaddeclinekey`.
+  `/FiSH.aeadrekey #channel nick nick` makes a new key when somebody has left.
+  See [Share a channel key](docs/usage/sharing-keys.md).
 * `aead_show_old=1` shows the messages that a bouncer plays back, with their date.
 * On a server with a WebSocket address (`ws:` or `wss:`), which ReefCrypt does not support,
   messages for a contact with a key are not sent, instead of being sent in plain text.

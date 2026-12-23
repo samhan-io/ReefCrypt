@@ -24,9 +24,10 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
     - **Not the age of a topic.** The server can show an old topic again. Look at its date.
     - CTCP requests other than `/me`, and `CPRIVMSG`, are not carried. They are blocked.
     - Replies to CTCP requests, which mIRC sends by itself, are not encrypted.
-    - Channel keys are up to you to distribute. For a private chat, use the
-      [key exchange](#exchange-a-key-in-a-private-chat). DH1080, aliases and legacy sections do
-      **not** provision AEAD keys.
+    - For a private chat, use the [key exchange](#exchange-a-key-in-a-private-chat). The key of a
+      channel is up to you to distribute. From version 1.3, you can
+      [share it in a private chat](sharing-keys.md). DH1080, aliases and legacy sections do **not**
+      provision AEAD keys.
 
 ## Requirements
 
@@ -66,7 +67,8 @@ a contact's key is not verified. A new key always starts unverified.
 - An older client shows a `DHAEAD1_INIT` notice and does not answer. ReefCrypt then reports a
   timeout and installs nothing. It never falls back to DH1080 by itself.
 - If only one side got the key because the last message was lost, run the exchange again.
-- Channels are not covered. Set their key by hand as described below.
+- Channels are not covered. [Share their key](sharing-keys.md) (1.3 or later) or set it by hand as
+  described below.
 
 ### Post-quantum exchange
 
@@ -104,7 +106,8 @@ for the **current network**, with the channel or nick as target.
     ```
 
     ReefCrypt creates a random key, stores it, and shows it **once** in the active window
-    (it is not logged). Copy it and give it to the others through a separate, secure channel.
+    (it is not logged). Copy it and give it to the others through a separate, secure channel. To
+    contacts with ReefCrypt 1.3, [send it](sharing-keys.md) with `/FiSH.aeadsharekey`.
 
 === "The others enter it"
 
@@ -128,8 +131,10 @@ Remove AEAD key*.
 
 !!! tip "Good key hygiene"
     - Generate a fresh key for each conversation. Never reuse one.
-    - Share it over a different, trusted channel than IRC.
-    - Use a new key when the group changes or when a key may have been exposed.
+    - Give it to others over a different, trusted channel than IRC, or with
+      [`/FiSH.aeadsharekey`](sharing-keys.md). Never paste it into a chat.
+    - Use a new key when the group changes or when a key may have been exposed. See
+      [Change the key of a channel](sharing-keys.md#change-the-key-of-a-channel).
     - An all-zero key is rejected.
 
 ## Actions and notices

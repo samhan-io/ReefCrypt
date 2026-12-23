@@ -88,6 +88,23 @@ AEAD still has limits: it authenticates possession of the shared key, not an ind
 all holders of the key can create messages as any nick. The server can show an old AEAD topic again,
 and with `aead_show_old=1` also old messages. Their date is authenticated, so check it.
 
+## Shared channel keys
+
+From version 1.3, a channel's AEAD key can be [sent to a contact](../usage/sharing-keys.md) in an
+encrypted private notice.
+
+- The server cannot read, change or replace the key, **if** both sides compared the verification code
+  of their private chat. This is why ReefCrypt refuses to share keys with other contacts.
+- ReefCrypt also refuses when the key of the private chat is stored for a channel or for another
+  network. Other people could then write or read the offer, or it could be used on another network.
+- A received key is never saved without your yes. The question shows who sent it, the channel, the
+  code of the key and whether it replaces another one. Your answer counts for the key with that code
+  only.
+- The server can hold an offer back or lose it. You then see no answer. It can see that a key notice
+  was sent, to whom and when.
+- Everybody who has a channel key can give it to others, read the channel and write under any nick.
+  Change the key when somebody leaves. This does not protect the old messages.
+
 ## Keys at rest
 
 Stored keys are wrapped with the built-in blow.ini key. Unless that key has been customised, this
