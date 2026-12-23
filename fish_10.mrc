@@ -104,7 +104,7 @@ alias -l fish10.contact.key {
 ; or $input. The DLL blocks every line to a contact with a key while the keys are locked. The checks
 ; in this script only explain it.
 
-; off, locked, unlocked, damaged or unavailable
+; off, locked, unlocked, damaged, unavailable, or orphaned: protected keys without a master line
 alias -l fish10.master.status {
   if ($hget(reefcrypt.fish.runtime,initialized)) return $dll(%FiSH_dll,FiSH_Master_Status,$null)
 }
@@ -113,9 +113,15 @@ alias -l fish10.locked {
   return $istok(locked damaged unavailable,$fish10.master.status,32)
 }
 
+; No key can be saved now. Without the master line, keys that are not protected still work.
+alias -l fish10.readonly {
+  return $istok(locked damaged unavailable orphaned,$fish10.master.status,32)
+}
+
 alias -l fish10.locked.reason {
   var %status = $fish10.master.status
-  if (%status == damaged) return blow.ini cannot be read, or its master line is missing or damaged. Restore that line from a backup.
+  if (%status == damaged) return blow.ini cannot be read, or its master line is damaged. Restore that line from a backup.
+  if (%status == orphaned) return blow.ini has protected keys but no master line. Restore that line from a backup, or remove these keys and set new ones.
   if (%status == unavailable) return the keys are locked, and the OpenSSL library loaded by mIRC has no Argon2id (3.2 or later) to unlock them.
   return the keys are locked. Type /FiSH.unlock.
 }
@@ -123,6 +129,13 @@ alias -l fish10.locked.reason {
 ; Tells the user why a command cannot work now.
 alias -l fish10.locked.told {
   if (!$fish10.locked) return $false
+  echo -a ReefCrypt cannot do this now: $fish10.locked.reason
+  return $true
+}
+
+; The same for commands that save a key.
+alias -l fish10.readonly.told {
+  if (!$fish10.readonly) return $false
   echo -a ReefCrypt cannot do this now: $fish10.locked.reason
   return $true
 }
@@ -138,6 +151,25 @@ alias -l fish10.master.start {
   var %status = $fish10.master.status
   if (%status == locked) fish10.master.open unlock
   elseif (%status == damaged) || (%status == unavailable) echo -s ReefCrypt: $fish10.locked.reason
+  elseif (%status == orphaned) fish10.master.orphaned -s
+}
+
+; The contacts whose keys need the missing master line. $1 is the switch for /echo.
+alias -l fish10.master.orphaned {
+  echo $1 ReefCrypt: $fish10.locked.reason
+  var %count = $dll(%FiSH_dll,FiSH_ListKeys10,count)
+  if (%count !isnum) return
+  var %i = 1, %names, %more = 0
+  while (%i <= %count) {
+    tokenize 32 $1 $dll(%FiSH_dll,FiSH_ListKeys10,%i)
+    if ($istok($4-5,unreadable,32)) {
+      if ($numtok(%names,32) < 20) var %names = %names $+($3,@,$2)
+      else inc %more
+    }
+    inc %i
+  }
+  if (%names != $null) echo $1 ReefCrypt: affected contacts (contact@network): %names $iif(%more,and %more more)
+  echo $1 ReefCrypt: nothing is sent to them, and no key can be saved until then. Other keys still work. /FiSH.removekey and /FiSH.removeaeadkey remove a key.
 }
 
 ; mIRC does not allow a modal dialog inside an event, so a timer opens it.
@@ -175,11 +207,12 @@ alias -l fish10.master.error {
   if ($2 == busy) echo -a ReefCrypt: the password dialog is already open.
   elseif ($2 == state) echo -a ReefCrypt cannot %what $+ : $iif($fish10.master.status == off,no master password is set.,$iif($1 == set,there is one already.,the keys are not locked.))
   elseif ($2 == damaged) echo -a ReefCrypt: $fish10.locked.reason
+  elseif ($2 == orphaned) fish10.master.orphaned -a
+  elseif ($2 == inuse) echo -a ReefCrypt could not %what $+ : another mIRC is writing to blow.ini. Nothing was changed. Try again.
   elseif ($2 == argon2) echo -a ReefCrypt cannot %what $+ : the OpenSSL library loaded by mIRC has no Argon2id (3.2 or later).
   elseif ($2 == file) echo -a ReefCrypt could not %what $+ . Nothing was changed. Check that blow.ini is writable, that no other program uses it and that the disk is not full.
   elseif ($2 == changed) echo -a ReefCrypt could not %what because another program changed blow.ini at the same time. Try again.
   elseif ($2 == unreadable) echo -a ReefCrypt did not remove the master password: a key in blow.ini cannot be read and would be lost. Find it with /FiSH.listkeys and set it again or remove it first.
-  elseif ($2 == leftover) echo -a ReefCrypt could not %what $+ : there is already a file or folder called blow.ini.new. Move it away first.
   else echo -a ReefCrypt could not %what $+ . Nothing was changed.
 }
 
@@ -203,7 +236,7 @@ alias FiSH.lock {
   if ($fish10.master.typed($1)) return
   var %status = $fish10.master.status
   if (%status != unlocked) {
-    if ($fish10.locked) echo -a ReefCrypt: $fish10.locked.reason
+    if ($fish10.readonly) echo -a ReefCrypt: $fish10.locked.reason
     else echo -a ReefCrypt has no master password. Type /FiSH.masterpassword set
     return
   }
@@ -252,7 +285,7 @@ alias FiSH.setkey_utf8 {
 
 alias -l fish10.store.manual {
   if (!$fish10.target.valid($2)) || ($3 == $null) return
-  if (!$fish10.ready) || ($fish10.locked.told) return
+  if (!$fish10.ready) || ($fish10.readonly.told) return
   if ($dll(%FiSH_dll,FiSH_WriteKey10,$1 $fish10.network $2 $3-) == ok) {
     echo -a ReefCrypt saved the key for $2 $+ .
   }
@@ -333,7 +366,7 @@ alias FiSH.usechankey {
     echo -a Usage $+ $chr(58) /FiSH.usechankey <target> <source>
     return
   }
-  if (!$fish10.ready) || ($fish10.locked.told) return
+  if (!$fish10.ready) || ($fish10.readonly.told) return
   var %result = $dll(%FiSH_dll,FiSH_WriteAlias10,$fish10.network %target %source)
   if (%result == ok) echo -a ReefCrypt linked the key for %target to %source $+ .
   elseif (%result == no_key) echo -a ReefCrypt could not find a key for %source $+ .
@@ -349,7 +382,7 @@ alias -l fish10.aead.ready {
 
 alias FiSH.setaeadkey {
   var %target = $fish10.context($1)
-  if (!$fish10.aead.ready(%target,setaeadkey)) || ($fish10.locked.told) return
+  if (!$fish10.aead.ready(%target,setaeadkey)) || ($fish10.readonly.told) return
   var %aead_key = $input(Enter the 64 hexadecimal characters of the shared AEAD key.,ep,$active,ReefCrypt)
   if (%aead_key == $null) return
   var %result = $dll(%FiSH_dll,FiSH_WriteAeadKey10,$network %target %aead_key)
@@ -363,7 +396,7 @@ alias FiSH.setaeadkey {
 
 alias FiSH.genaeadkey {
   var %target = $fish10.context($1)
-  if (!$fish10.aead.ready(%target,genaeadkey)) || ($fish10.locked.told) return
+  if (!$fish10.aead.ready(%target,genaeadkey)) || ($fish10.readonly.told) return
   var %aead_key = $dll(%FiSH_dll,FiSH_GenAeadKey10,$network %target)
   if ($len(%aead_key) != 64) {
     unset %aead_key
@@ -464,7 +497,7 @@ alias FiSH.DH1080_INIT {
     echo -a Usage $+ $chr(58) /keyx <nick> or /keyx in a connected query
     return
   }
-  if (!$fish10.ready) || ($fish10.locked.told) return
+  if (!$fish10.ready) || ($fish10.readonly.told) return
   var %item = $fish10.pending.item(%peer)
   if ($hget(reefcrypt.fish.pending,%item)) {
     echo -a ReefCrypt already has an exchange pending with %peer $+ .
@@ -492,7 +525,7 @@ on ^*:NOTICE:DH1080_*:?:{
   }
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   haltdef
-  if ($fish10.locked) {
+  if ($fish10.readonly) {
     fish10.locked.peer $nick
     return
   }
@@ -770,7 +803,7 @@ on ^*:NOTICE:DHAEAD?_*:?:{
 
 alias FiSH.aeadkeyx {
   var %peer = $fish10.context($1)
-  if (!$fish10.kx.peer(%peer,aeadkeyx)) || (!$fish10.kx.ready) || ($fish10.locked.told) return
+  if (!$fish10.kx.peer(%peer,aeadkeyx)) || (!$fish10.kx.ready) || ($fish10.readonly.told) return
   var %result = $dll(%FiSH_dll,FiSH_AeadKx_Start,$cid $network %peer 0)
   if ($gettok(%result,2,32) == has_aead_key) {
     if (!$input(You already have an AEAD key for %peer on $network $+ . Replace it with the key from a new exchange?,yw,$active,ReefCrypt)) {
@@ -796,7 +829,7 @@ alias FiSH.aeadkeyx {
 
 alias FiSH.aeadaccept {
   var %peer = $fish10.context($1)
-  if (!$fish10.kx.peer(%peer,aeadaccept)) || (!$fish10.kx.ready) || ($fish10.locked.told) return
+  if (!$fish10.kx.peer(%peer,aeadaccept)) || (!$fish10.kx.ready) || ($fish10.readonly.told) return
   tokenize 32 $dll(%FiSH_dll,FiSH_AeadKx_Accept,$cid %peer)
   if ($1 == send) {
     .notice %peer $3-
@@ -868,7 +901,7 @@ alias FiSH.aeadverify {
 alias FiSH.verify FiSH.aeadverify $1-
 
 alias -l fish10.menu.aeadverify {
-  if (!$fish10.aead.ready($1,aeadverify)) || ($fish10.locked.told) return
+  if (!$fish10.aead.ready($1,aeadverify)) || ($fish10.readonly.told) return
   var %result = $dll(%FiSH_dll,FiSH_AeadVerify,$network $1)
   if ($len($gettok(%result,1,32)) != 12) {
     echo -a ReefCrypt has no AEAD key for $1 on $network $+ .
@@ -917,7 +950,7 @@ on ^*:NICK:{
   if (!$hget(reefcrypt.fish.runtime,initialized)) || ($fish10.network == $null) return
   if ($nick == $me) || ($upper($newnick) == $upper($nick)) return
   ; Never replace a key the new nick already has. While the keys are locked, only the DLL can tell.
-  if ($fish10.locked) .dll %FiSH_dll FiSH_WriteAlias10 $fish10.network $newnick $nick nick
+  if ($fish10.readonly) .dll %FiSH_dll FiSH_WriteAlias10 $fish10.network $newnick $nick nick
   elseif ($fish10.contact.key($nick)) && (!$fish10.contact.key($newnick)) {
     .dll %FiSH_dll FiSH_WriteAlias10 $fish10.network $newnick $nick nick
   }
@@ -927,12 +960,16 @@ on ^*:NICK:{
 ; The optional outgoing marker changes the local echo only. A quiet /msg still
 ; passes through the DLL's normal outgoing encryption hook.
 on *:INPUT:*:{
-  if ($fish10.locked) && ($status == connected) && (($chan($target) != $null) || ($query($target) != $null)) {
+  if ($fish10.readonly) && ($status == connected) && (($chan($target) != $null) || ($query($target) != $null)) {
     ; Without this, mIRC would show a line that the DLL does not send.
-    if ($left($1,1) == $comchar) && (!$ctrlenter) && (!$istok($+($comchar,me) $+($comchar,say),$1,32)) return
-    if ($dll(%FiSH_dll,FiSH_KeyState10,$iif($fish10.network != $null,$fish10.network,-) $target) == none) return
-    echo $color(Info text) -t $target *** ReefCrypt: message to $target NOT sent: $fish10.locked.reason
-    halt
+    var %command = $iif($left($1,1) == $comchar && !$ctrlenter,$true,$false)
+    if (!%command) || ($istok($+($comchar,me) $+($comchar,say),$1,32)) {
+      if ($dll(%FiSH_dll,FiSH_Master_Status,blocked $iif($fish10.network != $null,$fish10.network,-) $target)) {
+        echo $color(Info text) -t $target *** ReefCrypt: message to $target NOT sent: $fish10.locked.reason
+        halt
+      }
+    }
+    if ($fish10.locked) return
   }
   if ($query($target)) && ($left($1,1) != $comchar) fish10.kx.remind $target
   if (!$fish10.enabled(%mark_outgoing)) || ($status != connected) || ($1 == $null) return
@@ -1033,8 +1070,8 @@ alias fishdebug {
     fish10.debug.capture NetworkDebugInfo %FiSH_dll
     fish10.debug.capture InjectDebugInfo $qt(%f10inj)
     fish10.debug.line Master password $fish10.master.status $+ $chr(44) Argon2id $dll(%FiSH_dll,FiSH_Master_Status,argon2id)
-    if ($fish10.locked) {
-      fish10.debug.line Test result locked, unlock the keys to run the test
+    if ($fish10.readonly) {
+      fish10.debug.line Test result not run, no key can be saved in this state
       goto tested
     }
     ; Self-test: write a temporary key to blow.ini, read it back, then delete it.
@@ -1106,19 +1143,19 @@ alias -l fish10.menu.target {
 }
 
 alias -l fish10.menu.setkey {
-  if (!$fish10.target.valid($1)) || ($fish10.locked.told) return
+  if (!$fish10.target.valid($1)) || ($fish10.readonly.told) return
   var %key = $input(Enter a key. Use cbc: at the beginning for CBC.,ep,$active,ReefCrypt)
   if (%key != $null) FiSH.setkey_utf8 $1 %key
 }
 
 alias -l fish10.menu.setkey.ansi {
-  if (!$fish10.target.valid($1)) || ($fish10.locked.told) return
+  if (!$fish10.target.valid($1)) || ($fish10.readonly.told) return
   var %key = $input(Enter a key. Use cbc: at the beginning for CBC.,ep,$active,ReefCrypt)
   if (%key != $null) FiSH.setkey $1 %key
 }
 
 alias -l fish10.menu.alias {
-  if (!$fish10.target.valid($1)) || ($fish10.locked.told) return
+  if (!$fish10.target.valid($1)) || ($fish10.readonly.told) return
   var %source = $input(Use the key from which channel or nick?,e,$active,ReefCrypt)
   if (%source != $null) FiSH.usechankey $1 %source
 }
