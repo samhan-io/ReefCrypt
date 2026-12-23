@@ -10,6 +10,7 @@ CSocketInfo::CSocketInfo(SOCKET s, const PInjectEngines& engines) :
 	m_state(MSCK_INITIALIZING),
 	m_ssl(false), m_usedSTARTTLS(false),
 	m_firstLine(true), m_longLine(false), m_registering(false), m_socks5(false), m_midLine(false), m_unknownLines(0),
+	m_webSocketOpen(false), m_webSocketBroken(false),
 	m_linesSent(0), m_linesReceived(0),
 	m_linesEncrypted(0), m_linesDecrypted(0)
 {
@@ -71,8 +72,27 @@ static bool IsRegistration(const std::vector<std::string>& a_words)
 static bool IsHttpRequest(const std::vector<std::string>& a_words)
 {
 	static const char* const METHODS[] = { "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS" };
-	return a_words.size() == 3 && a_words[2].compare(0, 5, "HTTP/") == 0
+	return a_words.size() >= 3 && a_words.back().compare(0, 5, "HTTP/") == 0
 		&& std::find(std::begin(METHODS), std::end(METHODS), a_words[0]) != std::end(METHODS);
+}
+
+
+// The WebSocket request that mIRC sends for a server address with ws: or wss:. It asks for
+// "binary.ircv3.net,text.ircv3.net", which no other use of WebSocket does.
+static bool IsIrcWebSocketRequest(const std::string& a_head)
+{
+	bool upgrade = false, irc = false;
+	for (size_t start = 0, end; (end = a_head.find("\r\n", start)) != std::string::npos; start = end + 2)
+	{
+		std::string line = a_head.substr(start, end - start);
+		std::transform(line.begin(), line.end(), line.begin(), [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+		const auto has = [&line](const char* a_name, const char* a_value) {
+			return line.compare(0, strlen(a_name), a_name) == 0 && line.find(a_value, strlen(a_name)) != std::string::npos;
+		};
+		upgrade = upgrade || has("upgrade:", "websocket");
+		irc = irc || has("sec-websocket-protocol:", ".ircv3.net");
+	}
+	return upgrade && irc;
 }
 
 
@@ -138,6 +158,7 @@ void CSocketInfo::Identify(const char* a_data, size_t a_len)
 {
 	// Only for a line without an end or an incomplete proxy request.
 	const size_t MAX_UNDECIDED = 8192;
+	const size_t MAX_HTTP_HEAD = 65536;
 	// A script can send some before the registration. A server cannot cause them: mIRC answers with
 	// commands in capitals.
 	const size_t MAX_UNKNOWN_LINES = 100;
@@ -183,7 +204,19 @@ void CSocketInfo::Identify(const char* a_data, size_t a_len)
 		if (words.empty())
 			continue;
 		if (m_firstLine && IsHttpRequest(words))
-			return Discard();
+		{
+			// Only the complete request tells whether this is IRC over WebSocket.
+			const size_t head = m_undecided.find("\r\n\r\n", start);
+			if (words[0] == "GET" && head == std::string::npos && m_undecided.size() <= MAX_HTTP_HEAD)
+				return;
+			if (words[0] != "GET" || head == std::string::npos || head + 4 != m_undecided.size()
+				|| !IsIrcWebSocketRequest(m_undecided.substr(start, head + 2 - start)))
+				return Discard();
+			INJECT_DEBUG_MSG("WebSocket");
+			m_state = MSCK_WEBSOCKET;
+			m_undecided.clear();
+			return;
+		}
 		m_firstLine = false;
 		const bool command = IsCommand(words[0]);
 		m_registering = IsRegistration(words) || (m_registering && command);
@@ -292,6 +325,165 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 }
 
 
+bool CWebSocketReader::Read(const char* a_data, size_t a_len, std::vector<Message>& ar_messages)
+{
+	// Far more than any IRC line needs.
+	const size_t MAX_MESSAGE = 1024 * 1024;
+
+	m_buffer.append(a_data, a_len);
+
+	size_t start = 0;
+	const auto byte = [&](size_t a_pos) { return static_cast<unsigned char>(m_buffer[start + a_pos]); };
+	while (m_buffer.size() - start >= 2)
+	{
+		const size_t available = m_buffer.size() - start;
+		const int opcode = byte(0) & 0x0f;
+		const bool last = (byte(0) & 0x80) != 0, control = opcode >= 8, masked = (byte(1) & 0x80) != 0;
+		size_t size = byte(1) & 0x7f, head = 2;
+		// mIRC does not ask for extensions, so the reserved bits have no meaning.
+		if ((byte(0) & 0x70) != 0 || (opcode > 2 && opcode < 8) || opcode > 10 || (control && (!last || size > 125)))
+			return false;
+		// Only a message that has begun can continue, and it has to end before the next one.
+		if (!control && (opcode == 0) == m_message.raw.empty())
+			return false;
+		if (size >= 126)
+		{
+			head += size == 126 ? 2 : 8;
+			if (available < head)
+				break;
+			size = 0;
+			for (size_t i = 2; i < head; ++i)
+			{
+				if (size > MAX_MESSAGE)
+					return false;
+				size = size << 8 | byte(i);
+			}
+		}
+		if (size + m_message.text.size() > MAX_MESSAGE)
+			return false;
+		const size_t mask = head;
+		head += masked ? 4 : 0;
+		if (available < head + size)
+			break;
+
+		Message frame{ m_buffer.substr(start, head + size), m_buffer.substr(start + head, size), control };
+		for (size_t i = 0; masked && i < size; ++i)
+			frame.text[i] ^= m_buffer[start + mask + i % 4];
+		start += head + size;
+		if (control)
+		{
+			ar_messages.push_back(std::move(frame));
+			continue;
+		}
+		m_message.raw += frame.raw;
+		m_message.text += frame.text;
+		if (last)
+		{
+			ar_messages.push_back(std::move(m_message));
+			m_message = {};
+		}
+	}
+	m_buffer.erase(0, start);
+	return true;
+}
+
+
+bool CSocketInfo::IsUnchangedByEngines(const std::string& a_text)
+{
+	for (size_t start = 0; start < a_text.size();)
+	{
+		const size_t end = std::min(a_text.find('\n', start), a_text.size());
+		std::string line = a_text.substr(start, end - start);
+		start = end + 1;
+		while (!line.empty() && line.back() == '\r')
+			line.pop_back();
+		if (line.empty())
+			continue;
+		line += "\r\n";
+		++m_linesSent;
+		// The engine first gets the whole list of recipients, for a message that names all of them.
+		std::string whole = line;
+		if (m_engines->OnOutgoingLine(m_socket, whole) || ProcessOutgoingLine(line) != line)
+			return false;
+	}
+	return true;
+}
+
+
+// Messages on WebSocket connections are not encrypted yet. Every message that an engine would
+// change is dropped, and the others are sent as they are.
+void CSocketInfo::OnSendingWebSocket(const char* a_data, size_t a_len)
+{
+	m_sendBuffer.clear();
+	if (m_webSocketBroken)
+		return;
+
+	std::vector<CWebSocketReader::Message> messages;
+	const bool readable = m_webSocketReceived.has_value() && m_webSocketSent.Read(a_data, a_len, messages);
+	for (const auto& message : messages)
+	{
+		if (message.control || IsUnchangedByEngines(message.text))
+			m_sendBuffer += message.raw;
+	}
+	if (!readable)
+	{
+		// Nothing can be checked from here on. Ask the server to close the connection.
+		m_webSocketBroken = true;
+		m_sendBuffer += std::string("\x88\x80\0\0\0\0", 6);
+	}
+}
+
+
+// Only to learn from the 005 line which network this is. mIRC gets the data in any case.
+void CSocketInfo::OnReceivingWebSocket(const char* a_data, size_t a_len)
+{
+	const size_t MAX_HTTP_HEAD = 65536;
+
+	if (!m_webSocketReceived)
+		return;
+
+	std::string data(a_data, a_len);
+	if (!m_webSocketOpen)
+	{
+		m_webSocketAnswer += data;
+		const size_t end = m_webSocketAnswer.find("\r\n\r\n");
+		if (end == std::string::npos)
+		{
+			if (m_webSocketAnswer.size() > MAX_HTTP_HEAD)
+				m_webSocketReceived.reset();
+			return;
+		}
+		data = m_webSocketAnswer.substr(end + 4);
+		m_webSocketAnswer.clear();
+		m_webSocketOpen = true;
+	}
+
+	std::vector<CWebSocketReader::Message> messages;
+	if (!m_webSocketReceived->Read(data.data(), data.size(), messages))
+		m_webSocketReceived.reset();
+	for (const auto& message : messages)
+	{
+		if (message.control)
+			continue;
+		for (size_t start = 0; start < message.text.size();)
+		{
+			const size_t end = std::min(message.text.find('\n', start), message.text.size());
+			std::string line = message.text.substr(start, end - start);
+			start = end + 1;
+			++m_linesReceived;
+			// The first word after the optional tags and the source.
+			const size_t source = line.empty() || line[0] != '@' ? 0 : line.find(" :");
+			const size_t command = source == std::string::npos ? source : line.find(' ', source + 1);
+			if (command != std::string::npos && line.compare(command, 5, " 005 ") == 0)
+			{
+				line += '\n';
+				m_engines->OnIncomingLine(m_socket, line);
+			}
+		}
+	}
+}
+
+
 /**
  * Please make sure a_data is valid before calling me.
  * @return Modified data placed in m_sendBuffer yes/no
@@ -321,6 +513,12 @@ bool CSocketInfo::OnSending(bool a_ssl, const char* a_data, size_t a_len)
 		m_sendingBuffer.clear();
 	}
 
+	else if (m_state == MSCK_WEBSOCKET)
+	{
+		OnSendingWebSocket(a_data, a_len);
+		return true;
+	}
+
 	if(m_state == MSCK_IRC_IDENTIFIED)
 	{
 		m_sendingBuffer.append(a_data, a_len);
@@ -348,9 +546,11 @@ bool CSocketInfo::OnSending(bool a_ssl, const char* a_data, size_t a_len)
 
 
 // For data that goes to mIRC as it is, because this is not known to be an IRC connection (yet).
-void CSocketInfo::OnPassedThrough(char a_last)
+void CSocketInfo::OnPassedThrough(const char* a_data, size_t a_len)
 {
-	m_midLine = a_last != '\n';
+	m_midLine = a_data[a_len - 1] != '\n';
+	if (m_state == MSCK_WEBSOCKET)
+		OnReceivingWebSocket(a_data, a_len);
 }
 
 

@@ -91,7 +91,8 @@ interoperate.
 | S33 | AEAD topics both ways, after a rejoin and from the channel dialog. A topic at the limit of the server and a longer one. Old, cut and faked topics are marked, in every form of the line that mIRC accepts. A Blowfish key with `encrypt_topic=1` stays in use. An older peer sees ciphertext. |
 | S34 | Old AEAD messages, actions and notices played back by a bouncer, with `aead_show_old` 0 and 1. Replays of fresh messages are still rejected. Plaintext is marked in every line form that mIRC displays, for example with leading spaces, or with a CR or NUL inside. |
 | S37 | Servers and proxies that send a lot, or something unusual, before mIRC registers: more than 8 KB, PING, half a line, long and split proxy answers; in plain text, with TLS and with STARTTLS. Scripts that send lines of their own first. The messages after that must be encrypted. |
-| S38 | Connections that are not IRC stay byte-identical: HTTP and HTTPS downloads, script sockets (plain and TLS), DCC SEND of 5 MB and of a text with IRC commands, and DCC CHAT, in both directions, active and passive. Runs before S37. |
+| S38 | Connections that are not IRC stay byte-identical: HTTP and HTTPS downloads, script sockets (plain and TLS, also with a WebSocket of their own), DCC SEND of 5 MB and of a text with IRC commands, and DCC CHAT, in both directions, active and passive. Runs before S37. |
+| S39 | WebSocket servers (`ws:` and `wss:`): messages, actions, notices, CTCP and topics for a target with an ECB, CBC or AEAD key are not sent, each with an error, and everything for other targets is. Runs before S37. |
 
 S10 to S16 run with `aead_keyx_hybrid=off`, so they keep covering the exchange of 1.2. S30 to S32
 turn the hybrid exchange on, and are skipped when a build does not have it. With the same build on

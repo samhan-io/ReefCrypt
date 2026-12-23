@@ -4,7 +4,9 @@
 #include <Windows.h>
 #include <stdint.h>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "inject-engines.h"
 
@@ -14,8 +16,29 @@ typedef enum {
 	MSCK_INITIALIZING = 0,
 	MSCK_TLS_HANDSHAKE,
 	MSCK_IRC_IDENTIFIED,
-	MSCK_NOT_IRC
+	MSCK_NOT_IRC,
+	MSCK_WEBSOCKET // IRC over WebSocket
 } MIRC_SOCKET_STATE;
+
+
+// Splits one direction of a WebSocket connection (RFC 6455) into complete messages.
+class CWebSocketReader
+{
+public:
+	struct Message
+	{
+		std::string raw; // all of its frames as they were sent
+		std::string text; // without the mask
+		bool control;
+	};
+
+	// Adds the messages that a_data completes. Returns false for anything that is not WebSocket.
+	bool Read(const char* a_data, size_t a_len, std::vector<Message>& ar_messages);
+
+private:
+	std::string m_buffer; // the incomplete frame
+	Message m_message{}; // the frames so far of a message in several frames
+};
 
 
 class CSocketInfo
@@ -36,6 +59,13 @@ protected:
 	bool m_midLine; // mIRC received the start of a line that is not complete
 	size_t m_unknownLines; // lines so far that are not commands
 	std::string m_undecided; // the incomplete line or proxy request
+
+	// for WebSocket connections:
+	CWebSocketReader m_webSocketSent;
+	std::optional<CWebSocketReader> m_webSocketReceived{ std::in_place }; // empty if the server sent something else
+	std::string m_webSocketAnswer; // the header of the server's answer, until it is complete
+	bool m_webSocketOpen; // the server's answer is complete
+	bool m_webSocketBroken; // some data was not WebSocket, so nothing more is sent
 
 	// for stats only:
 	size_t m_linesSent;
@@ -59,6 +89,9 @@ protected:
 	// used internally:
 	void Identify(const char* a_data, size_t a_len);
 	std::string ProcessOutgoingLine(const std::string& a_line);
+	bool IsUnchangedByEngines(const std::string& a_text);
+	void OnSendingWebSocket(const char* a_data, size_t a_len);
+	void OnReceivingWebSocket(const char* a_data, size_t a_len);
 
 public:
 	CSocketInfo(SOCKET s, const PInjectEngines& engines);
@@ -85,7 +118,7 @@ public:
 	**/
 	bool OnSending(bool a_ssl, const char* a_data, size_t a_len);
 	void OnReceiving(bool a_ssl, const char* a_data, size_t a_len);
-	void OnPassedThrough(char a_last);
+	void OnPassedThrough(const char* a_data, size_t a_len);
 
 	std::string GetSendBuffer();
 	bool HasReceivedLine() const;

@@ -1,4 +1,4 @@
-"""Test server for the recognition of IRC connections (S37 of run-mirc-e2e.ps1).
+"""Test server for the recognition of IRC connections (S37 to S39 of run-mirc-e2e.ps1).
 
 Every --serve NAME:PORT opens a port on 127.0.0.1 whose connections behave as NAME says. NAME is one or
 more words joined by "+":
@@ -9,7 +9,7 @@ more words joined by "+":
   nostarttls offers STARTTLS, floods, and refuses it
   socks4, socks5, http    a proxy that answers in single bytes and plays the IRC server itself
   longproxy  with one of the proxies: a long answer in one packet, with the greeting behind it
-  ws         IRC over WebSocket
+  ws         IRC over WebSocket, also with TLS
   flood      sends more than 8 KB as soon as the connection is open
   ping       sends PING, like an HTTP request and with NUL, as soon as the connection is open
   early      sends a message with a false mark as soon as the connection is open
@@ -97,6 +97,7 @@ class Tls:
 class WebSocket:
     def __init__(self, sock):
         self.sock, self.buf = sock, b""
+        # One line in each frame, without its end. mIRC asks for binary frames first.
         head = read_until(sock, b"\r\n\r\n").decode("latin-1")
         fields = {k.strip().lower(): v.strip() for k, _, v in (line.partition(":") for line in head.split("\r\n")[1:])}
         accept = base64.b64encode(hashlib.sha1((fields["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
@@ -107,7 +108,7 @@ class WebSocket:
     def sendall(self, data):
         for line in data.split(b"\r\n"):
             if line:
-                self.sock.sendall(b"\x81" + (bytes([len(line)]) if len(line) < 126 else b"\x7e" + struct.pack(">H", len(line))) + line)
+                self.sock.sendall(b"\x82" + (bytes([len(line)]) if len(line) < 126 else b"\x7e" + struct.pack(">H", len(line))) + line)
 
     def exact(self, n):
         while len(self.buf) < n:
@@ -200,11 +201,11 @@ def serve(sock, name):
                 greeting = b""
         conn = sock
         if "tls" in words or "tls13" in words:
-            conn = Tls(sock, ssl.TLSVersion.TLSv1_3 if "tls13" in words else ssl.TLSVersion.TLSv1_2, greeting)
-        elif "ws" in words:
-            conn = WebSocket(sock)
+            conn = Tls(sock, ssl.TLSVersion.TLSv1_3 if "tls13" in words else ssl.TLSVersion.TLSv1_2, greeting if "ws" not in words else b"")
+        elif greeting and "ws" not in words:
             conn.sendall(greeting)
-        elif greeting:
+        if "ws" in words:
+            conn = WebSocket(conn)
             conn.sendall(greeting)
         if "web" in words:
             request = b""

@@ -1620,6 +1620,11 @@ try {
     $bytes = [byte[]]::new(5000001); [Random]::new(37).NextBytes($bytes)
     [IO.File]::WriteAllBytes($DataFile, $bytes)
     foreach ($f in $TextFile, $DataFile) { Copy-Item -LiteralPath $f -Destination $B.Dir }
+    # A WebSocket of a script that is not IRC, with one masked frame.
+    $script:SocketFile = Join-Path $A.Dir 'websocket.dat'
+    $text = [Text.Encoding]::ASCII.GetBytes('PRIVMSG #flood :not a message')
+    [IO.File]::WriteAllBytes($SocketFile, [byte[]]([Text.Encoding]::ASCII.GetBytes("GET /chat HTTP/1.1`r`nHost: 127.0.0.1`r`nUpgrade: websocket`r`nConnection: Upgrade`r`nSec-WebSocket-Key: JDguff9Nc/Jap7Y8s7n2Qg==`r`nSec-WebSocket-Version: 13`r`nSec-WebSocket-Protocol: chat`r`n`r`n") `
+        + 0x82, (0x80 + $text.Length), 7, 7, 7, 7 + @($text | ForEach-Object { $_ -bxor 7 })))
     # Name, server, port prefix, proxy, LOGON script.
     $servers = @(
         @('more than 8 KB', 'flood', '', '', ''),
@@ -1638,7 +1643,7 @@ try {
         @('a script that sends lines before the registration', 'script1', '', '', 'lines'),
         @('a script that registers in lower case', 'script2', '', '', 'register')
     )
-    $others = 'web', 'tls+web', 'echo', 'tls+echo'
+    $others = 'web', 'tls+web', 'echo', 'tls+echo', 'ws', 'tls+ws'
     $names = @($servers | ForEach-Object { $_[1] }) + $others
     $script:HostPort = @{}
     foreach ($n in $names) { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $HostPort[$n] = $l.LocalEndpoint.Port; $l.Stop() }
@@ -1663,6 +1668,8 @@ try {
             foreach ($i in $A, $B) { foreach ($c in '/close -s', '/close -g', '/close -c') { [void](Invoke-Mc $i $c) } }
             Start-Sleep -Milliseconds 1500
         }
+        # A contact with an AEAD key gets no CTCP request, so no DCC either.
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not remove the existing query keys'; return }
         # Keys for the names in the text, so that a wrong guess would show.
         [void](Set-LegacyKey $A '#flood' 'cbc:floodtestkey'); [void](Set-LegacyKey $B '#flood' 'cbc:floodtestkey')
         $mrc = @'
@@ -1700,7 +1707,7 @@ on ^*:LOGON:*:{
             Test-Same $c[0] (Join-Path $A.Dir "downloads\$($c[1]).out") $DataFile
         }
         foreach ($c in @(@('script socket', 'plain', 'echo'), @('script socket with TLS', 'tls', 'tls+echo'))) {
-            foreach ($f in 'data.zip', 'plain.txt') {
+            foreach ($f in 'data.zip', 'plain.txt', 'websocket.dat') {
                 $name = "e2e.$($c[1]).$($f -replace '\..*')"
                 [void](Invoke-Mc $A "/e2e.sock $name $($HostPort[$c[2]]) $($c[1]) $f")
                 Test-Same "$($c[0]), $f" (Join-Path $A.Dir "$name.out") (Join-Path $A.Dir $f) 120
@@ -1738,6 +1745,46 @@ on ^*:LOGON:*:{
             }
         }
         foreach ($i in $A, $B) { [void](Invoke-Mc $i '/dcc passive off') }
+    }
+
+    # ---- 39
+    Scenario 'S39 WebSocket servers: nothing for a target with a key' {
+        if (-not (Test-Export $Build 'IsWebSocketConnection')) { Report SKIP 'not in this version'; return }
+        foreach ($t in '#leak', 'Carol') { if (-not (Set-LegacyKey $A $t 'cbc:leaktestkey')) { Report FAIL "could not store the key for $t"; return } }
+        if ((Invoke-Mc $A "`$dll(%FiSH_dll,FiSH_GenAeadKey10,$Net #sealed)" -Eval) -notmatch '^[0-9a-fA-F]{64}$') { Report FAIL 'could not store the key for #sealed'; return }
+        [void](Invoke-Mc $A '/proxy off')
+        foreach ($s in @(@('ws', 'ws'), @('wss', 'tls+ws'))) {
+            $label, $name = $s
+            [void](Invoke-Mc $A '/disconnect')
+            [void](Invoke-Mc $A "/server ${label}://127.0.0.1:$($HostPort[$name])/")
+            if (-not (Wait-Until { (Invoke-Mc $A '$network $status' -Eval) -eq "$Net connected" } 30)) { Report FAIL "${label}: no connection"; continue }
+            foreach ($c in '#leak', '#sealed', '#open') { [void](Invoke-Mc $A "/join $c") }
+            # A new channel window becomes the active one, which gets the errors.
+            [void](Wait-Until { (Invoke-Mc $A '$nick(#leak,0) $nick(#sealed,0) $nick(#open,0)' -Eval) -eq '1 1 1' } 10)
+            foreach ($c in '#leak', '#sealed', 'Carol') {
+                [void](Wait-Until { [void](Invoke-Mc $A '/window -a "Status Window"'); (Invoke-Mc $A '$active' -Eval) -eq 'Status Window' } 5)
+                $shown = [int](Invoke-Mc $A ('$fline(Status Window,*to ' + $c + ' NOT sent*WebSocket*,0)') -Eval)
+                $m = New-Marker 'socket'
+                $commands = "/msg $c $m", "/msg $c +p $m", "/describe $c $m", "/notice $c $m", "/ctcp $c $m", "/raw -q PRIVMSG $c :$m"
+                if ($c -ne 'Carol') { $commands += "/raw -q TOPIC $c :$m" }
+                foreach ($command in $commands) { [void](Invoke-Mc $A $command) }
+                $n = New-Marker 'other' -Plain
+                [void](Invoke-Mc $A "/msg #open $n")
+                $arrived = Wait-Until { @(Read-Lines $HostLog | Where-Object { $_ -eq "$name >> PRIVMSG #open :$n" }).Count -eq 1 } 10
+                $leaks = @(Read-Lines $HostLog | Where-Object { $_.StartsWith("$name >> ") -and $_.Contains($m) })
+                if ($arrived -and -not $leaks) { Report PASS "${label}: nothing for $c was sent, other messages were" } else { Report FAIL "${label}: message to #open arrived: $arrived; sent for ${c}: $($leaks -join ' / ')" }
+                $errors = { [int](Invoke-Mc $A ('$fline(Status Window,*to ' + $c + ' NOT sent*WebSocket*,0)') -Eval) - $shown }
+                if (Wait-Until { (& $errors) -eq $commands.Count } 5) { Report PASS "${label}: an error for each of them" } else { Report FAIL "${label}: $(& $errors) errors for $($commands.Count) messages to $c" }
+            }
+            $m = New-Marker 'list'
+            [void](Invoke-Mc $A "/raw -q PRIVMSG #open,#leak :$m")
+            $n = New-Marker 'notice' -Plain
+            foreach ($command in "/notice #open $n", "/raw -q TOPIC #open :$n", "/describe #open $n") { [void](Invoke-Mc $A $command) }
+            $got = { @(Read-Lines $HostLog | Where-Object { $_.StartsWith("$name >> ") -and $_.Contains($n) }).Count }
+            if ((Wait-Until { (& $got) -eq 3 } 10) -and -not @(Read-Lines $HostLog | Where-Object { $_.Contains($m) })) { Report PASS "${label}: notice, topic and action without a key" } else { Report FAIL "${label}: $(& $got) of 3 lines arrived, or the list was sent" }
+        }
+        [void](Invoke-Mc $A '/disconnect')
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net #sealed" + ')') -Eval)
     }
 
     # ---- 37
