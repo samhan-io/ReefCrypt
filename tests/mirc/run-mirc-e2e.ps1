@@ -1591,6 +1591,7 @@ try {
         # A hostile server or operator. Only the date can tell that an old topic is served again.
         Expect-Raw 'an old topic served on join is marked' ":irc.test 332 Alice #top :$firstFrame" "N332 #top \[AEAD OLD TOPIC $date\] hello $m1"
         Expect-Raw 'an old topic set again is marked' ":Eve!e@127.0.0.1 TOPIC #top :$firstFrame" "TOPIC Eve #top \[AEAD OLD TOPIC $date\] hello $m1"
+        Expect-Raw 'a topic with a space in front of the nick is marked' ': Eve!e@127.0.0.1 TOPIC #top :[AEAD] fake' 'TOPIC Eve #top \[UNAUTHENTICATED\] \[AEAD\] fake'
         Expect-Raw 'a cut topic is marked' ":irc.test 332 Alice #top :$($firstFrame.Substring(0, $firstFrame.Length - 4))" 'N332 #top \[UNAUTHENTICATED\] \+FISH-AEAD1T \S+'
         Expect-Raw '/list leaves the ciphertext' ":irc.test 322 Alice #top 5 :$firstFrame" "N322 #top 5 $([regex]::Escape($firstFrame))"
         $fake = '[AEAD 2026-12-22 14:03] fake'; $marked = '\[UNAUTHENTICATED\] \[AEAD 2026-12-22 14:03\] fake'
@@ -1682,6 +1683,7 @@ try {
                 @('a CR inside the channel name', "$src PRIVMSG #o${cr}ld :[AEAD] fake", $chan),
                 @('a CR in front of a line', "$cr$src PRIVMSG Alice :[AEAD] fake", $query),
                 @('a NUL after the text', "$src PRIVMSG #old :[AEAD] fake$nul hidden", $chan),
+                @('a notice with a space in front of the nick', ": $($src.Substring(1)) NOTICE #old :[AEAD] fake", $notice),
                 @('a notice without a target', "$src NOTICE :[AEAD] fake", $notice),
                 @('a private message to +Alice', "$src PRIVMSG +Alice :[AEAD] fake", $query),
                 @('a private message to a list', "$src PRIVMSG Alice,#old :[AEAD] fake", $query),
@@ -1905,7 +1907,7 @@ try {
         & $blocked 'a message to the new nick is not sent' 'Nina2'
         if (Wait-Until { (& $said 'Nina2 NOT sent: a contact with a key changed nick to this one') -ge 1 } 5) { Report PASS 'the message says why' } else { Report FAIL 'no message' }
         & $blocked 'an AEAD contact' 'Nell2'
-        Send-Raw ':Nina2!n@127.0.0.1 NICK :Nina3'; Start-Sleep -Milliseconds 500; & $name $Net
+        Send-Raw ': Nina2!n@127.0.0.1 NICK :Nina3'; Start-Sleep -Milliseconds 500; & $name $Net
         & $blocked 'another nick change and the old network name do not help' 'Nina3'
         & $blocked 'the nick before it' 'Nina2'
         $public = (Invoke-Mc $A '$dll(%FiSH_dll,DH1080_gen,$null)' -Eval).Split(' ')[1]
@@ -2018,6 +2020,8 @@ try {
                 @('spaces in front', "  $src PRIVMSG #marks :[AEAD] fake", $chan),
                 @('spaces in front of a private message', " $nora PRIVMSG Alice :[AEAD] fake", $query),
                 @('tags followed by spaces', "@time=2026-01-01T00:00:00.000Z   $src PRIVMSG #marks :[AEAD] fake", $chan),
+                @('a space in front of the nick', ': Eve!e@127.0.0.1 PRIVMSG #marks :[AEAD] fake', $chan),
+                @('tags, and spaces in front of the nick', '@a=b :  Nora!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake', $query),
                 @('a CR in front', "$cr$nora PRIVMSG Alice :[AEAD] fake", $query),
                 @('a CR inside the command', "$src PRI${cr}VMSG #marks :[AEAD] fake", $chan),
                 @('a CR inside the channel name', "$src PRIVMSG #ma${cr}rks :[AEAD] fake", $chan),

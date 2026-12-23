@@ -498,7 +498,13 @@ void CSocketInfo::OnReceivingWebSocket(const char* a_data, size_t a_len)
 			// Read the line like mIRC: without any CR, and up to a NUL.
 			line.erase(std::min(line.find('\0'), line.size()));
 			line.erase(std::remove(line.begin(), line.end(), '\r'), line.end());
-			const size_t command = std::min(FindCommand(line), line.size());
+			// Unlike a server, it ignores spaces between the ':' and the source.
+			size_t command = line.find_first_not_of(' ');
+			if (command != std::string::npos && line[command] == '@')
+				command = line.find_first_not_of(' ', line.find(' ', command));
+			if (command != std::string::npos && line[command] == ':')
+				command = line.find_first_not_of(' ', line.find(' ', line.find_first_not_of(' ', command + 1)));
+			command = std::min(command, line.size());
 			if (line.compare(command, 4, "001 ") == 0 || line.compare(command, 4, "005 ") == 0 || _strnicmp(line.c_str() + command, "NICK ", 5) == 0)
 			{
 				line += "\r\n";

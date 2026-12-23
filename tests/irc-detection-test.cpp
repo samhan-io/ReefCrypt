@@ -351,8 +351,8 @@ static void TestWebSocket()
 			Check(s_received == std::vector<std::string>{ ":srv 001 me :Hi\r\n", "@t=1 :srv 005 me NETWORK=ABC :x\r\n", ":srv 005 me B=1 :y\r\n", ":srv 005 me " + std::string(200, 'x') + "\r\n" },
 				l_what + ": the engine learns the network");
 			s_received.clear();
-			l_receive(Frame(":a!b@c NICK d", false) + Frame(" @t=1  :a!b@c  ni\rck :e\0 x"s, false) + Frame(":a!b@c PRIVMSG me :x NICK y", false) + Frame(":a NICKS d", false));
-			Check(s_received == std::vector<std::string>{ ":a!b@c NICK d\r\n", " @t=1  :a!b@c  nick :e\r\n" }, l_what + ": the engine sees nick changes");
+			l_receive(Frame(":a!b@c NICK d", false) + Frame(" @t=1  :a!b@c  ni\rck :e\0 x"s, false) + Frame(":a!b@c PRIVMSG me :x NICK y", false) + Frame(":a NICKS d", false) + Frame("@t=1 : a!b@c NICK f", false) + Frame(": NICK g", false));
+			Check(s_received == std::vector<std::string>{ ":a!b@c NICK d\r\n", " @t=1  :a!b@c  nick :e\r\n", "@t=1 : a!b@c NICK f\r\n" }, l_what + ": the engine sees nick changes");
 			Check(l_send(l_register) == l_register, l_what + ": the registration is unchanged");
 			Check(l_send(l_secret).empty(), l_what + ": a message with a key is not sent");
 			Check(l_send(l_open + l_secret + l_open) == l_open + l_open, l_what + ": the others are unchanged");
