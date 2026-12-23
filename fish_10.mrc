@@ -97,7 +97,8 @@ alias -l fish10.target.valid {
 }
 
 alias -l fish10.contact.key {
-  if ($1 != $null) return $dll(%FiSH_dll,FiSH_GetKey10,$fish10.network $1 hex)
+  ; Only asks whether there is a key, so that mIRC gets no copy of it.
+  if ($1 != $null) return $dll(%FiSH_dll,FiSH_GetKey10,$fish10.network $1 exists)
 }
 
 ; Master password. It is typed in a dialog of the DLL only: never put it in a variable, a parameter
@@ -1071,7 +1072,7 @@ alias fishdebug {
     fish10.debug.capture InjectDebugInfo $qt(%f10inj)
     fish10.debug.line Master password $fish10.master.status $+ $chr(44) Argon2id $dll(%FiSH_dll,FiSH_Master_Status,argon2id)
     if ($fish10.readonly) {
-      fish10.debug.line Test result not run, no key can be saved in this state
+      fish10.debug.line Test result $fish10.master.status $+ $chr(44) no key can be saved in this state
       goto tested
     }
     ; Self-test: write a temporary key to blow.ini, read it back, then delete it.

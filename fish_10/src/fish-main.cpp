@@ -2453,7 +2453,7 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 	if(data && *data)
 	{
 		string_vector l_data = SplitString(data, " ");
-		/* <network> <contact> [hex] */
+		/* <network> <contact> [hex|exists], exists gives "1" instead of the key */
 
 		if(l_data.size() >= 2)
 		{
@@ -2461,6 +2461,13 @@ MIRC_DLL_EXPORT(FiSH_GetKey10)
 			auto l_ini = GetBlowIni();
 			std::string l_key = l_ini->GetBlowKey(l_data[0], l_data[1], l_cbc);
 
+			if(l_data.size() >= 3 && _stricmp(l_data[2].c_str(), "exists") == 0)
+			{
+				strcpy_s(data, s_maxMircReturnBytes, l_key.empty() ? "" : "1");
+				if(!l_key.empty())
+					OPENSSL_cleanse(l_key.data(), l_key.size());
+				return MIRC_RET_DATA_RETURN;
+			}
 			if(l_data.size() >= 3 && _stricmp(l_data[2].c_str(), "hex") == 0)
 			{
 				std::string l_hex;
