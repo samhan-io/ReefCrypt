@@ -340,10 +340,11 @@ static std::wstring FoldNick(const std::string& a_nick)
 	if(!l_nick.empty())
 		::LCMapStringW(LOCALE_INVARIANT, LCMAP_LOWERCASE, l_nick.c_str(), static_cast<int>(l_nick.size()), l_nick.data(), static_cast<int>(l_nick.size()));
 	// Equal for IRC: {}|^ are the lowercase forms of []\~.
+	static constexpr std::wstring_view Pairs = L"[{]}\\|~^";
 	for(wchar_t& l_char : l_nick)
 	{
-		if(const wchar_t* l_found = l_char ? std::wcschr(L"[{]}\\|~^", l_char) : nullptr)
-			l_char = L"[{]}\\|~^"[(l_found - L"[{]}\\|~^") | 1];
+		if(const size_t l_found = Pairs.find(l_char); l_found != Pairs.npos)
+			l_char = Pairs[l_found | 1];
 	}
 	return l_nick;
 }
@@ -582,7 +583,7 @@ char* _OnIncomingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 }
 
 
-// mIRC also accepts spaces in front of a line, and lines without a source. Brings these to the
+// mIRC also accepts spaces in front of a line or a source, and lines without a source. Brings these to the
 // form "[@tags ]:source command ..." that OnIncomingSourceLine reads. Needs a terminated string.
 static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len, bool a_event, Incoming& ar_result)
 {
@@ -596,16 +597,18 @@ static char* OnIncomingLine(HANDLE a_socket, const char* a_line, size_t a_len, b
 	if(l_next == std::string_view::npos)
 		return nullptr;
 	const bool l_hasSource = l_line[l_next] == ':';
-	if(l_start == 0 && l_hasSource)
+	const size_t l_name = l_hasSource ? l_line.find_first_not_of(' ', l_next + 1) : l_next;
+	if(l_name == std::string_view::npos)
+		return nullptr;
+	if(l_start == 0 && l_hasSource && l_name == l_next + 1)
 		return OnIncomingSourceLine(a_socket, a_line, a_len, a_event, ar_result);
 
 	std::string l_usual(l_line.substr(l_start, l_tagEnd - l_start));
 	if(!l_usual.empty())
 		l_usual += ' ';
 	const size_t l_sourcePos = l_usual.size();
-	if(!l_hasSource)
-		l_usual += NoSource;
-	l_usual += l_line.substr(l_next);
+	l_usual += l_hasSource ? ":" : NoSource;
+	l_usual += l_line.substr(l_name);
 	char* const l_result = OnIncomingSourceLine(a_socket, l_usual.c_str(), l_usual.size(), a_event, ar_result);
 	if(!l_result || l_hasSource)
 		return l_result;

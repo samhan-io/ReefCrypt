@@ -1174,6 +1174,8 @@ try {
                 @('spaces in front', "  $src PRIVMSG #marks :[AEAD] fake", $chan),
                 @('spaces in front of a private message', " $nora PRIVMSG Alice :[AEAD] fake", $query),
                 @('tags followed by spaces', "@time=2026-01-01T00:00:00.000Z   $src PRIVMSG #marks :[AEAD] fake", $chan),
+                @('a space in front of the nick', ': Eve!e@127.0.0.1 PRIVMSG #marks :[AEAD] fake', $chan),
+                @('tags, and spaces in front of the nick', '@a=b :  Nora!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake', $query),
                 @('a CR in front', "$cr$nora PRIVMSG Alice :[AEAD] fake", $query),
                 @('a CR inside the command', "$src PRI${cr}VMSG #marks :[AEAD] fake", $chan),
                 @('a CR inside the channel name', "$src PRIVMSG #ma${cr}rks :[AEAD] fake", $chan),

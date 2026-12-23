@@ -635,10 +635,10 @@ static void TestNickChanges()
 		Connection l_irc(90, l_rename);
 		// Lines that mIRC reads as a nick change.
 		using namespace std::string_literals;
-		const std::string l_nicks[] = {":bob!u@h NICK :bob2 more", ":bob!u@h NICK :  bob7", ":bob!u@h NICK ::bob8", ":bob!u@h NICK :bob9\0 x"s, ":bob NICK bob3", "@time=1 :BOB!u@h nick  :bob4 ", " :bob!u@h  NICK :bo\rb5", ":bob2!u@h NICK Bob6[x]", ":bob6{X}!u@h NICK \xD0\x98"};
+		const std::string l_nicks[] = {":bob!u@h NICK :bob2 more", ":bob!u@h NICK :  bob7", ":bob!u@h NICK ::bob8", ":bob!u@h NICK :bob9\0 x"s, ":bob NICK bob3", "@time=1 :BOB!u@h nick  :bob4 ", " :bob!u@h  NICK :bo\rb5", ":bob2!u@h NICK Bob6[x]", ":bob6{X}!u@h NICK \xD0\x98", ": bob!u@h NICK :bob10", "@a=b :  bob!u@h NICK bob11", ":\r bob NICK :bob12"};
 		for(const std::string& l_line : l_nicks)
 			Check(l_irc.Receive(l_line) == l_line + "\r\n", "a nick change is not changed: " + l_line);
-		for(const std::string l_nick : {"bob2", "BOB2", "bob3", "bob4", "bob5", "bob6[x]", "bob6{X}", "\xD0\x98", "\xD0\xB8", "bob2@srv", "bob7", "bob8", "bob9"})
+		for(const std::string l_nick : {"bob2", "BOB2", "bob3", "bob4", "bob5", "bob6[x]", "bob6{X}", "\xD0\x98", "\xD0\xB8", "bob2@srv", "bob7", "bob8", "bob9", "bob10", "bob11", "bob12"})
 		{
 			Check(Blocked(l_irc, "PRIVMSG " + l_nick + " :secret") && Contains(s_echoes.back(), "a contact with a key changed nick"), l_mode + ": blocked: " + l_nick);
 			Check(Blocked(l_irc, "NOTICE " + l_nick + " :secret") && Blocked(l_irc, "PRIVMSG " + l_nick + " :\x01""ACTION secret\x01") && Blocked(l_irc, "CPRIVMSG " + l_nick + " #x :secret"), l_mode + ": other lines to " + l_nick);
@@ -1054,6 +1054,9 @@ static void TestDisplayedForms()
 			{" " + l_chan, l_chan}, {"   " + l_query, l_query}, {" @time=x   :bob!b@h privmsg  me :", "@time=x " + l_query}, {"@time=x   " + l_query, "@time=x   " + l_query},
 			{"@ " + l_query, "@ " + l_query}, {"@a=b;c=:x " + l_query, "@a=b;c=:x " + l_query}, {"PRIVMSG #aead :", "PRIVMSG #aead :"}, {"  privmsg  #aead ", "PRIVMSG #aead :"},
 			{"@time=x PRIVMSG #aead :", "@time=x PRIVMSG #aead :"},
+			// Spaces in front of the nick.
+			{": eve!e@h PRIVMSG #aead :", l_chan}, {":   bob!b@h PRIVMSG me :", l_query}, {" :  bob!b@h PRIVMSG me :", l_query}, {"@time=x : bob!b@h PRIVMSG me :", "@time=x " + l_query},
+			{"@time=x   :  bob!b@h privmsg me :", "@time=x " + l_query}, {":\r bob!b@h PRIVMSG me :", l_query},
 			// mIRC removes every CR.
 			{"\r" + l_chan, l_chan}, {"\r\r " + l_query, l_query}, {":eve!e@h PRI\rVMSG #aead :", l_chan}, {":eve!e@h PRIVMSG #ae\rad :", l_chan}, {":bo\rb!b@h PRIVMSG me :", l_query},
 			{":bob!b@h\r PRIVMSG me :", l_query}, {"@time=x \r" + l_query, "@time=x " + l_query}, {":eve!e@h PRIVMSG #aead\r \r:", l_chan},
@@ -1071,6 +1074,7 @@ static void TestDisplayedForms()
 			GetBlowIni()->SetInt(L"aead_drop_plaintext", 0);
 		}
 		Check(l_irc.Receive(l_chan + "\x01""action [AEAD] fake\x01") == l_chan + "\x01""ACTION " + l_mark + "[AEAD] fake\x01\n", "a lowercase action");
+		Check(l_irc.Receive(": eve!e@h PRIVMSG #aead :\x01""ACTION [AEAD] fake\x01") == l_chan + "\x01""ACTION " + l_mark + "[AEAD] fake\x01\n", "an action with a space in front of the nick");
 		Check(l_irc.Receive(l_query + "\x01""sound a.wav [AEAD] fake\x01") == l_query + "\x01""ACTION " + l_mark + "a.wav [AEAD] fake\x01\n", "a sound request, which mIRC shows as an action");
 		Check(l_irc.Receive(l_chan + "[AEAD] fake\0 more"s) == l_chan + l_mark + "[AEAD] fake\n", "a NUL after the text");
 		for(const size_t l_size : {600, 9000, 50000})
@@ -1079,7 +1083,7 @@ static void TestDisplayedForms()
 			Check(l_irc.Receive(l_chan + l_text) == l_chan + l_mark + l_text + "\n" && l_irc.Receive(l_tag + l_chan + "x") == l_tag + l_chan + l_mark + "x\n", "a long line");
 		}
 		for(const auto& l_line : {":eve!e@h PRI\0VMSG #aead :x"s, "\0"s + l_chan + "x", ":srv NOTICE me :x\r" + l_chan + "x", ":srv NOTICE me :x\0"s + l_chan + "x", ":eve!e@h PRIVMSG #op\ren :x"s,
-			" :eve!e@h PRIVMSG #open :x"s, "PRIVMSG #open :x"s, "NOTICE AUTH :x"s, "@time=x NOTICE me :x"s, " "s, "@time=x"s, "@time=x "s, "\r"s, "\0"s, "PING :x"s, ":srv 372 me :- PRIVMSG bob :x"s,
+			" :eve!e@h PRIVMSG #open :x"s, "PRIVMSG #open :x"s, "NOTICE AUTH :x"s, "@time=x NOTICE me :x"s, " "s, "@time=x"s, "@time=x "s, "\r"s, "\0"s, ":"s, ":  "s, "@time=x : "s, ": eve!e@h PRIVMSG #open :x"s, "PING :x"s, ":srv 372 me :- PRIVMSG bob :x"s,
 			":eve!e@h PRIVMSG me :\x01""SOUND a.wav text\x01"s, l_query + "\x01SOUNDS a.wav\x01", l_query + "\x01VERSION\x01", ":-psyBNC!psyBNC@l PRIVMSG me :text"s})
 			Check(l_irc.Receive(l_line) == l_line + "\r\n", "unchanged: " + l_line);
 		if(!l_own)
