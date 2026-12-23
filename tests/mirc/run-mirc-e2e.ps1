@@ -281,7 +281,8 @@ function Get-Code($Inst, [string]$Target) { Invoke-Mc $Inst ('$dll(%FiSH_dll,FiS
 # Rules for ircd.py, for example 'drop DHAEAD1_REPLY'. No argument: deliver everything.
 function Set-Filter([string]$Rule = '') { [IO.File]::WriteAllText("$WireLog.filter", $Rule, [Text.Encoding]::ASCII) }
 function Send-Raw([string[]]$Lines) {
-    # The server sends these lines to Alice as they are.
+    # The server sends these lines to Alice as they are. It must have taken the lines before them.
+    if (-not (Wait-Until { -not (Test-Path -LiteralPath "$WireLog.play") } 10)) { throw 'the server does not send the raw lines' }
     [IO.File]::WriteAllText("$WireLog.tmp", (($Lines | ForEach-Object { "Alice $_`n" }) -join ''), [Text.Encoding]::Latin1)
     [IO.File]::Move("$WireLog.tmp", "$WireLog.play", $true)
 }
