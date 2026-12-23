@@ -52,9 +52,17 @@ constexpr std::size_t PlaintextCapacity(std::size_t frameLength, Kind kind = Kin
 // Fails, with parts empty, when more than maxParts would be needed or no allowed cut exists.
 bool SplitPlaintext(std::string_view text, std::size_t maxBytes, std::size_t maxParts, std::vector<std::string_view>& parts);
 
+// The authenticated header of an opened frame.
+struct FrameInfo
+{
+	std::array<unsigned char, 16> session{};
+	std::int64_t timestamp = 0;
+	std::uint64_t counter = 0;
+};
 // Open authenticates the entire frame, rejects frames outside the freshness window,
-// and rejects replays of fresh frames for this process lifetime.
-bool Open(Kind kind, const Key& key, std::string_view frame, std::string& plaintext);
+// and rejects replays of fresh frames for this process lifetime. The content of a KeyShare
+// frame is binary and secret: never pass it to mIRC, and wipe it after use.
+bool Open(Kind kind, const Key& key, std::string_view frame, std::string& plaintext, FrameInfo* info = nullptr);
 inline bool Open(const Key& key, std::string_view frame, std::string& plaintext)
 {
 	return Open(Kind::Message, key, frame, plaintext);
