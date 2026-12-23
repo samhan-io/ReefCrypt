@@ -883,6 +883,35 @@ try {
         + @($names | ForEach-Object { '--serve', "$($_):$($HostPort[$_])" })) -WindowStyle Hidden -PassThru
     [void](Wait-Until { @(Read-Lines $HostLog).Count -gt 0 } 10)
 
+    # ---- 40
+    Scenario 'S40 lines and targets that need the key' {
+        if (-not (Test-Export $Build 'FiSH_AllowPlain10')) { Report SKIP 'alice build looks up @#chan literally'; return }
+        if (-not (Join-Chan '#ops')) { Report FAIL 'both clients joined #ops'; return }
+        foreach ($i in $A, $B) { if (-not (Set-LegacyKey $i '#ops' 'cbc:opskey')) { Report FAIL "$($i.Nick) stored the key"; return } }
+        if (-not (Set-LegacyKey $A 'Carol' 'carolkey')) { Report FAIL 'alice stored the key for Carol'; return }
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,INI_SetBool,encrypt_notice 1)') -Eval)
+        # mIRC sends nothing for /onotice and /omsg unless somebody else is an operator.
+        [void](Invoke-Mc $A "/mode #ops +o $($B.Nick)")
+        if (-not (Wait-Until { (Invoke-Mc $A ('$nick(#ops,' + $B.Nick + ',o)') -Eval) -match '^[1-9]' } 5)) { Report FAIL 'bob is not an operator'; return }
+        # The command, what the wire has to show, and whether the test server delivers it to the peer.
+        foreach ($c in @('/onotice #ops hello', 'NOTICE @#ops :\+OK \*', 1), @('/omsg #ops hello', 'PRIVMSG @#ops :\+OK \*', 1), @('/notice +#ops hello', 'NOTICE \+#ops :\+OK \*', 1),
+            @('/msg @#ops hello', 'PRIVMSG @#ops :\+OK \*', 1), @('/describe @#ops hello', 'PRIVMSG @#ops :\x01ACTION \+OK \*', 1), @('/msg #ops +picard', 'PRIVMSG #ops :\+OK \*', 1),
+            @('/notice #ops DHello', 'NOTICE #ops :\+OK \*', 1), @('/raw PRIVMSG #ops', 'PRIVMSG #ops :\+OK \*', 1), @('/raw :Alice privmsg  #ops  :hello', '(?i)PRIVMSG +#ops +:\+OK \*', 0),
+            @('/msg Carol@irc.example.org hello', 'PRIVMSG Carol@irc.example.org :\+OK ', 0), @('/raw NOTICE Carol,#ops :hello', 'NOTICE Carol :\+OK ', 0)) {
+            $m = New-Marker 'form'; $w0 = @(Get-WireOut).Count; $from = @(Get-Events $B).Count
+            [void](Invoke-Mc $A "$($c[0]) $m")
+            [void](Wait-Until { @(Wire-Since $w0 | Where-Object { $_ -match "alice: .*$($c[1])" }).Count -ge 1 } 5)
+            $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (PRIVMSG|NOTICE) ' })
+            $arrived = -not $c[2] -or (Wait-Event $B $from "(TEXT|NOTICE|ACTION) Alice .*$m")
+            if ($w -match $c[1] -and $arrived) { Report PASS "$($c[0]) is encrypted" } else { Report FAIL "$($c[0]): arrived=$arrived, wire: $($w -join ' / ')" }
+        }
+        $m = New-Marker 'blocked'; $w0 = @(Get-WireOut).Count
+        foreach ($c in "/raw CNOTICE Carol,Dave #ops :hello $m", "/raw WALLCHOPS #ops :hello $m", "/raw PRIVMSG #ops hello $m") { [void](Invoke-Mc $A $c) }
+        Start-Sleep -Milliseconds 800
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (PRIVMSG|C?NOTICE|WALLCHOPS) ' })
+        if (-not $w) { Report PASS 'lines that cannot be encrypted are not sent' } else { Report FAIL "on the wire: $($w -join ' / ')" }
+    }
+
     # ---- 39
     Scenario 'S39 a contact whose key belongs to another network' {
         if (-not (Test-Export $Build 'FiSH_AllowPlain10')) { Report SKIP 'alice build does not look at other networks'; return }
