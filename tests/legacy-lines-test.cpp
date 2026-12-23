@@ -209,6 +209,58 @@ static void TestPlainPrefix()
 }
 
 
+static bool Blocked(Connection& a_irc, const std::string& a_line)
+{
+	const size_t l_echoes = s_echoes.size();
+	return a_irc.Send(a_line).empty() && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "sent: ")
+		&& !Contains(s_echoes.back(), "secret");
+}
+
+
+static void TestLineForms()
+{
+	Connection l_irc(6);
+	GetBlowIni()->SetInt(L"encrypt_action", 1);
+	GetBlowIni()->SetSectionBool("Net", "#ecb", L"encrypt_topic", true);
+	for(const std::string l_before : {"", " ", "   ", "@label=1 ", "@label=1   ", ":me ", ":me!u@h   ", "@label=1 :me ", " @label=1  :me  "})
+	{
+		for(const std::string l_cmd : {"PRIVMSG ", "privmsg   ", "NOTICE ", "Notice  "})
+		{
+			for(const std::string l_gap : {" ", "   "})
+			{
+				const std::string l_head = l_before + l_cmd + "#EcB" + l_gap;
+				CheckSent(l_irc, l_head + ":secret", l_head + ":", "ecb-key", false);
+				CheckSent(l_irc, l_head + ":two : secret", l_head + ":", "ecb-key", false, "two : secret");
+				CheckSent(l_irc, l_head + "secret", l_head + ":", "ecb-key", false);
+				Check(Blocked(l_irc, l_head + "two secret"), "blocked: " + l_head + "two secret");
+				Check(Blocked(l_irc, l_head + "two :secret"), "blocked: " + l_head + "two :secret");
+				const auto l_list = l_irc.Send(l_before + l_cmd + "#open,#ecb" + l_gap + "secret");
+				Check(Lines(l_list).size() == 2 && Contains(l_list, "#ecb :+OK "), "list: " + l_list);
+			}
+			Check(Unchanged(l_irc, l_before + l_cmd + "#open  two words"), "a target without a key is unchanged");
+			Check(Unchanged(l_irc, l_before + l_cmd + "#ecb"), "a line without text is unchanged");
+		}
+		Check(l_irc.Send(l_before + "PRIVMSG  #ecb  :\x01""ACTION secret\x01")
+			== l_before + "PRIVMSG  #ecb  :\x01""ACTION " + Encrypted("secret", "ecb-key", false) + "\x01\n", "an action after extra spaces");
+		CheckSent(l_irc, l_before + "TOPIC  #ecb  :secret", l_before + "TOPIC  #ecb  :", "ecb-key", false);
+		CheckSent(l_irc, l_before + "TOPIC #ecb secret", l_before + "TOPIC #ecb :", "ecb-key", false);
+		Check(Unchanged(l_irc, l_before + "TOPIC #ecb"), "asking for a topic is unchanged");
+	}
+	for(const std::string l_line : {"", " ", ":", "@", "@a", ":me", "@a :me", "PRIVMSG", "PRIVMSG ", "PRIVMSG #ecb ", "PRIVMSG #ecb :", "PRIVMSG  :secret",
+		"CPRIVMSG Bob", "CPRIVMSG Bob #x", "CPRIVMSG Bob #x ", "JOIN #ecb", "PRIVMSG #ecb :\x01VERSION\x01"})
+		Check(Unchanged(l_irc, l_line), "unchanged: " + l_line);
+
+	// Servers that end a line at a lone CR see a second command.
+	auto l_wire = l_irc.Send("PRIVMSG #open :text\rPRIVMSG #ecb,#cbc :secret\rJOIN #x");
+	auto l_lines = Lines(l_wire);
+	Check(l_wire.starts_with("PRIVMSG #open :text\rPRIVMSG #ecb :+OK ") && l_lines.size() == 3 && !Contains(l_wire, "secret")
+		&& l_wire.ends_with("\nJOIN #x\r\n"), "a second command after a lone CR");
+	for(const std::string l_line : {"PRIVMSG #open :a\rb", "JOIN #x\rPRIVMSG #open :text", "\r\r", "a\r"})
+		Check(Unchanged(l_irc, l_line), "a CR without a keyed target is unchanged");
+	CheckSent(l_irc, "PRIVMSG #ecb :a\rsecret", "PRIVMSG #ecb :", "ecb-key", false, "asecret"); // Decryption removes the CR.
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -235,6 +287,7 @@ int wmain(int argc, wchar_t** argv)
 	TestNoticeTargets();
 	TestKeyExchangeNotices();
 	TestPlainPrefix();
+	TestLineForms();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");

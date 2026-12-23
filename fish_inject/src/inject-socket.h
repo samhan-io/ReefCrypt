@@ -58,6 +58,7 @@ protected:
 
 	// used internally:
 	void Identify(const char* a_data, size_t a_len);
+	std::string ProcessOutgoingLine(const std::string& a_line);
 
 public:
 	CSocketInfo(SOCKET s, const PInjectEngines& engines);
