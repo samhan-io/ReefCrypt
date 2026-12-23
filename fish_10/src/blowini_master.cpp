@@ -10,11 +10,20 @@
 #include <set>
 #include <aclapi.h>
 #include <sddl.h>
+#include <wincrypt.h>
 #include <openssl/crypto.h>
-#include <openssl/evp.h>
 #include <openssl/rand.h>
 
 #pragma comment(lib, "advapi32.lib")
+#pragma comment(lib, "user32.lib")
+
+// wincrypt.h hides these from builds for Windows 2000.
+#ifndef PROV_RSA_AES
+#define PROV_RSA_AES 24
+#endif
+#ifndef CALG_SHA_256
+#define CALG_SHA_256 0x800c
+#endif
 
 using fish_master::Item;
 using fish_master::Password;
@@ -474,12 +483,23 @@ static std::wstring MutexName(const std::wstring& a_path)
 		l_path = l_real + l_name;
 	}
 	l_path = UpperCase(l_path);
-	unsigned char l_hash[EVP_MAX_MD_SIZE] = {};
-	unsigned int l_size = 0;
-	if(EVP_Digest(l_path.data(), l_path.size() * sizeof(wchar_t), l_hash, &l_size, EVP_sha256(), nullptr) != 1)
+	// From Windows, so that writing never depends on which OpenSSL providers mIRC has loaded.
+	BYTE l_hash[32] = {};
+	DWORD l_size = sizeof(l_hash);
+	HCRYPTPROV l_provider = 0;
+	HCRYPTHASH l_state = 0;
+	const bool l_hashed = ::CryptAcquireContextW(&l_provider, nullptr, nullptr, PROV_RSA_AES, CRYPT_VERIFYCONTEXT | CRYPT_SILENT)
+		&& ::CryptCreateHash(l_provider, CALG_SHA_256, 0, 0, &l_state)
+		&& ::CryptHashData(l_state, reinterpret_cast<const BYTE*>(l_path.data()), static_cast<DWORD>(l_path.size() * sizeof(wchar_t)), 0)
+		&& ::CryptGetHashParam(l_state, HP_HASHVAL, l_hash, &l_size, 0);
+	if(l_state)
+		::CryptDestroyHash(l_state);
+	if(l_provider)
+		::CryptReleaseContext(l_provider, 0);
+	if(!l_hashed)
 		return {};
 	std::wstring l_name = L"Global\\ReefCrypt-ini-";
-	for(unsigned int i = 0; i < l_size; ++i)
+	for(DWORD i = 0; i < l_size; ++i)
 	{
 		wchar_t l_hex[3] = {};
 		swprintf_s(l_hex, L"%02x", l_hash[i]);
@@ -581,12 +601,6 @@ CBlowIni::WriteLock::~WriteLock()
 
 
 /* ---- replacing the file ---- */
-
-static bool Exists(const std::wstring& a_path)
-{
-	return ::GetFileAttributesW(a_path.c_str()) != INVALID_FILE_ATTRIBUTES;
-}
-
 
 static void DeleteCopy(const std::wstring& a_copy)
 {
