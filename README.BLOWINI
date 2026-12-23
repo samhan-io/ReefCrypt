@@ -163,7 +163,8 @@ This file explains all settings and their implications in blow.ini.
 		Default: (no master password)
 		Set by /FiSH.masterpassword. It holds the random key that protects all other keys, encrypted
 		with your password. NEVER edit or delete this line: without it, no key can be opened, not
-		even with the password. If it is damaged, restore it from a backup.
+		even with the password. If it is damaged or lost, restore it from a backup. Without the
+		line, contacts with a protected key get no messages, and no new key can be saved.
 		A forgotten password CANNOT be recovered. To start again, delete this line and all lines
 		that start with key=+MP1 or aead_key=+MP1, then set up new keys.
 		Remove the master password (/FiSH.masterpassword remove) before you go back to a version

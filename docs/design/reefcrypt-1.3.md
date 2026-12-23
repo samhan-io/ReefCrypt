@@ -543,7 +543,7 @@ One gap remains. NickTracker of 1.1 and 1.2 cannot copy a `+MP1` AEAD key, so af
 ### Exports
 
 ```text
-FiSH_Master_Status   (nothing)                      off | locked | unlocked | damaged | unavailable
+FiSH_Master_Status   (nothing)                      off | locked | unlocked | damaged | unavailable | orphaned
 FiSH_Master_Dialog   "<unlock|set|change|remove>"   ok <number of newly protected keys> | cancelled | error <reason>
 FiSH_Master_Lock     (nothing)                      ok
 FiSH_KeyState10      "<network> <contact>"          none | legacy | aead | both | unknown
@@ -555,10 +555,26 @@ The file format is unchanged. These points differ from the text above:
 
 - The copy replaces `blow.ini` with `MoveFileExW` (`MOVEFILE_REPLACE_EXISTING`, `MOVEFILE_WRITE_THROUGH`) after its access rights were copied. `ReplaceFileW` can fail in a way that leaves no file called `blow.ini` (errors 1176 and 1177).
 - **Remove** refuses to work while a `+MP1` entry cannot be opened. The data key goes away with the `master` item, and the entry would be lost for good.
-- While `blow.ini` has no master password, a `blow.ini.new` that does not look like a copy of it is not deleted. Setting the password stops instead.
+- The copy is called `blow.ini.reefcrypt-<process>-<16 hexadecimal digits>.tmp`, so two rewrites never use the same one and no file of the user has its name. At the start, a leftover copy is deleted only if its name has exactly this form, `blow.ini` exists, and `blow.ini` has a valid `master` item or the copy has neither a `master` item nor protected keys.
+- The keys are replaced in the text in memory, and the copy is written once. The profile API writes the `master` item, changes lines that it reads in another way than ReefCrypt, and reads everything back for the comparison. Just before the swap, the copy is compared with the bytes that were checked.
+- Every write to `blow.ini` holds a named mutex, see below.
 - `FiSH_Master_Dialog` returns `ok <newly protected keys> <keys that could not be protected>`, and `FiSH_Master_Status` with `argon2id` returns `available` or `unavailable`.
-- A damaged or missing `master` item blocks every target with a key, not only those with a `+MP1` entry.
+- A damaged `master` item blocks every target with a key, not only those with a `+MP1` entry.
+- A missing or empty `master` item next to `+MP1` entries is a state of its own (`orphaned`). Keys without protection stay usable. Targets with a `+MP1` entry are blocked, whatever the settings. No key can be stored, no key exchange starts, and no password can be set, because the new keys would not have the protection that the file had. A nick change copies stored values unchanged. Keys can be removed: that is one of the two remedies, next to restoring the line. The script names the affected contacts.
+- `FiSH_Master_Status` with `blocked <network> <contact>` returns 1 if the state of the file blocks messages to the contact.
 - While locked, key exchange notices to a contact with a key are blocked like any notice. Locking ends all running exchanges.
+
+### Several mIRC with one `blow.ini`
+
+A named mutex keeps two copies of mIRC from writing at the same time. It is held from the reading of the state to the end of the write, for single settings and keys as well as for the four operations.
+
+- **Name:** `Global\ReefCrypt-ini-` and the SHA-256 of the real path in upper case. The path of the folder comes from the file system, so short names, junctions, symbolic links, `subst` letters and mapped network drives lead to the same name.
+- **Access:** everybody may wait for it, so that mIRC in another session, of another user or running as administrator can take part.
+- **Order:** the mutex comes first, then the lock of the process. Reading only needs the second one, so incoming and outgoing lines do not wait for another mIRC. The mutex is not held while the dialog waits or while Argon2id tests the typed password.
+- **Time limit:** 3 seconds for one key or setting, 5 seconds for an operation. After that nothing is written, and the user is told. Unlocking works without the mutex. Only the protection of keys added by hand waits for the next unlock.
+- **Abandoned mutex:** the other mIRC ended while it was writing. It counts as free, because a rewrite leaves `blow.ini` complete at every moment and everything is read again.
+
+Not covered: ReefCrypt before 1.3, FiSH 10, `/writeini` and text editors, which do not know the mutex; mIRC on **other computers** with the same network share; a file with several hard links; and a program that keeps the mutex on purpose, which stops all writes. A rewrite still notices a change by such a program until just before the swap, and stops.
 
 Known limit: the associated data names the item (`key` or `aead_key`) but not the contact, so that a nick change can copy a value while locked. Two contacts' entries that were swapped in the file are therefore not noticed.
 

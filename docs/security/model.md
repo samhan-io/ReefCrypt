@@ -105,7 +105,9 @@ What it gives you:
 - While the keys are locked, nothing is sent to a contact that has a key.
 - The password is typed in a window of the DLL. It never passes through mIRC scripts, variables,
   logs or the command line. ReefCrypt overwrites the password and all derived keys in memory after
-  use. Only the data key stays in memory while the keys are unlocked.
+  use. While the keys are unlocked, the data key stays in memory, and the key of a contact is there
+  for as long as a message is processed.
+- `/FiSH.lock` overwrites the data key and what the DLL still has of the contacts' keys.
 - A changed entry is noticed and blocks messages to that contact. The same goes for `key` and
   `aead_key` values that were swapped.
 
@@ -113,6 +115,11 @@ What it does not give you:
 
 - Protection against malware, or against somebody who uses your computer while the keys are
   unlocked. A process of the same Windows user can read the memory of mIRC.
+- A clean memory in every case. mIRC keeps its own copies of a key that you typed (`/FiSH.setkey`),
+  showed (`/FiSH.showkey`) or that a script asked for, and ReefCrypt cannot erase them. Close mIRC
+  to get rid of them. While the keys are unlocked, Windows may write the memory of mIRC to the swap
+  file, to the hibernation file or to a crash dump, where the keys stay after locking and after mIRC
+  is closed. Encrypt the whole disk against that.
 - Protection of the file against changes. Somebody who can write to `blow.ini` can remove a
   protected key, put back an older one, or swap the protected keys of **two contacts**, and
   ReefCrypt does not notice. After a swap, a message to one contact is encrypted with the key of

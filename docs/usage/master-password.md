@@ -38,6 +38,9 @@ ReefCrypt protects all stored keys at once. Afterwards, delete your older copies
     Never type the password behind a command such as `/FiSH.unlock`. It would stay in the
     history of the mIRC window. ReefCrypt refuses it and tells you to choose another password.
 
+With thousands of contacts, setting or removing the password takes some seconds, and mIRC does not
+react during this time.
+
 ## Unlock and lock
 
 After each start of mIRC, ReefCrypt asks for the password. mIRC keeps working while the window is
@@ -92,13 +95,26 @@ mark: it is stored in the same file.
 
 - A copy of `blow.ini` contains everything that is needed, except the password. Make one after
   you set or changed the password.
-- ReefCrypt writes a new file called `blow.ini.new`, checks it, and only then puts it in the place
-  of `blow.ini`. If this fails, `blow.ini` stays as it was. If mIRC is interrupted, a leftover
-  `blow.ini.new` is deleted at the next start.
+- ReefCrypt writes a new file called `blow.ini.reefcrypt-….tmp`, checks it, and only then puts it in
+  the place of `blow.ini`. If this fails, `blow.ini` stays as it was. If mIRC is interrupted, the next
+  start deletes such a file, except when it has protected keys and `blow.ini` has no master password.
+  You can delete it then, if the keys in `blow.ini` work.
+- Several mIRC on the same computer can use the same `blow.ini`. Only one of them writes to it at a
+  time. If another one takes too long, ReefCrypt says that nothing was changed: try again. Do not
+  change the master password while an older version, an editor or another **computer** uses the file.
 - A key that you add to `blow.ini` by hand is protected at the next unlock.
-- If the `master=` line is damaged or deleted, ReefCrypt blocks all messages to contacts with a
-  key and asks you to restore the line from a backup. Do not delete the keys: with the line, they
-  work again.
+
+## If the `master=` line is lost
+
+Without this line in the `[FiSH]` section, no password opens the protected keys. ReefCrypt lists the
+contacts that are affected and sends nothing to them. Keys that are not protected still work, but no
+new key can be saved. There are two ways out:
+
+- **Restore the line** from a backup of `blow.ini` that you made after the password was last changed.
+  The keys work again. Do not delete them before you have looked for a backup.
+- **Remove the affected keys** with `/FiSH.removekey` and `/FiSH.removeaeadkey`, then set up new ones.
+
+If the line is there but damaged, ReefCrypt blocks all contacts with a key until you restore it.
 
 ## Older versions
 

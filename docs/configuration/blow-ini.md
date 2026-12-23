@@ -65,8 +65,9 @@ Written by ReefCrypt when you set a [master password](../usage/master-password.m
 random key that protects all other keys, encrypted with your password.
 
 !!! danger "Never edit or delete this line"
-    Without it, no key can be opened, not even with the password. ReefCrypt then blocks messages to
-    all contacts with a key until you restore the line from a backup.
+    Without it, no protected key can be opened, not even with the password. ReefCrypt then blocks
+    messages to these contacts until you restore the line from a backup or
+    [remove the keys](../usage/master-password.md#if-the-master-line-is-lost).
 
 ### `no_legacy`
 
