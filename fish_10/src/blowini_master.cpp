@@ -141,11 +141,41 @@ static std::vector<std::wstring> SplitLines(const std::string& a_bytes)
 }
 
 
+// Like the profile functions, which skip blanks and all control characters.
 static std::wstring_view Trim(std::wstring_view a_text)
 {
-	const size_t l_start = a_text.find_first_not_of(L" \t");
-	return l_start == a_text.npos ? std::wstring_view() : a_text.substr(l_start, a_text.find_last_not_of(L" \t") - l_start + 1);
+	const auto l_skip = [](wchar_t a_char) { return a_char <= L' '; };
+	while(!a_text.empty() && l_skip(a_text.front()))
+		a_text.remove_prefix(1);
+	while(!a_text.empty() && l_skip(a_text.back()))
+		a_text.remove_suffix(1);
+	return a_text;
 }
+
+
+// The one rule for section headers, as Windows reads them: the name goes from "[" to the first "]"
+// or, without one, to the end of the line. Blanks around it and text after "]" do not count.
+static bool ReadHeader(std::wstring_view a_line, std::wstring_view& ar_name)
+{
+	const auto l_line = Trim(a_line);
+	if(!l_line.starts_with(L'['))
+		return false;
+	ar_name = Trim(l_line.substr(1, l_line.find(L']') - 1));
+	return true;
+}
+
+#ifdef FISH_MASTER_TEST
+namespace fish_master::test
+{
+bool Header(std::wstring_view a_line, std::wstring& ar_name)
+{
+	std::wstring_view l_name;
+	const bool l_result = ReadHeader(a_line, l_name);
+	ar_name = l_name;
+	return l_result;
+}
+}
+#endif
 
 
 enum class LineKind { Other, Empty, FishSection, Section, Master, Key };
@@ -158,8 +188,8 @@ static LineKind Classify(std::wstring_view a_line, std::wstring_view* ar_value =
 	const auto l_is = [](std::wstring_view a_text, std::wstring_view a_name) {
 		return a_text.size() == a_name.size() && !_wcsnicmp(a_text.data(), a_name.data(), a_name.size());
 	};
-	if(l_line.front() == L'[')
-		return l_is(l_line.substr(0, 6), L"[FiSH]") ? LineKind::FishSection : LineKind::Section;
+	if(std::wstring_view l_section; ReadHeader(l_line, l_section))
+		return l_is(l_section, MASTER_SECTION) ? LineKind::FishSection : LineKind::Section;
 	const size_t l_equals = l_line.find(L'=');
 	if(l_equals == l_line.npos)
 		return LineKind::Other;
@@ -214,7 +244,8 @@ static FileScan Scan(const std::string& a_bytes)
 }
 
 
-// True if the two files differ in nothing but key and master items. Empty lines do not count.
+// True if the two files differ in nothing but key and master items. Empty lines and blanks around a
+// line do not count.
 static bool SameOtherLines(const std::string& a_original, const std::string& a_copy)
 {
 	if(a_original.starts_with("\xFF\xFE") != a_copy.starts_with("\xFF\xFE")
@@ -227,6 +258,10 @@ static bool SameOtherLines(const std::string& a_original, const std::string& a_c
 			const auto l_kind = Classify(l);
 			return l_kind == LineKind::Empty || l_kind == LineKind::Master || l_kind == LineKind::Key;
 		});
+		// Windows drops blanks at the end of the file when it adds something, and those behind an item
+		// that it removes move to the next line.
+		for(auto& l_line : l_lines)
+			l_line = std::wstring(Trim(l_line));
 		return l_lines;
 	};
 	bool l_hadOptions = false, l_hasOptions = false;
@@ -393,7 +428,8 @@ bool CBlowIni::WrapKey(Item a_item, const std::string& a_key, std::string& ar_va
 }
 
 
-// The key and mode that a stored value gives, as in GetBlowKey.
+// The key and mode that a stored value gives, as in GetBlowKey. The key is empty for a value such as
+// "cbc:". False if the value cannot be opened.
 bool CBlowIni::EffectiveKey(const Secret* a_dataKey, Item a_item, bool a_cbcItem, std::string& ar_value, bool& ar_cbc) const
 {
 	bool l_wrapped = false;
@@ -406,7 +442,7 @@ bool CBlowIni::EffectiveKey(const Secret* a_dataKey, Item a_item, bool a_cbcItem
 		if(!ar_cbc || !l_wrapped)
 			ar_cbc = HasCBCPrefix(ar_value, true) || ar_cbc;
 	}
-	return !ar_value.empty();
+	return true;
 }
 
 
@@ -454,8 +490,10 @@ static std::wstring UpperCase(std::wstring a_text)
 }
 
 
-// The same name for every spelling of the path: short names, links, drive letters made by subst,
-// network drives, upper and lower case. Empty if there is no SHA-256.
+// The same name for every spelling of a local path: short names, links, drive letters made by subst,
+// upper and lower case. A path over the network has a name of its own for every name of the server,
+// also if it leads to this computer, and every computer has its own mutexes. Empty if there is no
+// SHA-256.
 static std::wstring MutexName(const std::wstring& a_path)
 {
 	std::vector<wchar_t> l_full(32768);
@@ -759,8 +797,10 @@ public:
 			if(l_kind == LineKind::FishSection || l_kind == LineKind::Section)
 			{
 				// Windows reads the first of several sections with the same name.
-				const auto l_name = Trim(l_line).substr(1);
-				const auto l_result = m_sections.try_emplace(UpperCase(Decode(l_name.substr(0, l_name.find(L']')))));
+				const std::wstring l_header = Decode(l_line);
+				std::wstring_view l_name;
+				ReadHeader(l_header, l_name);
+				const auto l_result = m_sections.try_emplace(UpperCase(std::wstring(l_name)));
 				l_section = l_result.second ? &l_result.first->second : nullptr;
 			}
 			else if(l_kind == LineKind::Key && l_section)
@@ -973,7 +1013,12 @@ CBlowIni::MasterChange CBlowIni::RewriteKeys(Rewrite a_kind, const Secret& a_dat
 					// a part of the sealed key then.
 					if(!l_wrapped && l_entry.cbc)
 						HasCBCPrefix(l_open, true);
-					l_skip = l_open.empty() || l_open.size() > fish_master::MaxSealedPlaintext;
+					// A value without a key in it, such as "cbc:", stays as it is.
+					std::string l_effective = l_key;
+					bool l_cbc = false;
+					l_skip = !EffectiveKey(nullptr, l_item, l_entry.cbc, l_effective, l_cbc) || l_effective.empty()
+						|| l_open.size() > fish_master::MaxSealedPlaintext;
+					WipeString(l_effective);
 					if(!l_skip)
 						l_converted = fish_master::SealValue(a_dataKey, l_item, l_open, l_value);
 				}
@@ -1053,6 +1098,9 @@ CBlowIni::MasterChange CBlowIni::RewriteKeys(Rewrite a_kind, const Secret& a_dat
 			}
 			l_change.openKeys = std::max(0, l_scan.openKeys - l_nested);
 		}
+		// The next start must find what this operation promises, by the same way of reading.
+		if(l_copy.GetMasterState() != (l_removing ? MasterState::Off : MasterState::Locked))
+			return MasterResult::File;
 		if(!Step("flush", l_copyPath) || !FlushToDisk(l_copyPath))
 			return MasterResult::File;
 		return MasterResult::Ok;
