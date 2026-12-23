@@ -43,9 +43,15 @@ constexpr DWORD s_welcomeMs = 10000;
 // Nicks that a contact with a key changed to, and the kinds of these keys. Text for such a nick needs a
 // key or the permission of the user. A new key for the nick, or the user who removes one, ends this.
 enum KeyKind { KEY_BLOWFISH = 1, KEY_AEAD = 2 };
-static std::map<std::wstring, int> s_renamed;
-static bool s_renamedFull = false; // Too many. Counts as every nick.
-constexpr size_t s_maxRenamed = 1000;
+struct Renamed
+{
+	int keys = 0;
+	HANDLE socket = nullptr; // Only to count, and null after the connection ends.
+};
+static std::map<std::wstring, Renamed> s_renamed;
+constexpr size_t s_maxRenamed = 10000, s_maxRenamedPerSocket = 1000;
+// Connections on which the user knows that nick changes are hidden.
+static std::set<HANDLE> s_hiddenNickMap;
 static CRITICAL_SECTION s_socketMapLock;
 static DWORD s_maxMircReturnBytes = MIRC_PARAM_DATA_LENGTH_LOW;
 static HWND s_mircWindow = nullptr;
@@ -351,7 +357,7 @@ static int RenamedKeys(const std::string& a_target)
 		return 0;
 	::EnterCriticalSection(&s_socketMapLock);
 	const auto l_entry = s_renamed.find(FoldNick(l_nick));
-	const int l_keys = l_entry != s_renamed.end() ? l_entry->second : s_renamedFull ? KEY_BLOWFISH | KEY_AEAD : 0;
+	const int l_keys = l_entry != s_renamed.end() ? l_entry->second.keys : 0;
 	::LeaveCriticalSection(&s_socketMapLock);
 	return l_keys;
 }
@@ -361,41 +367,66 @@ static int RenamedKeys(const std::string& a_target)
 static void ForgetRenamed(const std::string& a_nick, int a_kinds = KEY_BLOWFISH | KEY_AEAD)
 {
 	::EnterCriticalSection(&s_socketMapLock);
-	if(const auto l_entry = s_renamed.find(FoldNick(a_nick)); l_entry != s_renamed.end() && !(l_entry->second &= ~a_kinds))
+	if(const auto l_entry = s_renamed.find(FoldNick(a_nick)); l_entry != s_renamed.end() && !(l_entry->second.keys &= ~a_kinds))
 		s_renamed.erase(l_entry);
 	::LeaveCriticalSection(&s_socketMapLock);
 }
 
 
+// A message to this name goes to a nick of this name only: not to a channel, a list, a part of the
+// name (zed@server) or a DCC chat. Servers do not allow other nicks.
+static bool IsOnlyNick(const std::string& a_name)
+{
+	return KeyNames(a_name).size() == 1 && !std::strchr("#&=", a_name.front()) && a_name.find_first_of("!@%,") == std::string::npos;
+}
+
+
+static std::string SafeName(std::string_view a_name);
+
+
 // mIRC renames the query window with the nick, so text for the contact goes to the new one. NickTracker
 // copies the key after this, if it is on and finds the key. Expects ":source command ...".
-static void StoreNickChange(HANDLE a_socket, std::string_view a_line)
+// Returns false if mIRC must not see the line: then the window keeps the old name, which has the key.
+static bool StoreNickChange(HANDLE a_socket, std::string_view a_line)
 {
 	const size_t l_command = a_line.find_first_not_of(' ', a_line.find(' '));
 	if(l_command == std::string_view::npos || _strnicmp(a_line.data() + l_command, "NICK ", 5))
-		return;
+		return true;
 	// mIRC also accepts more colons and spaces here.
 	const size_t l_start = a_line.find_first_not_of(" :", l_command + 5);
 	if(l_start == std::string_view::npos)
-		return;
+		return true;
 	const std::string l_new(a_line.substr(l_start, a_line.find_first_of(" \r\n", l_start) - l_start));
 	const std::string l_old(a_line.substr(1, a_line.find_first_of("!@ ") - 1));
 	const std::wstring l_name = FoldNick(l_new);
 	if(l_new.empty() || l_old.empty() || l_name == FoldNick(l_old))
-		return;
+		return true;
 	const auto l_ini = GetBlowIni();
 	const bool l_aead = l_ini->HasAeadKeyForTarget(l_old);
 	if(!l_aead && PlainTextAllowed(*l_ini, a_socket, l_old))
-		return;
+		return true;
 	const int l_keys = RenamedKeys(l_old) | (l_aead ? KEY_AEAD : 0) | (l_ini->HasBlowKeyForTarget(l_old) ? KEY_BLOWFISH : 0);
 	if(!l_keys)
-		return;
+		return true;
+	const bool l_isNick = IsOnlyNick(l_new);
 	::EnterCriticalSection(&s_socketMapLock);
-	if(s_renamed.size() < s_maxRenamed || s_renamed.contains(l_name))
-		s_renamed[l_name] |= l_keys;
-	else
-		s_renamedFull = true;
+	const auto l_count = [&] { return std::count_if(s_renamed.begin(), s_renamed.end(), [&](const auto& a_entry) { return a_entry.second.socket == a_socket; }); };
+	const bool l_store = l_isNick && (s_renamed.contains(l_name)
+		|| (s_renamed.size() < s_maxRenamed && l_count() < static_cast<ptrdiff_t>(s_maxRenamedPerSocket)));
+	if(l_store)
+	{
+		auto& l_entry = s_renamed[l_name];
+		if(!l_entry.keys)
+			l_entry.socket = a_socket;
+		l_entry.keys |= l_keys;
+	}
+	const bool l_tell = !l_store && s_hiddenNickMap.insert(a_socket).second;
 	::LeaveCriticalSection(&s_socketMapLock);
+	if(l_tell)
+		EchoToMirc("*** ReefCrypt: a nick change of " + SafeName(l_old) + " is not shown, because "
+			+ (l_isNick ? "contacts with a key changed nick too often on this connection" : "the server sent a name that is not a nick")
+			+ ". Your messages still go to the old nick. Other changes like this are hidden without a message.");
+	return l_store;
 }
 
 
@@ -550,7 +581,8 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 	}
 
 	StoreWelcome(a_socket, l_afterTag);
-	StoreNickChange(a_socket, l_afterTag);
+	if (!StoreNickChange(a_socket, l_afterTag))
+		return CopyIrcLine({});
 
 	if (strstr(l_afterTag, " ") == strstr(l_afterTag, " 005 "))
 	{
@@ -1449,6 +1481,12 @@ void _OnSocketClosed(HANDLE a_socket)
 	s_socketMap.erase(a_socket);
 	s_serverMap.erase(a_socket);
 	s_welcomeMap.erase(a_socket);
+	s_hiddenNickMap.erase(a_socket);
+	for(auto& l_entry : s_renamed)
+	{
+		if(l_entry.second.socket == a_socket)
+			l_entry.second.socket = nullptr;
+	}
 	::LeaveCriticalSection(&s_socketMapLock);
 }
 

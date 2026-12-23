@@ -610,7 +610,6 @@ static void TestNickChanges()
 	for(const std::string l_mode : {"no_legacy=1", "no_legacy=0"})
 	{
 		s_renamed.clear();
-		s_renamedFull = false;
 		WriteIni(("[FiSH]\r\nencrypt_notice=1\r\nencrypt_action=1\r\nplain_prefix=\"+p \"\r\n" + l_mode + "\r\n[Net:bob]\r\nkey=k\r\n[Net:gone]\r\nkey=k\r\n").c_str());
 		Check(GetBlowIni()->SetAeadKey("Net", "alice", l_key), "store the AEAD key");
 		Connection l_irc(90, l_rename);
@@ -700,15 +699,41 @@ static void TestNickChanges()
 		Check(!RenamedKeys("alice") && RenamedKeys("alice2"), l_mode + ": AEAD: only a removed key ends the block");
 		Check(GetBlowIni()->SetAeadKey("Net", "alice", l_key), "store the AEAD key again");
 
-		// The list has a limit. After that, every nick without a key needs a decision.
-		Check(Unchanged(l_net, "PRIVMSG stranger :text"), "a stranger");
-		for(size_t i = 0; i <= s_maxRenamed; ++i)
-			l_net.Receive(":bob!u@h NICK n" + std::to_string(i) + std::string(300, 'x'));
-		Check(s_renamed.size() <= s_maxRenamed && s_renamedFull && Blocked(l_net, "PRIVMSG stranger :secret") && Blocked(l_irc, "PRIVMSG bob5 :secret")
-			&& Unchanged(l_net, "PRIVMSG #open :text") && Contains(l_net.Send("PRIVMSG bob :secret"), "+OK "), l_mode + ": too many nick changes");
+		// The list has a limit for each connection. After that, mIRC does not see the change, so that the
+		// window keeps the name with the key. Nothing else is blocked.
+		const size_t l_echoes = s_echoes.size();
+		size_t l_hidden = 0;
+		for(size_t i = 0; i <= s_maxRenamedPerSocket; ++i)
+			l_hidden += l_net.Receive(":bob!u@h NICK n" + std::to_string(i) + std::string(300, 'x')).empty();
+		Check(l_hidden > 0 && l_hidden < 100 && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "too often"), l_mode + ": too many nick changes, one message: " + std::to_string(l_hidden));
+		Check(l_net.Receive(":x!u@h NICK y") == ":x!u@h NICK y\r\n" && l_net.Receive(":bob!u@h NICK :n5" + std::string(300, 'x')) != "", l_mode + ": other nick changes, and a known nick");
+		Check(Unchanged(l_net, "PRIVMSG stranger :text") && Unchanged(l_net, "PRIVMSG #open :text") && Contains(l_net.Send("PRIVMSG bob :secret"), "+OK "), l_mode + ": others are not blocked");
+		Check(!l_irc.Receive(":bob!u@h NICK another").empty() && Blocked(l_irc, "PRIVMSG another :secret"), l_mode + ": other connections have their own limit");
+		for(HANDLE l_socket = reinterpret_cast<HANDLE>(1000); s_renamed.size() < s_maxRenamed; l_socket = reinterpret_cast<HANDLE>(reinterpret_cast<size_t>(l_socket) + 1))
+			for(int i = 0; i < 500; ++i)
+				StoreNickChange(l_socket, ":bob NICK m" + std::to_string(reinterpret_cast<size_t>(l_socket)) + "x" + std::to_string(i));
+		Check(s_renamed.size() == s_maxRenamed && l_irc.Receive(":bob!u@h NICK last").empty(), l_mode + ": the whole list has a limit");
 	}
 	s_renamed.clear();
-	s_renamedFull = false;
+}
+
+
+// Names that a server can send but that are not nicks. The window must not get such a name.
+static void TestNamesThatAreNotNicks()
+{
+	for(const std::string l_name : {"zed@x", "zed!x", "zed%x", "zed,yy", "#zed", "&zed", "@#zed", "~&#zed", "@zed", "!zed", "=zed"})
+	{
+		s_renamed.clear();
+		WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:bob]\r\nkey=k\r\n");
+		Connection l_irc(95, ":srv 005 me NETWORK=Renamed :are supported");
+		const size_t l_echoes = s_echoes.size();
+		for(const std::string l_line : {":bob!u@h NICK :" + l_name, ":bob NICK " + l_name})
+			Check(l_irc.Receive(l_line).empty(), "hidden: " + l_line);
+		Check(s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "a name that is not a nick"), "one message: " + l_name);
+		Check(l_irc.Receive(":eve!u@h NICK " + l_name) == ":eve!u@h NICK " + l_name + "\r\n", "a contact without a key: " + l_name);
+		Check(Unchanged(l_irc, "PRIVMSG #zed :text") && Unchanged(l_irc, "PRIVMSG &zed :text") && Blocked(l_irc, "PRIVMSG bob :secret"), "channels are not blocked: " + l_name);
+	}
+	s_renamed.clear();
 }
 
 
@@ -923,6 +948,7 @@ int wmain(int argc, wchar_t** argv)
 	TestPermissionNames();
 	TestTopicSetting();
 	TestNickChanges();
+	TestNamesThatAreNotNicks();
 	TestServerReport();
 	TestCommandAfterCr();
 	TestCodePage();

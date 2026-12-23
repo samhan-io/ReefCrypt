@@ -3,6 +3,7 @@
 #include <string>
 #include <memory>
 #include <map>
+#include <set>
 #include <vector>
 
 class CBlowIni
