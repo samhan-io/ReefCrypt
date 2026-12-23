@@ -1,0 +1,175 @@
+// Outgoing and incoming legacy (ECB/CBC) lines, driven through the real socket class and
+// engine list of fish_inject, with the engine of fish_10 compiled in.
+#include "../fish_10/src/fish-main.cpp"
+#include "inject-socket.h"
+#include <cstdio>
+#include <openssl/provider.h>
+
+static int s_failures = 0;
+static std::vector<std::string> s_echoes;
+
+static void Check(bool a_ok, const std::string& a_what)
+{
+	if(!a_ok)
+	{
+		std::fprintf(stderr, "FAIL: %s\n", a_what.c_str());
+		++s_failures;
+	}
+}
+
+
+// Stands in for the mIRC main window and records the commands the DLL sends to it.
+static LRESULT CALLBACK MircWindow(HWND a_window, UINT a_message, WPARAM a_wParam, LPARAM a_lParam)
+{
+	if(a_message == WM_USER + 200)
+	{
+		wchar_t l_name[16];
+		swprintf_s(l_name, L"mIRC%d", static_cast<int>(a_lParam));
+		const HANDLE l_mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, l_name);
+		if(const void* l_view = l_mapping ? ::MapViewOfFile(l_mapping, FILE_MAP_READ, 0, 0, 0) : nullptr)
+		{
+			s_echoes.push_back(static_cast<const char*>(l_view));
+			::UnmapViewOfFile(l_view);
+		}
+		if(l_mapping)
+			::CloseHandle(l_mapping);
+		return 0;
+	}
+	return ::DefWindowProcW(a_window, a_message, a_wParam, a_lParam);
+}
+
+
+class Connection
+{
+public:
+	explicit Connection(SOCKET a_socket) : m_engines(std::make_shared<CInjectEngines>()), m_id(a_socket), m_socket(a_socket, m_engines)
+	{
+		m_engines->Register(nullptr, &g_engine_export);
+		m_socket.OnSending(false, "CAP LS\r\n", 8);
+		m_socket.GetSendBuffer();
+		Receive(":srv 005 me NETWORK=Net :are supported by this server");
+	}
+	~Connection() { m_engines->OnSocketClosed(m_id); }
+
+	// The bytes that would reach the server.
+	std::string Send(const std::string& a_line)
+	{
+		const std::string l_raw = a_line + "\r\n";
+		m_socket.OnSending(false, l_raw.data(), l_raw.size());
+		return m_socket.GetSendBuffer();
+	}
+
+	std::string Receive(const std::string& a_line)
+	{
+		const std::string l_raw = a_line + "\r\n";
+		m_socket.OnReceiving(false, l_raw.data(), l_raw.size());
+		return m_socket.ReadFromRecvBuffer(65536);
+	}
+
+private:
+	PInjectEngines m_engines;
+	SOCKET m_id;
+	CSocketInfo m_socket;
+};
+
+
+static std::vector<std::string> Lines(const std::string& a_wire)
+{
+	std::vector<std::string> l_lines;
+	size_t l_start = 0;
+	for(size_t l_end; (l_end = a_wire.find('\n', l_start)) != std::string::npos; l_start = l_end + 1)
+		l_lines.push_back(a_wire.substr(l_start, l_end - l_start));
+	Check(l_start == a_wire.size(), "every line is terminated");
+	return l_lines;
+}
+
+
+static bool Contains(const std::string& a_text, const std::string& a_part)
+{
+	return a_text.find(a_part) != std::string::npos;
+}
+
+
+static void SetKey(const char* a_contact, const char* a_key)
+{
+	Check(GetBlowIni()->WriteBlowKey("Net", a_contact, std::string(a_key)), std::string("store a key for ") + a_contact);
+}
+
+
+static void TestNoticeTargets()
+{
+	Connection l_irc(1);
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+
+	for(const std::string l_cmd : {"NOTICE", "PRIVMSG", "notice"})
+	{
+		auto l_wire = l_irc.Send(l_cmd + " #ecb,#cbc :secret text");
+		auto l_lines = Lines(l_wire);
+		Check(!Contains(l_wire, "secret"), l_cmd + " to two channels is not sent in plaintext");
+		Check(l_lines.size() == 2 && l_lines[0].starts_with(l_cmd + " #ecb :+OK ") && l_lines[1].starts_with(l_cmd + " #cbc :+OK *"),
+			l_cmd + " uses the key and mode of each target");
+
+		l_wire = l_irc.Send("@label=1 " + l_cmd + " #ecb,#cbc :secret text");
+		l_lines = Lines(l_wire);
+		Check(l_lines.size() == 2 && !Contains(l_wire, "secret") && l_lines[1].starts_with("@label=1 " + l_cmd + " #cbc :+OK *"),
+			"tagged " + l_cmd + " to two channels");
+
+		// Empty names must not switch encryption off.
+		l_wire = l_irc.Send(l_cmd + " #ecb,,#cbc, :secret text");
+		Check(Lines(l_wire).size() == 2 && !Contains(l_wire, "secret"), l_cmd + " with empty names in the list");
+
+		// A target without a key keeps getting plaintext, the other one does not.
+		l_lines = Lines(l_irc.Send(l_cmd + " #ecb,#open :text"));
+		Check(l_lines.size() == 2 && l_lines[0].starts_with(l_cmd + " #ecb :+OK ") && l_lines[1] == l_cmd + " #open :text\r",
+			l_cmd + " to a channel with and one without a key");
+
+		const std::string l_plain = l_cmd + " #open,#other :text";
+		Check(l_irc.Send(l_plain) == l_plain + "\r\n", l_cmd + " without any key is unchanged");
+	}
+
+	// Key exchange notices stay readable, whatever the target list looks like.
+	for(const std::string l_text : {"DH1080_INIT abc CBC", "DH1080_FINISH abc", "DH1080_FINISH_cbc abc", "DHAEAD1_INIT abc"})
+	{
+		for(const std::string l_target : {"#ecb", "#ecb,#cbc"})
+		{
+			const std::string l_line = "NOTICE " + l_target + " :" + l_text;
+			Check(l_irc.Send(l_line) == l_line + "\r\n", l_line + " is not encrypted");
+		}
+	}
+
+	GetBlowIni()->SetInt(L"encrypt_notice", 0);
+	const std::string l_off = "NOTICE #ecb,#cbc :text";
+	Check(l_irc.Send(l_off) == l_off + "\r\n", "encrypt_notice=0 leaves notices alone");
+}
+
+
+int wmain(int argc, wchar_t** argv)
+{
+	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
+		|| !OSSL_PROVIDER_load(nullptr, UnicodeToCp(CP_UTF8, argv[1]).c_str()))
+	{
+		std::fputs("Could not load the OpenSSL providers.\n", stderr);
+		return 1;
+	}
+	DllMain(nullptr, DLL_PROCESS_ATTACH, nullptr);
+
+	WNDCLASSW l_class = {};
+	l_class.lpfnWndProc = MircWindow;
+	l_class.hInstance = ::GetModuleHandleW(nullptr);
+	l_class.lpszClassName = L"FakeMirc";
+	::RegisterClassW(&l_class);
+	s_mircWindow = ::CreateWindowW(l_class.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, l_class.hInstance, nullptr);
+
+	wchar_t l_path[MAX_PATH];
+	if(!s_mircWindow || !::GetFullPathNameW(L"legacy-lines.ini", MAX_PATH, l_path, nullptr))
+		return 1;
+	GetBlowIni()->SetIniPath(l_path);
+	SetKey("#ecb", "ecb-key");
+	SetKey("#cbc", "cbc:cbc-key");
+
+	TestNoticeTargets();
+
+	if(!s_failures)
+		std::puts("Legacy line tests passed.");
+	return s_failures ? 1 : 0;
+}
