@@ -830,7 +830,7 @@ static void TestNameMatrix()
 			l_noText(l_irc, "Next", "old nick " + l_name.mirc);
 
 			// The contact and channels, also as a script would send the bytes.
-			for(const std::string l_prefix : {"", "#", "&"})
+			for(const std::string l_prefix : {"", "#", "&", "+", "!"})
 			{
 				l_reset();
 				l_set(l_prefix + l_name.mirc);
@@ -919,6 +919,18 @@ static void TestNameKeys()
 		fish_aead::test::UsePeer(0);
 		const std::string l_shown = l_irc.Receive(":" + l_name.wire + "!e@h PRIVMSG me :" + l_frame);
 		Check(Contains(l_shown, " :[AEAD] hello\n"), "no_legacy=" + l_legacy + ": AEAD from " + l_name.mirc + ": " + l_shown);
+	}
+	// Channels that begin with "+" or "!".
+	for(const std::string l_channel : {"+zed", "!12345zed"})
+	{
+		WriteIni("[FiSH]\r\nno_legacy=1\r\n");
+		Connection l_irc(3003);
+		fish_aead::Key l_key{};
+		std::string l_frame;
+		fish_aead::test::UsePeer(1);
+		Check(GetBlowIni()->SetAeadKey("Net", l_channel, l_hex) && fish_aead::ParseKey(l_hex, l_key) && fish_aead::Seal(l_key, "hello", l_frame), "seal");
+		fish_aead::test::UsePeer(0);
+		Check(Contains(l_irc.Receive(":bob!b@h PRIVMSG " + l_channel + " :" + l_frame), " :[AEAD] hello\n"), "AEAD in " + l_channel);
 	}
 	// An entry in the code page, for example from another program. Text to the name of mIRC is not sent.
 	for(const std::string l_legacy : {"0", "1"})

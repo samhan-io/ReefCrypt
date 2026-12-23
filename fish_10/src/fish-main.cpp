@@ -451,12 +451,13 @@ static std::string AeadContact(const CBlowIni& a_ini, const std::string& a_netwo
 	if(!l_list && (l_channel.starts_with('#') || l_channel.starts_with('&')))
 		return std::string(l_channel);
 	std::vector<std::string> l_names;
-	if(l_list || a_target.find_first_of("@+%~") == 0)
+	if(l_list || a_target.find_first_of("@+%~!") == 0) // Channels can also begin with "+" or "!".
 	{
 		for(size_t l_start = 0, l_comma; l_start <= a_target.size(); l_start = l_comma + 1)
 		{
 			l_comma = std::min(a_target.find(',', l_start), a_target.size());
-			l_names.emplace_back(AeadTarget(a_target.substr(l_start, l_comma - l_start)));
+			l_names.emplace_back(a_target.substr(l_start, l_comma - l_start));
+			l_names.emplace_back(AeadTarget(l_names.back()));
 		}
 	}
 	l_names.push_back(std::move(a_sender));
