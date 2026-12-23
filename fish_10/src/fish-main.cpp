@@ -58,6 +58,20 @@ static std::string SocketServer(HANDLE a_socket)
 }
 
 
+// The names in a list of targets. Empty names and a colon in front, which servers reject, are left out.
+static std::vector<std::string> SplitTargets(std::string_view a_targets)
+{
+	std::vector<std::string> l_names;
+	for(size_t l_start = 0; (l_start = a_targets.find_first_not_of(",:", l_start)) != std::string_view::npos;)
+	{
+		const size_t l_end = std::min(a_targets.find(',', l_start), a_targets.size());
+		l_names.emplace_back(a_targets.substr(l_start, l_end - l_start));
+		l_start = l_end;
+	}
+	return l_names;
+}
+
+
 static std::string AeadNetworkName(const std::string& a_network)
 {
 	// mIRC filters the NETWORK token before exposing it to scripts as $network.
@@ -742,6 +756,14 @@ static std::string_view AeadTarget(std::string_view a_target)
 }
 
 
+// ":#chan" is not a valid target, but the server still reads the text behind it.
+static std::string_view WithoutColon(std::string_view a_targets)
+{
+	a_targets.remove_prefix(std::min(a_targets.find_first_not_of(':'), a_targets.size()));
+	return a_targets;
+}
+
+
 // AEAD v1 carries PRIVMSG only, so a topic set on an AEAD channel follows the legacy
 // settings. Unless those encrypt it, it would reach the server in plaintext: refuse it.
 static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_t a_cmdEnd, const CBlowIni& a_ini)
@@ -762,8 +784,11 @@ static char* OnOutgoingAeadTopic(HANDLE a_socket, std::string_view a_line, size_
 		return nullptr; // Clearing the topic reveals nothing.
 
 	const std::string l_channel(a_line.substr(l_chanStart, l_chanEnd - l_chanStart));
-	if(!a_ini.HasAeadKeyForTarget(l_channel))
+	const auto l_names = SplitTargets(l_channel);
+	if(std::none_of(l_names.begin(), l_names.end(), [&](const auto& a_name) { return a_ini.HasAeadKeyForTarget(a_name); }))
 		return nullptr;
+	if(l_names.size() != 1 || l_names.front() != l_channel)
+		return DropAeadMessage("topic not sent: unsupported IRC message format.");
 
 	// Same conditions as the legacy path below. An unreadable key or a broken alias
 	// makes that path refuse the line itself, so it never goes out in plaintext either.
@@ -792,7 +817,8 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(l_cmdEnd == std::string_view::npos)
 		return nullptr;
 	const auto l_cmd = l_line.substr(l_cmdStart, l_cmdEnd - l_cmdStart);
-	if(l_cmd.size() == 5 && !_strnicmp(l_cmd.data(), "TOPIC", 5))
+	// SATOPIC is the TOPIC of a server operator.
+	if((l_cmd.size() == 5 && !_strnicmp(l_cmd.data(), "TOPIC", 5)) || (l_cmd.size() == 7 && !_strnicmp(l_cmd.data(), "SATOPIC", 7)))
 		return OnOutgoingAeadTopic(a_socket, l_line, l_cmdEnd, a_ini);
 	const bool l_privmsg = l_cmd.size() == 7 && !_strnicmp(l_cmd.data(), "PRIVMSG", 7);
 	const bool l_notice = l_cmd.size() == 6 && !_strnicmp(l_cmd.data(), "NOTICE", 6);
@@ -802,7 +828,8 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(l_targetStart == std::string_view::npos)
 		return nullptr;
 	const size_t l_targetEnd = l_line.find(' ', l_targetStart);
-	const auto l_targets = l_line.substr(l_targetStart, l_targetEnd - l_targetStart);
+	const bool l_targetColon = l_line[l_targetStart] == ':';
+	const auto l_targets = WithoutColon(l_line.substr(l_targetStart, l_targetEnd - l_targetStart));
 
 	if(l_notice)
 	{
@@ -866,7 +893,7 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	if(!a_ini.GetBool(L"process_outgoing", true))
 		return l_reject("message blocked because outgoing encryption is disabled.");
 	const size_t l_bodyStart = l_line.find_first_not_of(' ', l_targetEnd);
-	if(!l_privmsg || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
+	if(!l_privmsg || l_targetColon || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
 		return l_reject("unsupported IRC message format.");
 	const bool l_hasColon = l_line[l_bodyStart] == ':';
 	const auto l_plaintext = l_line.substr(l_bodyStart + l_hasColon);
@@ -952,17 +979,13 @@ static char* OnOutgoingWallchops(HANDLE a_socket, std::string_view a_line, const
 	if(l_targetStart == std::string_view::npos)
 		return nullptr;
 	const std::string l_target(a_line.substr(l_targetStart, a_line.find_first_of(" \r\n", l_targetStart) - l_targetStart));
-	for(size_t l_start = 0, l_comma = 0; l_comma != std::string::npos; l_start = l_comma + 1)
+	for(const auto& l_name : SplitTargets(l_target))
 	{
-		l_comma = l_target.find(',', l_start);
-		const std::string l_name = l_target.substr(l_start, l_comma - l_start);
-		if(l_name.empty())
-			continue;
 		if(a_ini.GetBool(L"process_outgoing", true) && a_ini.GetBool(L"encrypt_notice", false)
 			&& NeedsEncryption(a_ini, a_socket, l_name))
 			return SuppressFailedEncryption(l_target, l_cmd + " cannot be encrypted. Use /notice @#channel instead");
 		if(a_ini.HasAeadKeyForTarget(std::string(AeadTarget(l_name))))
-			EchoToMirc("*** ReefCrypt AEAD: warning, " + l_cmd + " is not protected by AEAD.");
+			return DropAeadMessage((l_cmd + " not sent: it cannot be protected by AEAD.").c_str());
 	}
 	return nullptr;
 }
@@ -1038,7 +1061,7 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		l_cmd_type = CMD_NOTICE;
 	else if(!_strnicmp(l_afterTag, "CNOTICE ", 8))
 		l_cmd_type = CMD_CNOTICE;
-	else if(!_strnicmp(l_afterTag, "TOPIC ", 6))
+	else if(!_strnicmp(l_afterTag, "TOPIC ", 6) || !_strnicmp(l_afterTag, "SATOPIC ", 8))
 		l_cmd_type = CMD_TOPIC;
 	else
 		return nullptr;
@@ -1076,14 +1099,18 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 		return nullptr;
 
 	// check topic encryption setting:
-	if(l_cmd_type == CMD_TOPIC && !l_ini->GetSectionBool(l_networkName, l_target, L"encrypt_topic", false))
-	{
+	const auto l_encrypts = [&](const std::string& a_name) {
+		if(l_cmd_type != CMD_TOPIC || l_ini->GetSectionBool(l_networkName, a_name, L"encrypt_topic", false))
+			return true;
 		// Without a key on this network, the setting that belongs to the key of another one counts.
-		const bool l_turnedOff = !l_ini->GetSectionBool(l_networkName, l_target, L"encrypt_topic", true);
-		if(l_ini->HasNetworkKey(l_networkName, l_target) || (l_turnedOff && FindTargetKey(*l_ini, l_networkName, l_target).Exists())
-			|| !HasKeyElsewhere(*l_ini, l_target, true))
-			return nullptr;
-	}
+		const bool l_turnedOff = !l_ini->GetSectionBool(l_networkName, a_name, L"encrypt_topic", true);
+		return !l_ini->HasNetworkKey(l_networkName, a_name) && !(l_turnedOff && FindTargetKey(*l_ini, l_networkName, a_name).Exists())
+			&& HasKeyElsewhere(*l_ini, a_name, true);
+	};
+	// "#chan," and ":#chan" are not names with a key, but the server would still read the text.
+	const bool l_isList = l_target.find(',') != std::string::npos || l_target.front() == ':';
+	if(!l_isList && !l_encrypts(l_target))
+		return nullptr;
 
 	// don't encrypt key exchanges:
 	if((l_cmd_type == CMD_NOTICE || l_cmd_type == CMD_CNOTICE) && IsKeyExchangeNotice(l_message))
@@ -1104,16 +1131,12 @@ char* _OnOutgoingIRCLine(HANDLE a_socket, const char* a_line, size_t a_len)
 	}
 
 	// get blowfish key...
-	if(l_cmd_type != CMD_TOPIC && l_target.find(',') != std::string::npos)
+	if(l_isList)
 	{
 		// The injector splits lists for PRIVMSG and NOTICE only.
-		for(size_t l_start = 0, l_comma = 0; l_comma != std::string::npos; l_start = l_comma + 1)
-		{
-			l_comma = l_target.find(',', l_start);
-			const std::string l_name = l_target.substr(l_start, l_comma - l_start);
-			if(!l_name.empty() && NeedsEncryption(*l_ini, a_socket, l_name))
-				return SuppressFailedEncryption(l_target, "this command cannot be encrypted for several targets");
-		}
+		const auto l_names = SplitTargets(l_target);
+		if(std::any_of(l_names.begin(), l_names.end(), [&](const auto& a_name) { return l_encrypts(a_name) && NeedsEncryption(*l_ini, a_socket, a_name); }))
+			return SuppressFailedEncryption(l_target, "this command cannot be encrypted for this list of targets");
 		return nullptr;
 	}
 	if(PlainTextAllowed(*l_ini, a_socket, l_target))

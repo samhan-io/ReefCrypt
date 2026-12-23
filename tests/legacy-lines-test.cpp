@@ -357,7 +357,7 @@ static void TestAeadTargets()
 		Check(Unchanged(l_irc, "NOTICE " + l_target + " :DHAEAD1_INIT abc"), "AEAD: key exchange notice to " + l_target);
 	}
 	const size_t l_echoes = s_echoes.size();
-	Check(Unchanged(l_irc, "WALLCHOPS #aead :text") && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "not protected by AEAD"), "AEAD: WALLCHOPS has a warning");
+	Check(l_irc.Send("WALLCHOPS #aead :text").empty() && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "cannot be protected by AEAD"), "AEAD: WALLCHOPS is not sent");
 	CheckSent(l_irc, "NOTICE @#dual :secret", "NOTICE @#dual :", "dual-key", false);
 	Check(l_irc.Send("PRIVMSG #aead\rPRIVMSG #aead :secret").find("secret") == std::string::npos, "AEAD: second command after a CR");
 }
@@ -522,6 +522,42 @@ static void TestEmptySection()
 }
 
 
+// Lists with empty names, a colon in front of the target and SATOPIC reach the server too.
+static void TestOddTargets()
+{
+	const std::string l_key(64, 'a');
+	for(const bool l_named : {true, false})
+	{
+		// The empty section must not hide the ones after it.
+		WriteIni("[FiSH]\r\nno_legacy=1\r\nencrypt_notice=1\r\n[]\r\nx=1\r\n[Net:#c]\r\nkey=ckey\r\nencrypt_topic=1\r\n[Net:#quiet]\r\nkey=k\r\n");
+		Check(GetBlowIni()->SetAeadKey("Net", "#a", l_key), "store the AEAD key");
+		Connection l_irc(40, l_named ? ":srv 005 me NETWORK=Net :are supported" : "");
+		const std::string l_mode = l_named ? "" : "unknown network: ";
+		for(const std::string l_line : {"PRIVMSG #c,", "PRIVMSG ,#c", "PRIVMSG #x,#c", "NOTICE #c,", "NOTICE #x,#c", "NOTICE ,,#c,,"})
+		{
+			const std::string l_wire = l_irc.Send(l_line + " :secret");
+			Check(l_wire.find("#c :secret") == std::string::npos && l_wire.find("#c, :secret") == std::string::npos
+				&& (l_named ? l_wire.find(" #c :+OK ") != std::string::npos : l_wire.find("#c") == std::string::npos), l_mode + "encrypted or blocked: " + l_line + ": " + l_wire);
+		}
+		for(const std::string l_line : {"PRIVMSG :#c :secret", "NOTICE :#c :secret", "TOPIC #c, :secret", "TOPIC #c,#x :secret", "TOPIC #x,#c secret", "TOPIC :#c :secret", "TOPIC :#c secret",
+			"SATOPIC #c, :secret", "SATOPIC :#c :secret", "CPRIVMSG #c, #x :secret", "CPRIVMSG #c, :secret", "CNOTICE #c, #x :secret", "CNOTICE :#c :secret",
+			"WALLCHOPS #c :secret", "WALLCHOPS #c secret", "WALLCHOPS #c, :secret", "WALLCHOPS :#c :secret", "wallchops ,#c :secret", "WALLVOICES #c :secret"})
+			Check(Blocked(l_irc, l_line), l_mode + "blocked: " + l_line);
+		if(l_named)
+			CheckSent(l_irc, "SATOPIC #c :secret", "SATOPIC #c :", "ckey", false);
+		else
+			Check(Blocked(l_irc, "SATOPIC #c :secret"), l_mode + "blocked: SATOPIC #c");
+		for(const std::string l_line : {"TOPIC #a :secret", "TOPIC #a, :secret", "TOPIC ,#a secret", "TOPIC #x,#a :secret", "TOPIC :#a :secret", "SATOPIC #a :secret", "SATOPIC #a, :secret",
+			"WALLCHOPS #a :secret", "WALLCHOPS #a secret", "WALLCHOPS #a, :secret", "WALLCHOPS :#a :secret", "PRIVMSG :#a :secret", "PRIVMSG :#a secret", "CPRIVMSG #a, #x :secret"})
+			Check(l_irc.Send(l_line).empty(), l_mode + "AEAD, not sent: " + l_line);
+		Check(l_irc.Send("PRIVMSG #a :secret").find("secret") == std::string::npos, l_mode + "AEAD: a message");
+		for(const std::string l_line : {"TOPIC #x, :text", "TOPIC :#x :text", "TOPIC #quiet, :text", "SATOPIC #quiet :text", "SATOPIC #x :text", "PRIVMSG #x, :text", "PRIVMSG :#x :text", "PRIVMSG , :text",
+			"TOPIC , :text", "WALLCHOPS #x, :text", "TOPIC #c", "TOPIC :#c", "TOPIC #a,", "SATOPIC #a"})
+			Check(Unchanged(l_irc, l_line), l_mode + "unchanged: " + l_line);
+	}
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -553,6 +589,7 @@ int wmain(int argc, wchar_t** argv)
 	TestAeadTargets();
 	TestOtherNetwork();
 	TestEmptySection();
+	TestOddTargets();
 	TestKeyState();
 	TestUnauthenticatedMarks();
 

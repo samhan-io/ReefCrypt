@@ -908,6 +908,7 @@ try {
         foreach ($c in @('/onotice #ops hello', 'NOTICE @#ops :\+OK \*', 1), @('/omsg #ops hello', 'PRIVMSG @#ops :\+OK \*', 1), @('/notice +#ops hello', 'NOTICE \+#ops :\+OK \*', 1),
             @('/msg @#ops hello', 'PRIVMSG @#ops :\+OK \*', 1), @('/describe @#ops hello', 'PRIVMSG @#ops :\x01ACTION \+OK \*', 1), @('/msg #ops +picard', 'PRIVMSG #ops :\+OK \*', 1),
             @('/notice #ops DHello', 'NOTICE #ops :\+OK \*', 1), @('/raw PRIVMSG #ops', 'PRIVMSG #ops :\+OK \*', 1), @('/raw :Alice privmsg  #ops  :hello', '(?i)PRIVMSG +#ops +:\+OK \*', 0),
+            @('/raw PRIVMSG #ops, :hello', 'PRIVMSG #ops :\+OK \*', 1), @('/raw NOTICE ,#ops :hello', 'NOTICE #ops :\+OK \*', 1),
             @('/msg Carol@irc.example.org hello', 'PRIVMSG Carol@irc.example.org :\+OK ', 0), @('/raw NOTICE Carol,#ops :hello', 'NOTICE Carol :\+OK ', 0)) {
             $m = New-Marker 'form'; $w0 = @(Get-WireOut).Count; $from = @(Get-Events $B).Count
             [void](Invoke-Mc $A "$($c[0]) $m")
@@ -917,9 +918,12 @@ try {
             if ($w -match $c[1] -and $arrived) { Report PASS "$($c[0]) is encrypted" } else { Report FAIL "$($c[0]): arrived=$arrived, wire: $($w -join ' / ')" }
         }
         $m = New-Marker 'blocked'; $w0 = @(Get-WireOut).Count
-        foreach ($c in "/raw CNOTICE Carol,Dave #ops :hello $m", "/raw WALLCHOPS #ops :hello $m", "/raw PRIVMSG #ops hello $m") { [void](Invoke-Mc $A $c) }
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,INI_SetSectionBool,' + "$Net #ops encrypt_topic 1" + ')') -Eval)
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net #opsaead $('5a' * 32)" + ')') -Eval)
+        foreach ($c in 'CNOTICE Carol,Dave #ops :', 'WALLCHOPS #ops :', 'PRIVMSG #ops ', 'TOPIC #ops, :', 'TOPIC #ops,#x :', 'TOPIC :#ops :', 'SATOPIC #ops, :', 'CPRIVMSG #ops, #x :',
+            'TOPIC #opsaead, :', 'SATOPIC #opsaead :', 'WALLCHOPS #opsaead :', 'PRIVMSG :#opsaead :') { [void](Invoke-Mc $A "/raw ${c}hello $m") }
         Start-Sleep -Milliseconds 800
-        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (PRIVMSG|C?NOTICE|WALLCHOPS) ' })
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (C?PRIVMSG|C?NOTICE|WALLCHOPS|(SA)?TOPIC) ' })
         if (-not $w) { Report PASS 'lines that cannot be encrypted are not sent' } else { Report FAIL "on the wire: $($w -join ' / ')" }
     }
 
