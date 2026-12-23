@@ -6,6 +6,7 @@
 #include <openssl/provider.h>
 
 static int s_failures = 0;
+static wchar_t s_iniPath[MAX_PATH];
 static std::vector<std::string> s_echoes;
 
 static void Check(bool a_ok, const std::string& a_what)
@@ -183,6 +184,31 @@ static void TestKeyExchangeNotices()
 }
 
 
+static void TestPlainPrefix()
+{
+	Connection l_irc(8);
+	const auto l_set = [](const wchar_t* a_value) { ::WritePrivateProfileStringW(L"FiSH", L"plain_prefix", a_value, s_iniPath); };
+	const std::string l_head = "PRIVMSG #ecb :";
+	for(const wchar_t* l_value : {static_cast<const wchar_t*>(nullptr), L"\"+p \""})
+	{
+		l_set(l_value);
+		Check(PlainPrefix(*GetBlowIni()) == "+p ", "the default prefix keeps its space");
+		CheckSent(l_irc, l_head + "+picard secret", l_head, "ecb-key", false, "+picard secret");
+		CheckSent(l_irc, l_head + "+p", l_head, "ecb-key", false, "+p");
+		Check(l_irc.Send(l_head + "+p text") == l_head + "text\n", "the default prefix works");
+	}
+	for(const wchar_t* l_value : {L"", L"\"\""})
+	{
+		l_set(l_value);
+		CheckSent(l_irc, l_head + "+p secret", l_head, "ecb-key", false, "+p secret");
+	}
+	l_set(L"PLAIN");
+	Check(l_irc.Send(l_head + "PLAINtext") == l_head + "text\n", "a configured prefix is used as it is");
+	l_set(L"\"+p \"");
+	Check(GetBlowIni()->GetStringW(L"missing").empty() && GetBlowIni()->GetStringW(L"missing", L" x ") == L" x ", "other defaults keep their spaces");
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -200,15 +226,15 @@ int wmain(int argc, wchar_t** argv)
 	::RegisterClassW(&l_class);
 	s_mircWindow = ::CreateWindowW(l_class.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, l_class.hInstance, nullptr);
 
-	wchar_t l_path[MAX_PATH];
-	if(!s_mircWindow || !::GetFullPathNameW(L"legacy-lines.ini", MAX_PATH, l_path, nullptr))
+	if(!s_mircWindow || !::GetFullPathNameW(L"legacy-lines.ini", MAX_PATH, s_iniPath, nullptr))
 		return 1;
-	GetBlowIni()->SetIniPath(l_path);
+	GetBlowIni()->SetIniPath(s_iniPath);
 	SetKey("#ecb", "ecb-key");
 	SetKey("#cbc", "cbc:cbc-key");
 
 	TestNoticeTargets();
 	TestKeyExchangeNotices();
+	TestPlainPrefix();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");
