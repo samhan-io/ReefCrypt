@@ -4,6 +4,8 @@
 //   master-test <libcrypto-legacy.dll> [fish_10.dll]
 //   master-test prepare <libcrypto-legacy.dll> <folder>
 //   master-test old <libcrypto-legacy.dll> <folder of a release> <folder>
+//   master-test race <libcrypto-legacy.dll> <blow.ini> <part> <n> <name of an event>   (started by itself)
+//   master-test memory <libcrypto-legacy.dll> <blow.ini> <folder of fish_10.dll>   (started by itself)
 //   master-test crash <libcrypto-legacy.dll> <blow.ini> <set|unlock|change|remove> <step> <n>   (started by itself)
 #include "../fish_10/src/fish-main.cpp"
 #include "master_ids.h"
@@ -66,6 +68,21 @@ static void WriteAll(const std::wstring& a_path, const std::string& a_bytes)
 static bool FileExists(const std::wstring& a_path)
 {
 	return ::GetFileAttributesW(a_path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+// The copies that rewrites left.
+static std::vector<std::wstring> Copies(const std::wstring& a_path)
+{
+	std::vector<std::wstring> l_copies;
+	WIN32_FIND_DATAW l_data;
+	const HANDLE l_find = ::FindFirstFileW((a_path + L".reefcrypt-*").c_str(), &l_data);
+	if(l_find == INVALID_HANDLE_VALUE)
+		return l_copies;
+	do
+		l_copies.push_back(a_path.substr(0, a_path.rfind(L'\\') + 1) + l_data.cFileName);
+	while(::FindNextFileW(l_find, &l_data));
+	::FindClose(l_find);
+	return l_copies;
 }
 
 static std::string Replace(std::string a_text, const std::string& a_from, const std::string& a_to)
@@ -177,6 +194,59 @@ static void TestVectors()
 }
 
 
+/* ---- standing in for mIRC ---- */
+
+// Stands in for the mIRC main window and records the commands the DLL sends to it.
+static LRESULT CALLBACK MircWindow(HWND a_window, UINT a_message, WPARAM a_wParam, LPARAM a_lParam)
+{
+	if(a_message == WM_USER + 200)
+	{
+		wchar_t l_name[16];
+		swprintf_s(l_name, L"mIRC%d", static_cast<int>(a_lParam));
+		const HANDLE l_mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, l_name);
+		if(const void* l_view = l_mapping ? ::MapViewOfFile(l_mapping, FILE_MAP_READ, 0, 0, 0) : nullptr)
+		{
+			s_echoes.push_back(static_cast<const char*>(l_view));
+			::UnmapViewOfFile(l_view);
+		}
+		if(l_mapping)
+			::CloseHandle(l_mapping);
+		return 0;
+	}
+	return ::DefWindowProcW(a_window, a_message, a_wParam, a_lParam);
+}
+
+static const HANDLE Known = reinterpret_cast<HANDLE>(1), Unknown = reinterpret_cast<HANDLE>(2), Other = reinterpret_cast<HANDLE>(3);
+
+static std::string Result(char* a_result, const std::string& a_line)
+{
+	const std::string l_result = a_result ? a_result : a_line;
+	_FreeString(a_result);
+	return l_result;
+}
+
+static std::string Send(const std::string& a_line, HANDLE a_socket = Known)
+{
+	const std::string l_raw = a_line + "\r\n";
+	return Result(_OnOutgoingIRCLine(a_socket, l_raw.data(), l_raw.size()), l_raw);
+}
+
+static std::string Receive(const std::string& a_line)
+{
+	const std::string l_raw = a_line + "\r\n";
+	return Result(_OnIncomingIRCLine(Known, l_raw.data(), l_raw.size()), l_raw);
+}
+
+typedef int(__stdcall* MircFunction)(HWND, HWND, char*, char*, BOOL, BOOL);
+
+static std::string Export(MircFunction a_function, const std::string& a_data)
+{
+	std::vector<char> l_buffer(8192);
+	memcpy(l_buffer.data(), a_data.data(), a_data.size());
+	return a_function(nullptr, nullptr, l_buffer.data(), nullptr, FALSE, TRUE) == MIRC_RET_DATA_RETURN ? std::string(l_buffer.data()) : "<none>";
+}
+
+
 /* ---- files ---- */
 
 struct Expected
@@ -238,6 +308,12 @@ static std::vector<TestFile> TestFiles()
 	l_files.push_back({"UTF-16", Utf16(l_ansi), l_ansiKeys});
 	l_files.push_back({"[FiSH] at the end", l_contacts + l_options, l_keys});
 	l_files.push_back({"no [FiSH]", l_contacts, l_keys});
+	// Section names that are empty or appear twice, other line ends and spaces.
+	std::string l_unusual = "\n[FiSH]\nprocess_incoming=1\n\n[]\nx=1\n[ ]\n; key=x\n" + l_contacts + "[NET:#ECB]\nother=1\n\n\n[Net:last]\ndate=x\n  key  =   " + Wrapped("last secret") + "   \n; end\n";
+	for(size_t l_pos = 0; (l_pos = l_unusual.find("[Net:#aead]\r\n", l_pos)) != std::string::npos; l_pos += 5)
+		l_unusual.replace(l_pos + 11, 2, "\n");
+	l_files.push_back({"unusual lines", l_unusual, l_keys});
+	l_files.back().keys.push_back({"Net", "last", "last secret", false, ""});
 	// Keys in every form that people type or that old versions wrote.
 	TestFile l_plain{"plain keys", l_options + l_contacts + "[Net:p1]\r\nkey=plain secret\r\n[Net:p2]\r\nkey=cbc:plain cbc\r\n[Net:p3]\r\nkey=cbc:plain flag\r\ncbc=1\r\n"
 		"[Net:p4]\r\nkey = \" spaced \"\r\n[Net:p5]\r\naead_key=" + s_aeadHex + "\r\n[Net:p6]\r\nkey=" + Wrapped("cbc:wrapped prefix") + "\r\n[p7]\r\nkey=pl\xE4in\r\n[FISH]\r\nkey=ignored", l_keys, true, 1};
@@ -283,7 +359,7 @@ static void CheckProtected(const std::wstring& a_path, const TestFile& a_file, c
 	std::string l_text = ReadAll(a_path);
 	if(l_text.starts_with("\xFF\xFE"))
 		std::erase(l_text, '\0');
-	Check(!Contains(l_text, "key=+OK ") && !Contains(l_text, "key = ") && !Contains(l_text, s_aeadHex) && !Contains(l_text, "key=plain") && !Contains(l_text, "key=cbc:"), a_when + ": no open key is left");
+	Check(!Contains(l_text, "key=+OK ") && !Contains(l_text, "key = \"") && !Contains(l_text, s_aeadHex) && !Contains(l_text, "key=plain") && !Contains(l_text, "key=cbc:"), a_when + ": no open key is left");
 	Check(Contains(l_text, "master=1,65536,3,4,"), a_when + ": the master item is there");
 	Check(ReadAll(a_path).substr(0, 2) == a_file.text.substr(0, 2), a_when + ": the encoding is the same");
 }
@@ -351,7 +427,7 @@ static void TestLifeCycle()
 		if(!l_file.plain && l_file.name != "no [FiSH]")
 			Check(ReadAll(l_path) == l_file.text, "removing it restores the file byte for byte");
 		Check(!Contains(ReadAll(l_path), "+MP1"), "no protected key is left");
-		Check(!FileExists(l_path + L".new"), "no copy is left");
+		Check(Copies(l_path).empty(), "no copy is left");
 	}
 	s_context.clear();
 }
@@ -408,8 +484,13 @@ static TestFile StartFile(Operation a_operation)
 static bool OpensEverything(const std::wstring& a_path, const TestFile& a_file, const std::string& a_when)
 {
 	const CBlowIni l_ini(a_path);
-	Check(!FileExists(a_path + L".new"), a_when + ": the copy is removed at the next start");
 	const State l_state = l_ini.GetMasterState();
+	for(const auto& l_copy : Copies(a_path))
+	{
+		const auto l_text = ReadAll(l_copy);
+		Check(l_state == State::Off && (Contains(l_text, "+MP1 ") || Contains(l_text, "master=1")), a_when + ": the copy is removed at the next start, unless it is protected and blow.ini is not");
+		::DeleteFileW(l_copy.c_str());
+	}
 	if(l_state == State::Locked)
 	{
 		const bool l_old = l_ini.UnlockMaster(TypedPassword(s_password)).result == MasterResult::Ok;
@@ -444,7 +525,7 @@ static void TestInjectedFailures()
 			l_bytes[l_pos] = l_bytes[l_pos] == 'a' ? 'b' : 'a';
 			WriteAll(a_copy, l_bytes);
 			return true; }, true},
-		{"another line changes", [](const std::wstring& a_copy) { WriteAll(a_copy, Replace(ReadAll(a_copy), "encrypt_topic=1", "encrypt_topic=0")); return true; }, false},
+		{"another line changes", [](const std::wstring& a_copy) { WriteAll(a_copy, Replace(ReadAll(a_copy), "; a comment", "; another comment")); return true; }, false},
 	};
 	for(const auto& [l_name, l_operation] : s_operations)
 	{
@@ -455,10 +536,9 @@ static void TestInjectedFailures()
 				continue;
 			for(const auto& l_damage : l_damages)
 			{
-				// After the last check, only the disk itself could damage the copy.
-				if((!strcmp(l_step, "flush") || !strcmp(l_step, "swap")) && l_damage.name != l_damages[0].name && strcmp(l_damage.name, "the copy is gone"))
-					continue;
 				s_context = std::string(l_name) + ", " + l_step + ", " + l_damage.name;
+				// The keys are written with the whole text, so earlier damage to the text is gone then.
+				const bool l_repaired = !strcmp(l_step, "permissions") && l_operation != Operation::Change;
 				const std::wstring l_path = NewFile(l_file);
 				const CBlowIni l_ini(l_path);
 				s_failStep = l_step;
@@ -469,19 +549,21 @@ static void TestInjectedFailures()
 				const auto l_change = Run(l_ini, l_operation);
 				fish_master::test::s_step = nullptr;
 				Check(s_seen >= 1, "the step was reached");
-				if(l_operation == Operation::Unlock)
+				if(l_operation == Operation::Unlock && l_repaired && l_change.protectedKeys == 2)
+					Check(l_change.openKeys == 0 && ReadAll(l_path) != l_file.text, "protected");
+				else if(l_operation == Operation::Unlock)
 				{
 					// The keys themselves are unlocked, only the new protection failed.
 					Check(l_change.result == MasterResult::Ok && l_change.protectedKeys == 0 && l_change.openKeys == 2, "unlocked, and the open keys are reported");
 					CheckKeys(l_ini, l_file, "after the failure");
 				}
 				else if(l_change.result == MasterResult::Ok)
-					Check(l_damage.mayPass, "the failure is noticed");
+					Check(l_damage.mayPass || l_repaired, "the failure is noticed");
 				else
 					Check(l_change.result == MasterResult::File || l_change.result == MasterResult::Unreadable || l_change.result == MasterResult::Failed, "reported");
-				if(l_change.result != MasterResult::Ok || l_operation == Operation::Unlock)
+				if(l_change.result != MasterResult::Ok || (l_operation == Operation::Unlock && !l_change.protectedKeys))
 					Check(ReadAll(l_path) == l_file.text, "the file is untouched");
-				Check(!FileExists(l_path + L".new"), "the copy is deleted");
+				Check(Copies(l_path).empty(), "the copy is deleted");
 				OpensEverything(l_path, l_file, "after a restart");
 				// The operation works once the cause is gone.
 				if(l_change.result != MasterResult::Ok)
@@ -536,6 +618,365 @@ static void TestCrashes(const std::wstring& a_provider)
 		}
 		Check(l_crashes >= 7 && l_replaced == 1, "the child crashed at every step");
 	}
+	s_context.clear();
+}
+
+
+/* ---- several copies of mIRC with one blow.ini ---- */
+
+static HANDLE StartChild(const wchar_t* a_mode, const std::wstring& a_provider, const std::wstring& a_arguments)
+{
+	wchar_t l_self[MAX_PATH];
+	::GetModuleFileNameW(nullptr, l_self, MAX_PATH);
+	std::wstring l_command = L"\"" + std::wstring(l_self) + L"\" " + a_mode + L" \"" + a_provider + L"\" " + a_arguments;
+	STARTUPINFOW l_startup{sizeof(l_startup)};
+	PROCESS_INFORMATION l_process{};
+	Check(::CreateProcessW(nullptr, l_command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &l_startup, &l_process) != 0, "child started");
+	::CloseHandle(l_process.hThread);
+	return l_process.hProcess;
+}
+
+static DWORD EndOf(HANDLE a_process)
+{
+	DWORD l_code = 0;
+	Check(::WaitForSingleObject(a_process, 120000) == WAIT_OBJECT_0, "the child ends");
+	::GetExitCodeProcess(a_process, &l_code);
+	::CloseHandle(a_process);
+	return l_code;
+}
+
+// The key that a child stores for a contact of its own.
+static std::string RaceKey(const std::string& a_contact) { return "secret of " + a_contact; }
+constexpr int RaceKeys = 40, RaceTurns = 6;
+
+// Part of a race. All children start at the same moment.
+static int RaceChild(wchar_t** argv)
+{
+	const std::string l_part = UnicodeToCp(CP_ACP, argv[4]), l_number = UnicodeToCp(CP_ACP, argv[5]);
+	const HANDLE l_event = ::OpenEventW(SYNCHRONIZE, FALSE, argv[6]);
+	const CBlowIni l_ini(argv[3]);
+	const TypedPassword l_password(s_password), l_other(s_otherPassword);
+	fish_master::Argon2Available();
+	if(!l_event || ::WaitForSingleObject(l_event, 30000) != WAIT_OBJECT_0)
+		return 100;
+	if(l_part == "set")
+		return static_cast<int>(l_ini.SetMaster(l_number == "1" ? l_password : l_other).result);
+	if(l_part == "change")
+	{
+		if(l_ini.UnlockMaster(l_password).result == MasterResult::Ok)
+			return static_cast<int>(l_ini.ChangeMaster(l_password, TypedPassword(L"new password " + std::wstring(argv[5]))).result);
+		return static_cast<int>(MasterResult::WrongPassword);
+	}
+	if(l_part == "turn") // Turns the password on and off all the time.
+	{
+		int l_done = 0;
+		for(int i = 0; i < 200 && l_done < RaceTurns; ++i)
+		{
+			const auto l_result = i % 2 ? l_ini.RemoveMaster(l_password).result : l_ini.SetMaster(l_password).result;
+			l_done += l_result == MasterResult::Ok;
+			if(l_result == MasterResult::Unreadable || l_result == MasterResult::Damaged || l_result == MasterResult::Orphaned || l_result == MasterResult::WrongPassword)
+				return 110 + static_cast<int>(l_result);
+		}
+		return l_done == RaceTurns ? 0 : 101;
+	}
+	if(l_part == "write") // Stores keys, and only believes what it is told.
+	{
+		for(int i = 0; i < RaceKeys; ++i)
+		{
+			const std::string l_contact = "w" + l_number + "_" + std::to_string(i);
+			const DWORD l_start = ::GetTickCount();
+			while(!(i % 2 ? l_ini.SetAeadKey("Net", l_contact, s_aeadHex) : l_ini.WriteBlowKey("Net", l_contact, RaceKey(l_contact))))
+			{
+				if(::GetTickCount() - l_start > 60000)
+					return 102;
+				if(l_ini.GetMasterState() == State::Locked)
+					l_ini.UnlockMaster(l_password);
+			}
+		}
+		return 0;
+	}
+	if(l_part == "read") // A contact with a key never looks like one without.
+	{
+		const DWORD l_start = ::GetTickCount();
+		while(::GetTickCount() - l_start < 4000)
+		{
+			for(const std::string l_contact : {"#ecb", "linked", "oldnick"})
+			{
+				const auto l_key = FindTargetKey(l_ini, "Net", l_contact);
+				if(!l_key.Exists() || (!l_key.key.empty() && l_key.key != "ecb secret" && l_key.key != "cbc secret" && l_key.key != "global secret"))
+					return 103;
+			}
+			if(l_ini.GetAeadKey("Net", "#aead").empty() && !l_ini.HasAeadKeyForTarget("#aead"))
+				return 104;
+			if(l_ini.GetMasterState() == State::Orphaned)
+				return 105;
+		}
+		return 0;
+	}
+	return 107;
+}
+
+// Starts the parts together and returns their exit codes.
+static std::vector<DWORD> Race(const std::wstring& a_provider, const std::wstring& a_path, const std::vector<std::wstring>& a_parts)
+{
+	static int ls_race = 0;
+	const std::wstring l_name = L"ReefCryptRace" + std::to_wstring(::GetCurrentProcessId()) + L"_" + std::to_wstring(++ls_race);
+	const HANDLE l_event = ::CreateEventW(nullptr, TRUE, FALSE, l_name.c_str());
+	std::vector<HANDLE> l_children;
+	for(size_t i = 0; i < a_parts.size(); ++i)
+		l_children.push_back(StartChild(L"race", a_provider, L"\"" + a_path + L"\" " + a_parts[i] + L" " + std::to_wstring(i + 1) + L" " + l_name));
+	::Sleep(120 + ls_race % 5 * 10);
+	::SetEvent(l_event);
+	std::vector<DWORD> l_codes;
+	for(const HANDLE l_child : l_children)
+		l_codes.push_back(EndOf(l_child));
+	::CloseHandle(l_event);
+	return l_codes;
+}
+
+// No key is stored in the form of the other state.
+static void CheckForms(const std::wstring& a_path, const std::string& a_when)
+{
+	const std::string l_text = ReadAll(a_path);
+	const bool l_protected = Contains(l_text, "\nmaster=1,");
+	Check(!Contains(l_text, l_protected ? "key=+OK " : "+MP1 "), a_when + ": every key has the form of the file");
+	Check(Copies(a_path).empty(), a_when + ": no copy is left");
+}
+
+static void TestRaces(const std::wstring& a_provider)
+{
+	const TestFile l_open = TestFiles()[1], l_protected = StartFile(Operation::Remove);
+	constexpr DWORD Ok = static_cast<DWORD>(MasterResult::Ok);
+	int l_wins[2] = {};
+	for(int l_round = 0; l_round < 40; ++l_round)
+	{
+		s_context = "two set it, round " + std::to_string(l_round);
+		const std::wstring l_path = NewFile(l_open);
+		const auto l_codes = Race(a_provider, l_path, {L"set", L"set"});
+		Check((l_codes[0] == Ok) != (l_codes[1] == Ok), "exactly one is told that its password is set");
+		const int l_loser = l_codes[0] == Ok, l_winner = !l_loser;
+		++l_wins[l_winner];
+		Check(l_codes[l_loser] == static_cast<DWORD>(MasterResult::WrongState), "the other is told why not");
+		const CBlowIni l_ini(l_path);
+		Check(l_ini.UnlockMaster(TypedPassword(l_winner ? s_password : s_otherPassword)).result == MasterResult::WrongPassword
+			&& l_ini.UnlockMaster(TypedPassword(l_winner ? s_otherPassword : s_password)).result == MasterResult::Ok, "exactly that password opens the file");
+		CheckKeys(l_ini, l_open, "afterwards");
+		CheckForms(l_path, "afterwards");
+	}
+	for(int l_round = 0; l_round < 20; ++l_round)
+	{
+		s_context = "two change it, round " + std::to_string(l_round);
+		const std::wstring l_path = NewFile(l_protected);
+		const auto l_codes = Race(a_provider, l_path, {L"change", L"change"});
+		Check((l_codes[0] == Ok) != (l_codes[1] == Ok), "exactly one is told that its password is set");
+		const CBlowIni l_ini(l_path);
+		Check(l_ini.UnlockMaster(TypedPassword(L"new password " + std::to_wstring(l_codes[0] == Ok ? 1 : 2))).result == MasterResult::Ok, "exactly that password opens the file");
+		CheckKeys(l_ini, l_protected, "afterwards");
+		CheckForms(l_path, "afterwards");
+	}
+	for(int l_round = 0; l_round < 8; ++l_round)
+	{
+		s_context = "set and remove, two writers and a reader, round " + std::to_string(l_round);
+		TestFile l_file = l_open;
+		const std::wstring l_path = NewFile(l_file);
+		const auto l_codes = Race(a_provider, l_path, {L"turn", L"write", L"write", L"read"});
+		for(size_t i = 0; i < l_codes.size(); ++i)
+			CheckEqual(std::to_string(l_codes[i]), "0", "result of part " + std::to_string(i + 1));
+		for(const std::string l_writer : {"2", "3"})
+		{
+			for(int i = 0; i < RaceKeys; ++i)
+			{
+				const std::string l_contact = "w" + l_writer + "_" + std::to_string(i);
+				l_file.keys.push_back({"Net", l_contact, i % 2 ? "" : RaceKey(l_contact), false, i % 2 ? s_aeadHex : ""});
+			}
+		}
+		const CBlowIni l_ini(l_path);
+		if(l_ini.GetMasterState() != State::Off)
+			Check(l_ini.UnlockMaster(TypedPassword(s_password)).result == MasterResult::Ok, "the password opens the file");
+		CheckKeys(l_ini, l_file, "no key is lost");
+		CheckForms(l_path, "afterwards");
+	}
+	std::printf("Races: 40 rounds of two \"set\" (%d and %d wins), 20 of two \"change\", 8 of set and remove with writers and a reader.\n", l_wins[0], l_wins[1]);
+	s_context.clear();
+}
+
+
+static int s_blockedWrites = 0;
+
+// The same in a fixed order: at every step of a rewrite, somebody else wants to write.
+static void TestForcedOrder()
+{
+	CBlowIni::OnWriteBlocked = [] { ++s_blockedWrites; };
+	for(const auto& [l_name, l_operation] : s_operations)
+	{
+		const TestFile l_file = StartFile(l_operation);
+		for(const char* l_step : s_steps)
+		{
+			s_context = std::string(l_name) + ", another mIRC at " + l_step;
+			const std::wstring l_path = NewFile(l_file);
+			const CBlowIni l_ini(l_path);
+			static const CBlowIni* ls_other;
+			const CBlowIni l_other(l_path);
+			ls_other = &l_other;
+			s_failStep = l_step, s_failNumber = 1, s_seen = 0;
+			static std::string ls_seen;
+			ls_seen.clear();
+			s_failAction = [](const std::wstring&) {
+				std::thread([] {
+					CBlowIni::WriteLock l_write;
+					ls_other->LockForWriting(l_write, 50, false);
+					ls_seen = l_write ? "lock " : "";
+					bool l_cbc = false;
+					if(!ls_other->GetBlowKey("Net", "#ecb", l_cbc).empty() || ls_other->IsLocked())
+						ls_seen += "key ";
+				}).join();
+				return true;
+			};
+			fish_master::test::s_step = FailStep;
+			const auto l_change = Run(l_ini, l_operation);
+			fish_master::test::s_step = nullptr;
+			Check(l_change.result == MasterResult::Ok, "done");
+			if(s_seen)
+				CheckEqual(ls_seen, "key ", "nobody else can write, but reading works");
+			OpensEverything(l_path, l_file, "afterwards");
+		}
+	}
+
+	const TestFile l_file = StartFile(Operation::Unlock);
+	const std::wstring l_path = NewFile(l_file), l_offPath = NewFile(TestFiles()[1]);
+	const CBlowIni l_ini(l_path), l_locked(l_path), l_off(l_offPath);
+	Check(l_ini.UnlockMaster(TypedPassword(s_password)).result == MasterResult::Ok, "unlock");
+	WriteAll(l_path, l_file.text);
+	for(const bool l_abandoned : {false, true})
+	{
+		s_context = l_abandoned ? "abandoned mutex" : "mutex in use";
+		// The thread has the mutex of both files. Then it returns them, or ends without doing so.
+		const HANDLE l_ready = ::CreateEventW(nullptr, TRUE, FALSE, nullptr), l_end = ::CreateEventW(nullptr, TRUE, FALSE, nullptr);
+		std::thread l_thread([&] {
+			std::vector<CBlowIni::WriteLock*> l_held;
+			for(const auto* l_other : {new CBlowIni(l_path), new CBlowIni(l_offPath)})
+			{
+				auto* const l_write = new CBlowIni::WriteLock;
+				l_other->LockForWriting(*l_write);
+				Check(!!*l_write, "locked");
+				if(!l_abandoned)
+					l_held.push_back(l_write);
+			}
+			::SetEvent(l_ready);
+			::WaitForSingleObject(l_end, INFINITE);
+			for(auto* l_write : l_held)
+				delete l_write;
+		});
+		::WaitForSingleObject(l_ready, INFINITE);
+		if(!l_abandoned)
+		{
+			const std::string l_before = ReadAll(l_path);
+			s_blockedWrites = 0;
+			const DWORD l_start = ::GetTickCount();
+			Check(!l_ini.WriteBlowKey("Net", "x", std::string("secret")), "no key is written");
+			const DWORD l_time = ::GetTickCount() - l_start;
+			Check(l_time >= 2900 && l_time < 5000, "the time limit is kept: " + std::to_string(l_time));
+			Check(s_blockedWrites == 1, "the user is told once");
+			Check(!l_ini.SetAeadKey("Net", "x", s_aeadHex) && !l_ini.DeleteBlowKey("Net", "#ecb") && !l_ini.SetInt(L"x", 1) && !l_ini.SetString("x", "1"), "nothing else is written");
+			Check(l_ini.GetAeadKey("Net", "#aead") == s_aeadHex && !l_ini.IsLocked(), "reading works");
+			const auto l_unlocked = l_locked.UnlockMaster(TypedPassword(s_password));
+			Check(l_unlocked.result == MasterResult::Ok && l_unlocked.openKeys == 2, "unlocking works, and the open keys are reported");
+			Check(l_ini.ChangeMaster(TypedPassword(s_password), TypedPassword(s_otherPassword)).result == MasterResult::Busy && l_ini.RemoveMaster(TypedPassword(s_password)).result == MasterResult::Busy
+				&& l_off.SetMaster(TypedPassword(s_password)).result == MasterResult::Busy, "the operations say why they fail");
+			Check(ReadAll(l_path) == l_before, "the file is untouched");
+		}
+		::SetEvent(l_end);
+		l_thread.join();
+		Check(l_ini.WriteBlowKey("Net", "x", std::string("secret")), "afterwards, keys are written again");
+		::CloseHandle(l_ready);
+		::CloseHandle(l_end);
+	}
+	CBlowIni::OnWriteBlocked = nullptr;
+	s_context.clear();
+}
+
+
+// Every way to write the path of the same file leads to the same mutex.
+static void TestSpellings()
+{
+	s_context = "spellings of the path";
+	const std::wstring l_folder = s_folder + L"\\Folder with a long name", l_link = s_folder + L"\\junction", l_path = l_folder + L"\\long name of blow.ini";
+	::CreateDirectoryW(l_folder.c_str(), nullptr);
+	std::wstring l_upper = l_path, l_slashes = l_path;
+	std::ranges::replace(l_slashes, L'\\', L'/');
+	::CharUpperW(l_upper.data());
+	_wsystem((L"mklink /j \"" + l_link + L"\" \"" + l_folder + L"\" >nul").c_str());
+	std::vector<std::pair<std::string, std::wstring>> l_spellings = {{"upper case", l_upper}, {"slashes", l_slashes}, {"dots", l_folder + L"\\.\\..\\Folder with a long name\\long name of blow.ini"},
+		{"relative", L"files\\Folder with a long name\\long name of blow.ini"}, {"junction", l_link + L"\\long name of blow.ini"}, {"long path", L"\\\\?\\" + l_path}};
+	wchar_t l_drive[] = L"B:";
+	while(l_drive[0] <= L'Z' && ::GetDriveTypeW((std::wstring(l_drive) + L"\\").c_str()) != DRIVE_NO_ROOT_DIR)
+		++l_drive[0];
+	Check(::DefineDosDeviceW(0, l_drive, l_folder.c_str()) != 0, "a drive letter for the folder");
+	l_spellings.push_back({"subst", std::wstring(l_drive) + L"\\long name of blow.ini"});
+	for(const bool l_exists : {false, true})
+	{
+		if(l_exists)
+		{
+			WriteAll(l_path, TestFiles()[1].text);
+			wchar_t l_short[MAX_PATH] = {};
+			if(::GetShortPathNameW(l_path.c_str(), l_short, MAX_PATH) && l_path != l_short)
+				l_spellings.push_back({"short names", l_short});
+			if(_wsystem((L"mklink \"" + l_link + L".ini\" \"" + l_path + L"\" >nul 2>nul").c_str()) == 0)
+				l_spellings.push_back({"symbolic link", l_link + L".ini"});
+		}
+		const CBlowIni l_ini(l_path), l_different(l_folder + L"\\another.ini");
+		CBlowIni::WriteLock l_write;
+		l_ini.LockForWriting(l_write);
+		Check(!!l_write, "locked");
+		std::thread([&] {
+			for(const auto& [l_name, l_spelling] : l_spellings)
+			{
+				CBlowIni::WriteLock l_second;
+				CBlowIni(l_spelling).LockForWriting(l_second, 20, false);
+				Check(!l_second, l_name + (l_exists ? "" : ", no file yet"));
+			}
+			CBlowIni::WriteLock l_second;
+			l_different.LockForWriting(l_second, 20, false);
+			Check(!!l_second, "another file has its own mutex");
+		}).join();
+	}
+	::DefineDosDeviceW(DDD_REMOVE_DEFINITION, l_drive, nullptr);
+	::RemoveDirectoryW(l_link.c_str());
+	std::printf("Spellings of a path with one mutex:");
+	for(const auto& l_spelling : l_spellings)
+		std::printf(" %s,", l_spelling.first.c_str());
+	std::printf(" as expected.\n");
+	s_context.clear();
+}
+
+
+static void TestLargeFile()
+{
+	s_context = "3000 contacts";
+	TestFile l_file{"", "[FiSH]\r\nprocess_incoming=1\r\n", {}};
+	for(int i = 0; i < 3000; ++i)
+	{
+		const std::string l_contact = "nick" + std::to_string(i), l_key = "secret " + std::to_string(i);
+		l_file.text += "[Net:" + l_contact + "]\r\nkey=" + Wrapped(l_key) + "\r\ndate=01/01/2026\r\n" + (i % 3 ? "" : "aead_key=" + Wrapped(s_aeadHex) + "\r\n");
+		if(i % 100 == 0)
+			l_file.keys.push_back({"Net", l_contact, l_key, false, s_aeadHex});
+	}
+	for(auto& l_key : l_file.keys)
+		l_key.aead = std::stoi(l_key.contact.substr(4)) % 3 ? "" : s_aeadHex;
+	const std::wstring l_path = NewFile(l_file);
+	const CBlowIni l_ini(l_path);
+	DWORD l_times[2] = {};
+	for(const int i : {0, 1})
+	{
+		const DWORD l_start = ::GetTickCount();
+		const auto l_change = i ? l_ini.RemoveMaster(TypedPassword(s_password)) : l_ini.SetMaster(TypedPassword(s_password));
+		l_times[i] = ::GetTickCount() - l_start;
+		Check(l_change.result == MasterResult::Ok && l_change.protectedKeys == 4000, i ? "remove" : "set");
+		CheckKeys(l_ini, l_file, i ? "removed" : "set");
+		Check(l_times[i] < 20000, "not slower than it was: " + std::to_string(l_times[i]) + " ms");
+	}
+	Check(ReadAll(l_path) == l_file.text, "restored byte for byte");
+	std::printf("3000 contacts with 4000 keys: set %lu ms, remove %lu ms.\n", l_times[0], l_times[1]);
 	s_context.clear();
 }
 
@@ -597,16 +1038,11 @@ static void TestRealFailures()
 			OpensEverything(l_path, l_file, a_what);
 		};
 		l_try("read-only file", MasterResult::File, [](const auto& p) { ::SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_READONLY); },
-			[](const auto& p) { Check(!FileExists(p + L".new"), "no copy is left"); ::SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL); });
+			[](const auto& p) { Check(Copies(p).empty(), "no copy is left"); ::SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL); });
 		HANDLE l_handle = INVALID_HANDLE_VALUE;
 		l_try("file in use by another program", MasterResult::File,
 			[&](const auto& p) { l_handle = ::CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr); },
-			[&](const auto& p) { Check(!FileExists(p + L".new"), "no copy is left"); ::CloseHandle(l_handle); });
-		l_try("a folder with the name of the copy", MasterResult::Leftover, [](const auto& p) { ::CreateDirectoryW((p + L".new").c_str(), nullptr); },
-			[](const auto& p) { ::RemoveDirectoryW((p + L".new").c_str()); });
-		if(l_operation == Operation::Set)
-			l_try("a file of the user with the name of the copy", MasterResult::Leftover, [](const auto& p) { WriteAll(p + L".new", "[mine]\r\nkey=x\r\n"); },
-				[](const auto& p) { CheckEqual(ReadAll(p + L".new"), "[mine]\r\nkey=x\r\n", "the file of the user is kept"); CBlowIni l_restart(p); Check(FileExists(p + L".new"), "also at the next start"); ::DeleteFileW((p + L".new").c_str()); });
+			[&](const auto& p) { Check(Copies(p).empty(), "no copy is left"); ::CloseHandle(l_handle); });
 	}
 
 	s_context = "changed by somebody else";
@@ -756,12 +1192,143 @@ static void TestStorage()
 }
 
 
+// Protected keys, but the master line is gone: the other keys still work, and no key can be stored.
+static void TestOrphaned()
+{
+	const TestFile l_start = StartFile(Operation::Remove);
+	const size_t l_line = l_start.text.find("master=");
+	const std::string l_item = l_start.text.substr(l_line, l_start.text.find("\r\n", l_line) + 2 - l_line);
+	const auto l_ini = GetBlowIni();
+	for(const std::string l_left : {"", "master=\r\n"})
+	{
+		s_context = "orphaned, [" + l_left.substr(0, l_left.find('\r')) + "]";
+		const std::string l_open = "[Net:open]\r\nkey=" + Wrapped("open secret") + "\r\n[Net:#open]\r\nkey=" + Wrapped("cbc secret") + "\r\ncbc=1\r\n[Net:openaead]\r\naead_key=" + Wrapped(s_aeadHex)
+			+ "\r\n[Net:openlink]\r\nAlias=open\r\n[Other:#ecb]\r\nkey=" + Wrapped("open secret") + "\r\n[Net:nested]\r\nkey=" + Wrapped(s_vectorKey) + "\r\n";
+		TestFile l_file = l_start;
+		l_file.text = Replace(l_start.text, l_item, l_left) + l_open;
+		const std::wstring l_path = NewFile(l_file);
+		l_ini->SetIniPath(l_path);
+		s_engineRegistered = true;
+		for(const auto& [l_socket, l_network] : {std::pair<HANDLE, std::string>(Known, "Net"), {Other, "Other"}})
+		{
+			const std::string l_welcome = ":srv 005 me NETWORK=" + l_network + " :are supported by this server";
+			_OnIncomingIRCLine(l_socket, l_welcome.data(), l_welcome.size());
+		}
+		l_ini->SetInt(L"encrypt_notice", 1);
+		Check(l_ini->GetMasterState() == State::Orphaned && !l_ini->IsLocked() && !l_ini->CanStoreKeys(), "state");
+		CheckEqual(Export(FiSH_Master_Status, ""), "orphaned", "status");
+
+		CheckKeys(*l_ini, {"", "", {{"Net", "open", "open secret", false, ""}, {"Net", "#open", "cbc secret", true, ""}, {"Net", "openaead", "", false, s_aeadHex}, {"Net", "openlink", "open secret", false, ""}, {"Other", "#ecb", "open secret", false, ""}}}, "open keys");
+		for(const std::string l_target : {"open", "#open", "openlink"})
+			Check(Contains(Send("PRIVMSG " + l_target + " :secret words"), " :+OK ") && Contains(Send("NOTICE " + l_target + " :secret words"), " :+OK "), "encrypted for " + l_target);
+		Check(Contains(Send("PRIVMSG openaead :secret words"), " :+FISH-AEAD1 ") && Contains(Send("PRIVMSG #ecb :secret words", Other), " :+OK "), "encrypted with AEAD, and on another network");
+		CheckEqual(Send("PRIVMSG nobody :hello"), "PRIVMSG nobody :hello\r\n", "no key");
+
+		// Whatever the settings, nothing leaves in plaintext for the others.
+		for(const int l_enabled : {1, 0})
+		{
+			l_ini->SetInt(L"process_outgoing", l_enabled);
+			l_ini->SetInt(L"encrypt_notice", l_enabled);
+			for(const std::string l_target : {"#ecb", "#cbc", "#aead", "Both", "n[a]", "linked", "nested", "@#ecb", "nobody,#ecb", "#ecb,", ",#ecb"})
+			{
+				for(const std::string& l_text : {"PRIVMSG " + l_target + " :secret words", "PRIVMSG " + l_target + " :+p secret words", "NOTICE " + l_target + " :secret words", "TOPIC " + l_target + " :secret words", "SATOPIC " + l_target + " :secret words", "WALLCHOPS " + l_target + " :secret words"})
+				{
+					s_echoes.clear();
+					CheckEqual(Send(l_text), "", "[" + l_text + "] is not sent");
+					Check(s_echoes.size() == 1 && Contains(s_echoes[0], "has no master line. Restore that line from a backup, or remove this key"), "both remedies are named");
+				}
+				if(l_target != "linked") // The usual rule for Alias= without a network.
+					CheckEqual(Send("PRIVMSG " + l_target + " :secret words", Unknown), "", "nothing to " + l_target + " without a known network");
+			}
+		}
+		l_ini->SetInt(L"process_outgoing", 1);
+		CheckEqual(Export(FiSH_Master_Status, "blocked Net #ecb") + Export(FiSH_Master_Status, "blocked Net #aead") + Export(FiSH_Master_Status, "blocked Net open") + Export(FiSH_Master_Status, "blocked Net nobody") + Export(FiSH_Master_Status, "blocked - n[a]"), "11001", "blocked contacts");
+		CheckEqual(Receive(":Bob!u@h PRIVMSG #ecb :+OK abcdefghijkl"), ":Bob!u@h PRIVMSG #ecb :[LOCKED] +OK abcdefghijkl\n", "ciphertext is marked");
+		bool l_ok = false;
+		const auto l_list = l_ini->ListKeys(fish_aead_kx::VerifiedTag, l_ok);
+		for(const std::string l_entry : {"Net #ecb unreadable - -", "Net #aead - unreadable -", "Net open ECB - -"})
+			Check(std::ranges::count(l_list, l_entry) == 1, "[" + l_entry + "] is listed");
+
+		// No new key, and none of the four operations.
+		const std::string l_bytes = ReadAll(l_path);
+		Check(!l_ini->WriteBlowKey("Net", "x", std::string("secret")) && !l_ini->WriteBlowKey("Net", "open", std::string("secret")) && !l_ini->WriteBlowKey("Net", "#ecb", std::string("secret")) && !l_ini->SetAeadKey("Net", "x", s_aeadHex), "no key is written");
+		Check(l_ini->WriteBlowAlias("Net", "x", "open", false) == CBlowIni::AliasWriteResult::Error, "no /FiSH.usechankey");
+		CheckEqual(Export(FiSH_AeadKx_Start, "1 Net Bob 0"), "error locked", "no key exchange");
+		for(const auto l_operation : {Operation::Set, Operation::Unlock, Operation::Change, Operation::Remove})
+			Check(Run(*l_ini, l_operation).result == MasterResult::Orphaned, "no operation works");
+		Check(ReadAll(l_path) == l_bytes, "the file is untouched");
+
+		// A nick change copies the stored value as it is.
+		Export(FiSH_WriteAlias10, "Net nick1 #ecb nick");
+		Export(FiSH_WriteAlias10, "Net nick2 open nick");
+		CheckEqual(Export(FiSH_CopyAeadKey10, "Net nick3 #aead"), "ok", "nick change, AEAD");
+		Check(l_ini->IsKeyLocked("Net", "nick1") && l_ini->IsKeyLocked("Net", "nick3") && !l_ini->IsKeyLocked("Net", "nick2"), "the new nicks have the same keys");
+
+		// First remedy: the line comes back.
+		const std::string l_now = ReadAll(l_path);
+		WriteAll(l_path, l_left.empty() ? Replace(l_now, "[FiSH]\r\n", "[FiSH]\r\n" + l_item) : Replace(l_now, l_left, l_item));
+		Check(l_ini->GetMasterState() == State::Locked && l_ini->UnlockMaster(TypedPassword(s_password)).result == MasterResult::Ok, "unlock with the restored line");
+		CheckKeys(*l_ini, l_start, "restored");
+		// The line disappears while the keys are unlocked, as when an editor saves an old text.
+		WriteAll(l_path, l_now);
+		Check(l_ini->GetMasterState() == State::Orphaned && !l_ini->WriteBlowKey("Net", "x", std::string("secret")), "no key is written after the line disappeared");
+		CheckEqual(Send("PRIVMSG #ecb :+p secret words"), "", "not sent");
+
+		// Second remedy: the keys are removed. Then blow.ini has no protected key and works as before.
+		for(const std::string l_contact : {"#ecb", "#cbc", "Both", "zo\xEB", "oldnick", "nick1", "nested"})
+			Export(FiSH_DelKey10, "Net " + l_contact);
+		for(const std::string l_contact : {"#aead", "Both", "n[a]", "nick3"})
+			CheckEqual(Export(FiSH_DelAeadKey10, "Net " + l_contact), "ok", "remove the AEAD key of " + l_contact);
+		Check(l_ini->GetMasterState() == State::Off && l_ini->WriteBlowKey("Net", "#ecb", std::string("new secret")), "keys can be stored again");
+		CheckKeys(*l_ini, {"", "", {{"Net", "open", "open secret", false, ""}, {"Net", "#ecb", "new secret", false, ""}, {"Net", "nick2", "open secret", false, ""}}}, "afterwards");
+	}
+	s_context.clear();
+}
+
+
+// Files with a name like that of a copy.
+static void TestCopies()
+{
+	s_context = "copies";
+	const TestFile l_open = TestFiles()[1], l_protected = StartFile(Operation::Remove);
+	const std::wstring l_ours = L".reefcrypt-123-0123456789abcdef.tmp";
+	const auto l_kept = [](const std::wstring& a_file, const std::string& a_text) { const bool l_result = FileExists(a_file) && ReadAll(a_file) == a_text; ::DeleteFileW(a_file.c_str()); return l_result; };
+	for(const auto& l_file : {l_open, l_protected})
+	{
+		for(const std::wstring l_name : {L".new", L".tmp", L".reefcrypt-notes.tmp", L".reefcrypt-123-0123456789abcdeg.tmp", L".reefcrypt-123-0123456789abcdef0.tmp", L".reefcrypt--0123456789abcdef.tmp", L".reefcrypt-123-0123456789abcdef.tmp.bak"})
+		{
+			const std::wstring l_path = NewFile(l_file);
+			WriteAll(l_path + l_name, l_file.text);
+			const CBlowIni l_ini(l_path);
+			Check((l_ini.GetMasterState() != State::Off || l_ini.SetMaster(TypedPassword(s_password)).result == MasterResult::Ok) && l_kept(l_path + l_name, l_file.text), "a file of the user is kept: " + UnicodeToCp(CP_ACP, l_name));
+		}
+	}
+	struct Case { const char* name; std::string ini, copy; bool kept; };
+	const std::string l_noMaster = Replace(l_protected.text, "master=1,", "other=1,");
+	for(const auto& [l_name, l_text, l_copy, l_isKept] : {Case{"unprotected, copy unprotected", l_open.text, l_open.text, false}, {"unprotected, copy protected", l_open.text, l_protected.text, true},
+		{"unprotected, copy with protected keys only", l_open.text, l_noMaster, true}, {"protected, copy unprotected", l_protected.text, l_open.text, false}, {"protected, copy protected", l_protected.text, l_protected.text, false},
+		{"no master line, copy protected", l_noMaster, l_protected.text, true}, {"damaged master line, copy protected", Replace(l_protected.text, "master=1,", "master=2,"), l_protected.text, true}, {"empty copy", l_open.text, "", false}})
+	{
+		const std::wstring l_path = NewFile({"", l_text, {}});
+		WriteAll(l_path + l_ours, l_copy);
+		const CBlowIni l_ini(l_path);
+		Check(l_kept(l_path + l_ours, l_copy) == l_isKept, std::string("a leftover: ") + l_name);
+	}
+	const std::wstring l_path = NewFile(l_open);
+	WriteAll(l_path + l_ours, l_open.text);
+	::DeleteFileW(l_path.c_str());
+	const CBlowIni l_ini(l_path);
+	Check(l_kept(l_path + l_ours, l_open.text), "without blow.ini, a copy stays");
+	s_context.clear();
+}
+
+
 static void TestDamagedFiles()
 {
 	const TestFile l_file = StartFile(Operation::Remove);
 	const size_t l_line = l_file.text.find("master=");
 	const std::string l_item = l_file.text.substr(l_line, l_file.text.find("\r\n", l_line) + 2 - l_line);
-	const std::string l_cases[][2] = {{"no master item", ""}, {"empty master item", "master=\r\n"}, {"damaged master item", "master=1,2,3\r\n"},
+	const std::string l_cases[][2] = {{"damaged master item", "master=1,2,3\r\n"},
 		{"cut master item", l_item.substr(0, 60) + "\r\n"}, {"password typed as the master item", "master=hunter2hunter2\r\n"}};
 	for(const auto& l_case : l_cases)
 	{
@@ -848,56 +1415,48 @@ static void TestDamagedFiles()
 }
 
 
-/* ---- IRC lines ---- */
+/* ---- IRC lines while the keys are locked ---- */
 
-// Stands in for the mIRC main window and records the commands the DLL sends to it.
-static LRESULT CALLBACK MircWindow(HWND a_window, UINT a_message, WPARAM a_wParam, LPARAM a_lParam)
+// Without a master password: target lists that are not quite right, and an empty section name.
+static void TestTargets()
 {
-	if(a_message == WM_USER + 200)
+	const auto l_ini = GetBlowIni();
+	const std::string l_contacts = "[Net:#ecb]\r\nkey=" + Wrapped("ecb secret") + "\r\nencrypt_topic=1\r\n[Net:#notopic]\r\nkey=" + Wrapped("ecb secret") + "\r\n[Net:#aead]\r\naead_key=" + Wrapped(s_aeadHex) + "\r\n[Net:Bob]\r\naead_key=" + Wrapped(s_aeadHex) + "\r\n[Net:other]\r\nkey=" + Wrapped("other secret") + "\r\n";
+	for(const std::string l_empty : {"", "[]\r\nx=1\r\n", "[]\r\n[]\r\n[ ]\r\n"})
 	{
-		wchar_t l_name[16];
-		swprintf_s(l_name, L"mIRC%d", static_cast<int>(a_lParam));
-		const HANDLE l_mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, l_name);
-		if(const void* l_view = l_mapping ? ::MapViewOfFile(l_mapping, FILE_MAP_READ, 0, 0, 0) : nullptr)
+		s_context = "targets, [" + l_empty.substr(0, 2) + "]";
+		const std::wstring l_path = NewFile({"", "[FiSH]\r\nencrypt_notice=1\r\nencrypt_action=1\r\n" + l_empty + l_contacts, {}});
+		l_ini->SetIniPath(l_path);
+		s_engineRegistered = true;
+		const std::string l_welcome = ":srv 005 me NETWORK=Net :are supported by this server";
+		_OnIncomingIRCLine(Known, l_welcome.data(), l_welcome.size());
+		for(const std::string l_target : {"#ecb,", ",#ecb", "#open,#ecb", "#open,,#ecb", ":#ecb", "#aead,", ",#aead", ":#aead"})
 		{
-			s_echoes.push_back(static_cast<const char*>(l_view));
-			::UnmapViewOfFile(l_view);
+			for(const std::string& l_line : {"PRIVMSG " + l_target + " :secret words", "PRIVMSG " + l_target + " :\x01""ACTION secret words\x01", "NOTICE " + l_target + " :secret words", "TOPIC " + l_target + " :secret words", "SATOPIC " + l_target + " :secret words", "CPRIVMSG " + l_target + " #open :secret words", "CNOTICE " + l_target + " #open :secret words", "WALLCHOPS " + l_target + " :secret words"})
+			{
+				const auto l_wire = Send(l_line);
+				Check(!Contains(l_wire, "secret words"), "[" + l_line + "] does not leave in plaintext");
+			}
 		}
-		if(l_mapping)
-			::CloseHandle(l_mapping);
-		return 0;
+		Check(Contains(Send("TOPIC #ecb :secret words"), "TOPIC #ecb :+OK ") && Contains(Send("SATOPIC #ecb :secret words"), "SATOPIC #ecb :+OK "), "topics are encrypted");
+		for(const std::string l_line : {"TOPIC #notopic :hello", "TOPIC #notopic, :hello", "TOPIC #open,#notopic :hello", "SATOPIC #notopic :hello", "PRIVMSG #open, :hello", "TOPIC #ecb,", "TOPIC #ecb, :"})
+			CheckEqual(Send(l_line), l_line + "\r\n", "[" + l_line + "] is sent as before");
+
+		// The network is not known yet, or the name is written in another way.
+		for(const std::string l_target : {"#aead", "Bob", "bob", "#AEAD"})
+		{
+			for(const std::string l_command : {"PRIVMSG ", "NOTICE ", "TOPIC "})
+				CheckEqual(Send(l_command + l_target + " :secret words", Unknown), "", l_command + l_target + " without a known network");
+			CheckEqual(Export(FiSH_HasAeadKey10, l_target), "1", l_target + " has an AEAD key");
+			CheckEqual(Export(FiSH_KeyState10, "- " + l_target), "aead", "state of " + l_target);
+		}
+		CheckEqual(Export(FiSH_KeyState10, "- other"), "legacy", "the last section is found");
+		CheckEqual(Export(FiSH_ListKeys10, "count"), "5", "all contacts are listed");
+		const std::string l_before = ReadAll(l_path);
+		Check(l_ini->SetMaster(TypedPassword(s_password)).protectedKeys == 5 && !Contains(ReadAll(l_path), "key=+OK "), "all keys are protected");
+		Check(l_ini->RemoveMaster(TypedPassword(s_password)).protectedKeys == 5 && ReadAll(l_path) == l_before, "and restored");
 	}
-	return ::DefWindowProcW(a_window, a_message, a_wParam, a_lParam);
-}
-
-static const HANDLE Known = reinterpret_cast<HANDLE>(1), Unknown = reinterpret_cast<HANDLE>(2);
-
-static std::string Result(char* a_result, const std::string& a_line)
-{
-	const std::string l_result = a_result ? a_result : a_line;
-	_FreeString(a_result);
-	return l_result;
-}
-
-static std::string Send(const std::string& a_line, HANDLE a_socket = Known)
-{
-	const std::string l_raw = a_line + "\r\n";
-	return Result(_OnOutgoingIRCLine(a_socket, l_raw.data(), l_raw.size()), l_raw);
-}
-
-static std::string Receive(const std::string& a_line)
-{
-	const std::string l_raw = a_line + "\r\n";
-	return Result(_OnIncomingIRCLine(Known, l_raw.data(), l_raw.size()), l_raw);
-}
-
-typedef int(__stdcall* MircFunction)(HWND, HWND, char*, char*, BOOL, BOOL);
-
-static std::string Export(MircFunction a_function, const std::string& a_data)
-{
-	std::vector<char> l_buffer(8192);
-	memcpy(l_buffer.data(), a_data.data(), a_data.size());
-	return a_function(nullptr, nullptr, l_buffer.data(), nullptr, FALSE, TRUE) == MIRC_RET_DATA_RETURN ? std::string(l_buffer.data()) : "<none>";
+	s_context.clear();
 }
 
 
@@ -927,7 +1486,8 @@ static void TestLines()
 	Export(FiSH_Master_Lock, "");
 
 	const std::vector<std::string> l_keyed = {"#ecb", "#cbc", "#aead", "Both", "both", "n[a]", "n{a}", "linked", "gone", "hand", "zo\xEB", "oldnick", "@#ecb", "+#aead", "@+#cbc", "&#ecb", "@#op",
-		"Both@srv.net", "Both!u@h", "aeadelse", "#open,#ecb", "#aead,#open"};
+		"Both@srv.net", "Both!u@h", "aeadelse", "#open,#ecb", "#aead,#open",
+		"#ecb,", ",#ecb", "#ecb,,", "#open,,#ecb", "#aead,", ",,#aead,", "linked,"};
 	const auto l_secret = [](const std::string& a_wire) { return Contains(a_wire, "secret words"); };
 	for(const std::string l_settings : {"", "encrypt_notice", "encrypt_action", "process_outgoing", "aead_notice"})
 	{
@@ -1031,9 +1591,7 @@ static void TestLines()
 	CheckEqual(Export(FiSH_GetKey10, "Net #cbc"), "cbc:cbc secret", "keys can be shown as before");
 
 	s_context = "damaged";
-	const std::string l_text = ReadAll(l_path);
-	const size_t l_line = l_text.find("master=");
-	WriteAll(l_path, l_text.substr(0, l_line) + l_text.substr(l_text.find("\r\n", l_line) + 2));
+	WriteAll(l_path, Replace(ReadAll(l_path), "master=1,", "master=2,"));
 	CheckEqual(Export(FiSH_Master_Status, ""), "damaged", "status");
 	s_echoes.clear();
 	CheckEqual(Send("PRIVMSG #ecb :+p secret words"), "", "not sent");
@@ -1332,6 +1890,134 @@ static int OldRelease(wchar_t** argv)
 }
 
 
+/* ---- what stays in the memory of the real DLL ---- */
+
+// The keys that TestMemory looks for, with every byte inverted.
+static std::vector<std::string> MemoryKeys(const std::wstring& a_path)
+{
+	std::vector<std::string> l_keys(1);
+	for(const char l_char : ReadAll(a_path))
+	{
+		if(l_char == '\n')
+			l_keys.emplace_back();
+		else
+			l_keys.back() += l_char;
+	}
+	l_keys.pop_back();
+	return l_keys;
+}
+
+// master-test memory: uses keys in the ways that mIRC does, locks them, and searches this process.
+static int MemoryChild(wchar_t** argv)
+{
+	const Release l_dll(argv[4]);
+	if(!l_dll.engine)
+		return 1;
+	const std::wstring l_path = argv[3];
+	const auto l_keys = MemoryKeys(l_path + L".keys");
+	const auto l_dialog = reinterpret_cast<MircFunction>(reinterpret_cast<void*>(::GetProcAddress(l_dll.module, "FiSH_Master_Dialog")));
+	l_dll.Call("FiSH_SetIniPath", UnicodeToCp(CP_UTF8, l_path));
+	l_dll.Line(false, ":srv 005 me NETWORK=Net :are supported by this server");
+	{
+		std::thread l_thread([&] { CheckEqual(Export(l_dialog, "unlock"), "ok 0 0", "unlock"); });
+		const HWND l_window = WaitForDialog();
+		Type(l_window, IDC_MASTER_PASSWORD, Inverted("zebra") + Inverted(" crossing 1968"));
+		Press(l_window, IDOK);
+		l_thread.join();
+	}
+	int l_used = 0;
+	const auto l_use = [&](bool a_locked) {
+		for(int i = 0; i < 20; ++i)
+		{
+			for(const std::string l_target : {"short", "long", "cbc", "aead", "linked"})
+			{
+				for(const std::string l_command : {"PRIVMSG ", "NOTICE ", "TOPIC "})
+				{
+					const std::string l_wire = l_dll.Line(true, l_command + l_target + " :hello there");
+					const auto l_text = l_wire.find(" :+");
+					if(l_text == l_wire.npos)
+						continue;
+					++l_used;
+					l_dll.Line(false, ":" + l_target + "!u@h " + l_command + "me " + l_wire.substr(l_text + 1));
+				}
+			}
+			l_dll.Call("FiSH_AeadVerify", "Net aead");
+			l_dll.Call("FiSH_HasAeadKey10", "aead");
+			l_dll.Call("FiSH_ListKeys10", "count");
+			if(!a_locked)
+			{
+				l_dll.Call("FiSH_GetKey10", "Net long hex");
+				l_dll.Call("FiSH_WriteAlias10", "Net copy" + std::to_string(i) + " long nick");
+				l_dll.Call("FiSH_CopyAeadKey10", "Net copy" + std::to_string(i) + " aead");
+			}
+		}
+	};
+	const auto l_count = [&](const char* a_when) {
+		int l_total = 0;
+		for(size_t i = 0; i < l_keys.size(); ++i)
+		{
+			const int l_found = CountInMemory(l_keys[i]);
+			if(l_found)
+				std::printf("%s: key %zu is found %d times\n", a_when, i, l_found);
+			l_total += l_found;
+		}
+		return l_total;
+	};
+	l_use(false);
+	Check(l_used > 100, "keys were used");
+	{
+		// The search works: it finds a key that is in use.
+		std::string l_key = l_keys[1];
+		for(char& l_char : l_key)
+			l_char = static_cast<char>(~l_char);
+		Check(CountInMemory(l_keys[1]) >= 1, "the search finds a key");
+		OPENSSL_cleanse(l_key.data(), l_key.size());
+	}
+	l_dll.Call("FiSH_Master_Lock", "");
+	CheckEqual(std::to_string(l_count("locked")), "0", "keys in memory after locking");
+	l_use(true);
+	CheckEqual(std::to_string(l_count("used while locked")), "0", "keys in memory later");
+
+	// mIRC unloads the DLL while the dialog is open.
+	s_context = "unload";
+	std::string l_result;
+	std::thread l_thread([&] { l_result = Export(l_dialog, "unlock"); });
+	const HWND l_window = WaitForDialog();
+	Check(l_window != nullptr, "the dialog is open");
+	reinterpret_cast<int(__stdcall*)(int)>(reinterpret_cast<void*>(::GetProcAddress(l_dll.module, "UnloadDll")))(0);
+	::FreeLibrary(l_dll.module);
+	l_thread.join();
+	CheckEqual(l_result, "cancelled", "the dialog is closed");
+	Check(!::IsWindow(l_window), "its window is gone");
+	Check(::GetModuleHandleW((std::wstring(argv[4]) + L"\\fish_10.dll").c_str()) != nullptr, "the DLL stays in memory");
+	return s_failures ? 1 : 0;
+}
+
+static void TestMemory(const std::wstring& a_provider, const std::wstring& a_dll)
+{
+	s_context = "memory";
+	const std::string l_keys[] = {"q7Zp-kW2x", "Vq8LongKeyWith40Characters_0123456789xyz", "cbcKey+9fJ3mQ7uTz", "c0ffee1234567890a1b2c3d4e5f60718293a4b5c6d7e8f901122334455667788"};
+	TestFile l_file{"", "[FiSH]\r\nencrypt_notice=1\r\n[Net:short]\r\nkey=" + Wrapped(l_keys[0]) + "\r\nencrypt_topic=1\r\n[Net:long]\r\nkey=" + Wrapped(l_keys[1]) + "\r\n[Net:cbc]\r\nkey=" + Wrapped(l_keys[2])
+		+ "\r\ncbc=1\r\n[Net:aead]\r\naead_key=" + Wrapped(l_keys[3]) + "\r\n[Net:linked]\r\nAlias=cbc\r\n", {}};
+	const std::wstring l_path = NewFile(l_file);
+	Check(CBlowIni(l_path).SetMaster(TypedPassword(L"zebra crossing 1968")).result == MasterResult::Ok, "set");
+	std::string l_list, l_raw, l_hex;
+	for(const auto& l_key : l_keys)
+		l_list += Inverted(l_key) + "\n";
+	for(size_t i = 0; i < 64; i += 2)
+		l_raw += static_cast<char>(std::stoi(l_keys[3].substr(i, 2), nullptr, 16));
+	for(const unsigned char l_byte : l_keys[1])
+	{
+		char l_digits[3];
+		sprintf_s(l_digits, "%02x", l_byte);
+		l_hex += l_digits;
+	}
+	WriteAll(l_path + L".keys", l_list + Inverted(l_raw) + "\n" + Inverted(l_hex) + "\n");
+	CheckEqual(std::to_string(EndOf(StartChild(L"memory", a_provider, L"\"" + l_path + L"\" \"" + a_dll.substr(0, a_dll.find_last_of(L"\\/")) + L"\""))), "0", "the child finds nothing, see above");
+	s_context.clear();
+}
+
+
 // The file that OldRelease starts from.
 static int PrepareOld(wchar_t** argv)
 {
@@ -1343,13 +2029,17 @@ static int PrepareOld(wchar_t** argv)
 
 int wmain(int argc, wchar_t** argv)
 {
-	const bool l_crash = argc == 7 && !wcscmp(argv[1], L"crash");
+	const bool l_crash = argc == 7 && !wcscmp(argv[1], L"crash"), l_race = argc == 7 && !wcscmp(argv[1], L"race"), l_memory = argc == 5 && !wcscmp(argv[1], L"memory");
 	const bool l_old = argc == 5 && !wcscmp(argv[1], L"old"), l_prepare = argc == 4 && !wcscmp(argv[1], L"prepare");
-	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default") || !OSSL_PROVIDER_load(nullptr, UnicodeToCp(CP_ACP, argv[l_crash || l_old || l_prepare ? 2 : 1]).c_str()))
+	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default") || !OSSL_PROVIDER_load(nullptr, UnicodeToCp(CP_ACP, argv[l_crash || l_race || l_memory || l_old || l_prepare ? 2 : 1]).c_str()))
 		return 1;
 	DllMain(nullptr, DLL_PROCESS_ATTACH, nullptr);
 	if(l_crash)
 		return CrashChild(argv);
+	if(l_race)
+		return RaceChild(argv);
+	if(l_memory)
+		return MemoryChild(argv);
 	if(l_old)
 		return OldRelease(argv);
 	if(l_prepare)
@@ -1373,12 +2063,22 @@ int wmain(int argc, wchar_t** argv)
 	TestLifeCycle();
 	TestStorage();
 	TestDamagedFiles();
+	TestOrphaned();
+	TestCopies();
 	TestInjectedFailures();
 	TestCrashes(argv[1]);
+	TestForcedOrder();
+	TestSpellings();
+	TestRaces(argv[1]);
+	TestLargeFile();
 	TestRealFailures();
+	TestTargets();
 	TestLines();
 	if(argc > 2)
+	{
+		TestMemory(argv[1], argv[2]);
 		TestDialog(argv[2]);
+	}
 
 	if(s_failures)
 		std::printf("%d of %d checks failed.\n", s_failures, s_checks);

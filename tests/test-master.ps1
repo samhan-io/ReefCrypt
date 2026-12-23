@@ -32,6 +32,8 @@ try {
     if ($LASTEXITCODE) { throw 'The master password test did not compile.' }
     Copy-Item -LiteralPath "$repo\lib\libcrypto-3.dll" -Destination $temp.FullName
     Copy-Item -LiteralPath "$repo\lib\libcrypto-legacy.dll" -Destination $temp.FullName
+    & cl.exe /nologo /EHsc /LD "/I$repo\src" /Fe:fish_inject.dll "$PSScriptRoot\compat\inject-stub.cpp"
+    if ($LASTEXITCODE) { throw 'The injector stub did not compile.' }
     $arguments = @((Join-Path $temp.FullName 'libcrypto-legacy.dll'))
     if ($dll) { $arguments += $dll }
     else { Write-Warning "No fish_10.dll in $FishDir`: the dialog is not tested." }
@@ -39,8 +41,6 @@ try {
     if ($LASTEXITCODE) { throw 'The master password test failed.' }
 
     if ($OldRelease -and $dll) {
-        & cl.exe /nologo /EHsc /LD "/I$repo\src" /Fe:fish_inject.dll "$PSScriptRoot\compat\inject-stub.cpp"
-        if ($LASTEXITCODE) { throw 'The injector stub did not compile.' }
         $folders = @{ old = (Resolve-Path -LiteralPath $OldRelease).Path; new = Split-Path -Parent $dll }
         $output = @{}
         New-Item -ItemType Directory -Path protected | Out-Null
