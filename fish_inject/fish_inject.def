@@ -4,5 +4,6 @@ EXPORTS
 	_callMe
 	RegisterEngine
 	UnregisterEngine
+	IsWebSocketConnection
 	InjectDebugInfo
 	FiSH_GetInjectVersion

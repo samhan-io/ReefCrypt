@@ -1,5 +1,9 @@
 // Outgoing and incoming legacy (ECB/CBC) lines, driven through the real socket class and
 // engine list of fish_inject, with the engine of fish_10 compiled in.
+#include "targetver.h"
+#include "fish-inject-engine.h"
+#undef FISH_INJECT_ENGINE_DLLNAME
+#define FISH_INJECT_ENGINE_DLLNAME nullptr // This program stands in for fish_inject.dll.
 #include "../fish_10/src/fish-main.cpp"
 #include "inject-socket.h"
 #include <cstdio>
@@ -38,6 +42,10 @@ static LRESULT CALLBACK MircWindow(HWND a_window, UINT a_message, WPARAM a_wPara
 	}
 	return ::DefWindowProcW(a_window, a_message, a_wParam, a_lParam);
 }
+
+
+static HANDLE s_webSocket;
+extern "C" __declspec(dllexport) int IsWebSocketConnection(HANDLE a_socket) { return a_socket == s_webSocket; }
 
 
 class Connection
@@ -625,6 +633,56 @@ static void TestPlainPrefix()
 }
 
 
+// Lines of a connection with ws: or wss:, where a changed line is not sent. Runs last because of its keys.
+static void TestWebSocket()
+{
+	Connection l_irc(20);
+	s_webSocket = reinterpret_cast<HANDLE>(20);
+	Check(GetBlowIni()->SetAeadKey("Net", "#aead", std::string(64, 'a')) && GetBlowIni()->SetAeadKey("Other", "#elsewhere", std::string(64, 'a')), "store AEAD keys");
+	SetKey("#ecb", "ecb-key");
+	SetKey("#cbc", "cbc:cbc-key");
+	SetKey("Bob", "bob-key");
+
+	for(const int l_encrypt : {0, 1})
+	{
+		for(const wchar_t* l_setting : {L"encrypt_notice", L"encrypt_action"})
+			GetBlowIni()->SetInt(l_setting, l_encrypt);
+		for(const std::string l_cmd : {"PRIVMSG ", "privmsg  ", "NOTICE ", "TOPIC ", "SATOPIC ", "WALLCHOPS ", "@label=1 :me PRIVMSG "})
+		{
+			for(const std::string l_target : {"#ecb", "#cbc", "#aead", "@#ecb", "#elsewhere", "Bob", "Bob@srv"})
+			{
+				for(const std::string l_text : {":secret", "secret", ":+p text", ":\x01""ACTION secret\x01", ":\x01PING 1\x01", ":+OK secret"})
+				{
+					s_echoes.clear();
+					const std::string l_line = l_cmd + l_target + " " + l_text;
+					Check(l_irc.Send(l_line).empty(), "WebSocket: not sent: " + l_line);
+					// Only the first of the answers to CTCP requests has an error.
+					if(l_cmd == "NOTICE " && Contains(l_text, "\x01"))
+						Check(s_echoes.size() <= 1, "WebSocket: at most one error for " + l_line);
+					else
+						Check(s_echoes.size() == 1 && Contains(s_echoes[0], "NOT sent: ReefCrypt cannot encrypt on a WebSocket connection"), "WebSocket: one error for " + l_line);
+				}
+			}
+			Check(l_irc.Send(l_cmd + "#open :text") == l_cmd + "#open :text\r\n", "WebSocket: a target without a key: " + l_cmd);
+		}
+	}
+	s_echoes.clear();
+	Check(l_irc.Send("NOTICE Bob :\x01VERSION x\x01").empty() && s_echoes.empty(), "WebSocket: no second error for an answer to a CTCP request");
+	for(const std::string l_line : {"CPRIVMSG Bob #open :secret", "CNOTICE Al,Bob #open :secret", "WALLCHOPS #open,#ecb :secret", "PRIVMSG :#ecb :secret"})
+		Check(l_irc.Send(l_line).empty(), "WebSocket: not sent: " + l_line);
+	for(const std::string l_line : {"TOPIC #ecb", "TOPIC #ecb :", "JOIN #ecb", "MODE #ecb +t", "PING :x", "NOTICE Bob :DH1080_INIT abc CBC", "PRIVMSG", "PRIVMSG #ecb", "PRIVMSG #open,Al :text", "CPRIVMSG Al #open :text"})
+		Check(l_irc.Send(l_line) == l_line + "\r\n", "WebSocket: unchanged: " + l_line);
+
+	GetBlowIni()->SetInt(L"process_outgoing", 0);
+	Check(l_irc.Send("PRIVMSG #ecb :text") == "PRIVMSG #ecb :text\r\n", "WebSocket: process_outgoing=0 applies");
+	Check(l_irc.Send("PRIVMSG #aead :secret").empty(), "WebSocket: process_outgoing=0 does not apply to AEAD keys");
+	GetBlowIni()->SetInt(L"process_outgoing", 1);
+
+	s_webSocket = nullptr;
+	Check(l_irc.Send("PRIVMSG #ecb :secret").starts_with("PRIVMSG #ecb :+OK "), "other connections still encrypt");
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -659,6 +717,7 @@ int wmain(int argc, wchar_t** argv)
 	TestPlainPrefix();
 	TestIniEncoding();
 	TestDh1080();
+	TestWebSocket();
 
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");
