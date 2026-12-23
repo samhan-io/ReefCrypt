@@ -2031,6 +2031,17 @@ on ^*:LOGON:*:{
         if ($status -eq '' -and (Get-MasterStatus $A) -eq 'off' -and $ini -notmatch '\+MP1 |(?m)^master=' -and $ini -match '(?m)^key=\+OK ') { Report PASS 'the password is removed, and the keys are stored as before' } else { Report FAIL "remove: dialog '$status', state '$(Get-MasterStatus $A)'"; return }
         Test-MasterChannels 'removed'
 
+        # /FiSH.removekey tells the truth when blow.ini cannot be written.
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        [void](Invoke-Mc $A '/FiSH.setkey #mpgone ecb:mpgonekey12')
+        $iniFile = Get-Item -LiteralPath (Join-Path $A.Dir 'blow.ini')
+        $iniFile.IsReadOnly = $true
+        [void](Invoke-Mc $A '/FiSH.removekey #mpgone')
+        $refused = Test-Shown $A '*could not remove the key for #mpgone*'
+        $iniFile.IsReadOnly = $false
+        [void](Invoke-Mc $A '/FiSH.removekey #mpgone')
+        if ($refused -and (Test-Shown $A '*has no key for #mpgone*') -and -not (Get-KeyValue $A '#mpgone')) { Report PASS 'removing a key reports the real result' } else { Report FAIL "removing a key: failure shown $refused" }
+
         # Neither password is in a variable, a log, a setting or any other file of mIRC.
         [void](Invoke-Mc $A '/saveini'); [void](Invoke-Mc $A '/flushini mirc.ini')
         $found = @(Get-ChildItem -LiteralPath $A.Dir -Recurse -File | Where-Object {
