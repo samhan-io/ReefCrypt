@@ -230,6 +230,10 @@ bool ValidChannel(std::string_view channel)
 {
 	if (channel.empty() || channel.size() > MaxChannelLength || (channel[0] != '#' && channel[0] != '&'))
 		return false;
+	// "&#chan" and "&&chan" can also mean the administrators of another channel, which use its key.
+	const auto name = channel.find_first_not_of("~&@%+!");
+	if (channel[0] == '&' && name != std::string_view::npos && (channel[name] == '#' || (name > 1 && std::string_view("&+!").find(channel[name - 1]) != std::string_view::npos)))
+		return false;
 	while (!channel.empty())
 	{
 		char32_t character = 0;

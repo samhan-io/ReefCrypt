@@ -117,7 +117,7 @@ ACCEPTED = 0x01 || 0x02 || share_id (8)
 DECLINED = 0x01 || 0x03 || share_id (8)
 ```
 
-The first byte is the version and the second one the type. `share_id` is random for each offer. There are no other lengths, and trailing bytes are an error. The channel name has 1 to 128 bytes, starts with `#` or `&`, is valid UTF-8, and has no comma, colon, space of any kind, control, invisible, direction or private use character. A receiver MUST refuse any other name, in particular a nick, and a name for which it would store the key under another one, and a channel key of 32 zero bytes. It MUST NOT show the plaintext or pass it to a script.
+The first byte is the version and the second one the type. `share_id` is random for each offer. There are no other lengths, and trailing bytes are an error. The channel name has 1 to 128 bytes, starts with `#` or `&`, is valid UTF-8, and has no comma, colon, space of any kind, control, invisible, direction or private use character. It also must not have the form of a status target: `&`, then any of `~&@%+!`, then `#`, `&`, `+` or `!`, such as `&#chan` or `&@#chan`. A receiver MUST refuse any other name, in particular a nick, and a name for which it would store the key under another one, and a channel key of 32 zero bytes. It MUST NOT show the plaintext or pass it to a script.
 
 Both sides:
 
