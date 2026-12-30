@@ -1,9 +1,17 @@
 name: Win32 build
 
+# A branch with a pull request is built once, for the pull request. Start it by hand for other branches.
 on:
   push:
+    branches: [master]
   pull_request:
     branches: [master]
+  workflow_dispatch:
+
+# A new push to a pull request replaces the build of the one before.
+concurrency:
+  group: win32-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -12,7 +20,7 @@ jobs:
   build:
     name: Build ReefCrypt (Release, Win32)
     runs-on: windows-2022
-    timeout-minutes: 15
+    timeout-minutes: 30
 
     steps:
       - name: Check out ReefCrypt and MinHook
@@ -24,18 +32,6 @@ jobs:
       - name: Bootstrap OpenSSL
         shell: pwsh
         run: ./scripts/bootstrap-openssl.ps1
-
-      - name: Test legacy key scope
-        shell: pwsh
-        run: ./tests/test-legacy-scope.ps1
-
-      - name: Test legacy lines
-        shell: pwsh
-        run: ./tests/test-legacy-lines.ps1
-
-      - name: Test the detection of IRC connections
-        shell: pwsh
-        run: ./tests/test-irc-detection.ps1
 
       - name: Compile both ReefCrypt DLLs
         shell: pwsh
@@ -57,33 +53,10 @@ jobs:
             }
           }
 
-      - name: Test FiSH authenticated encryption
+      # Every tests/test-*.ps1, several at the same time.
+      - name: Run the unit tests
         shell: pwsh
-        run: ./tests/test-aead.ps1
-
-      - name: Test AEAD lines
-        shell: pwsh
-        run: ./tests/test-aead-lines.ps1
-
-      - name: Test the key list
-        shell: pwsh
-        run: ./tests/test-key-list.ps1
-
-      - name: Test the AEAD key exchange
-        shell: pwsh
-        run: ./tests/test-aead-keyx.ps1
-
-      - name: Test sharing a channel key
-        shell: pwsh
-        run: ./tests/test-aead-share.ps1
-
-      - name: Test the master password
-        shell: pwsh
-        run: ./tests/test-master.ps1
-
-      - name: Check the OpenSSL functions that the DLLs import
-        shell: pwsh
-        run: ./tests/test-imports.ps1
+        run: ./tests/run-all.ps1
 
       # Old releases -> this build through the committed fixtures, and this build -> old
       # releases through the release ZIPs, verified against the SHA256 in releases.csv.

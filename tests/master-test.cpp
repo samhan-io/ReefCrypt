@@ -1577,12 +1577,22 @@ static void TestHeaders()
 }
 
 
+static std::string Environment(const char* a_name)
+{
+	char l_value[1024];
+	const DWORD l_size = ::GetEnvironmentVariableA(a_name, l_value, sizeof(l_value));
+	return std::string(l_value, l_size < sizeof(l_value) ? l_size : 0);
+}
+
+
 // Odd files: headers, items, values, line ends and encodings in random forms.
 static void TestRandomFiles()
 {
 	std::map<int, int> l_results;
-	constexpr int Rounds = 60;
-	for(int l_round = 0; l_round < Rounds; ++l_round)
+	// The files number First to First + Rounds - 1. Every number always gives the same file.
+	const int First = std::atoi(Environment("FISH_MASTER_FIRST").c_str());
+	const int Rounds = Environment("FISH_MASTER_ROUNDS").empty() ? 60 : std::atoi(Environment("FISH_MASTER_ROUNDS").c_str());
+	for(int l_round = First; l_round < First + Rounds; ++l_round)
 	{
 		std::mt19937 l_random(1000 + l_round);
 		s_context = "random file " + std::to_string(l_round);
@@ -1631,7 +1641,7 @@ static void TestRandomFiles()
 	for(const auto& [l_result, l_count] : l_results)
 		l_summary += (l_summary.empty() ? "" : ", ") + std::to_string(l_count) + (l_result ? " with result " + std::to_string(l_result) : " protected");
 	std::printf("%d random files: %s.\n", Rounds, l_summary.c_str());
-	Check(l_results[0] == Rounds, "all of them can be protected");
+	Check(Rounds > 0 && l_results[0] == Rounds, "all of them can be protected");
 }
 
 
@@ -2323,6 +2333,22 @@ static int PrepareOld(wchar_t** argv)
 }
 
 
+// test-master.ps1 runs the slow tests in processes of their own: FISH_MASTER_ONLY names the one to
+// run, and FISH_MASTER_EXCEPT those that run elsewhere. Without them everything runs here.
+static int s_testsRun = 0;
+static void Timed(const std::string& a_name, const std::function<void()>& a_test)
+{
+	static const std::string Only = Environment("FISH_MASTER_ONLY"), Except = " " + Environment("FISH_MASTER_EXCEPT") + " ";
+	if(Only.empty() ? Except.find(" " + a_name + " ") != Except.npos : Only != a_name)
+		return;
+	++s_testsRun;
+	const DWORD l_start = ::GetTickCount();
+	a_test();
+	if(const DWORD l_time = ::GetTickCount() - l_start; l_time >= 1000)
+		std::printf("%s: %.1f s\n", a_name.c_str(), l_time / 1000.0);
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	const bool l_crash = argc == 7 && !wcscmp(argv[1], L"crash"), l_race = argc == 7 && !wcscmp(argv[1], L"race"), l_memory = argc == 5 && !wcscmp(argv[1], L"memory");
@@ -2354,32 +2380,33 @@ int wmain(int argc, wchar_t** argv)
 	if(!s_mircWindow)
 		return 1;
 
-	TestVectors();
-	TestDataKeyWiped();
-	TestLifeCycle();
-	TestStorage();
-	TestDamagedFiles();
-	TestOrphaned();
-	TestCopies();
-	TestInjectedFailures();
-	TestCrashes(argv[1]);
-	TestForcedOrder();
-	TestSpellings();
-	TestRaces(argv[1]);
-	TestLargeFile();
-	TestRealFailures();
-	TestTargets();
-	TestHeaders();
-	TestRandomFiles();
-	TestLockedWebSocket();
-	TestDeletion();
-	TestLines();
+	Timed("TestVectors", [&] { TestVectors(); });
+	Timed("TestDataKeyWiped", [&] { TestDataKeyWiped(); });
+	Timed("TestLifeCycle", [&] { TestLifeCycle(); });
+	Timed("TestStorage", [&] { TestStorage(); });
+	Timed("TestDamagedFiles", [&] { TestDamagedFiles(); });
+	Timed("TestOrphaned", [&] { TestOrphaned(); });
+	Timed("TestCopies", [&] { TestCopies(); });
+	Timed("TestInjectedFailures", [&] { TestInjectedFailures(); });
+	Timed("TestCrashes", [&] { TestCrashes(argv[1]); });
+	Timed("TestForcedOrder", [&] { TestForcedOrder(); });
+	Timed("TestSpellings", [&] { TestSpellings(); });
+	Timed("TestRaces", [&] { TestRaces(argv[1]); });
+	Timed("TestLargeFile", [&] { TestLargeFile(); });
+	Timed("TestRealFailures", [&] { TestRealFailures(); });
+	Timed("TestTargets", [&] { TestTargets(); });
+	Timed("TestHeaders", [&] { TestHeaders(); });
+	Timed("TestRandomFiles", [&] { TestRandomFiles(); });
+	Timed("TestLockedWebSocket", [&] { TestLockedWebSocket(); });
+	Timed("TestDeletion", [&] { TestDeletion(); });
+	Timed("TestLines", [&] { TestLines(); });
 	if(argc > 2)
 	{
-		TestMemory(argv[1], argv[2]);
-		TestDialog(argv[2]);
+		Timed("TestMemory", [&] { TestMemory(argv[1], argv[2]); });
+		Timed("TestDialog", [&] { TestDialog(argv[2]); });
 	}
 
+	Check(s_testsRun > 0, "a test of this name exists");
 	if(s_failures)
 		std::printf("%d of %d checks failed.\n", s_failures, s_checks);
 	else
