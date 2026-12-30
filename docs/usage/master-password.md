@@ -123,13 +123,13 @@ If the line is there but damaged, ReefCrypt blocks all contacts with a key until
 !!! warning "Remove the master password before you go back to an older version"
     Versions before 1.3 and FiSH 10 cannot read protected keys.
 
-An older version leaves the protected keys in `blow.ini` as they are, and your messages do not go
-out in plain text, but nobody can read them:
+An older version leaves the protected keys in `blow.ini` as they are, but it cannot use them:
 
 - It takes a protected Blowfish key for the text of a key, and encrypts with that wrong key.
+  Nobody can read these messages.
 - 1.1 and 1.2 block messages to contacts with an AEAD key. 1.0 and FiSH 10 do not know AEAD keys.
-- After a **nick change**, 1.1 and 1.2 do not copy a protected AEAD key to the new nick. Messages
-  to the new nick can then go out in plain text.
+- After a **nick change**, 1.1 and 1.2 do not copy a protected AEAD key to the new nick. With 1.1.0 to
+  1.2.0, messages to the new nick can then go out in plain text. 1.2.1 does not send them.
 - Setting a new key or doing a key exchange replaces the protected key of that contact.
 
 ## Requirements

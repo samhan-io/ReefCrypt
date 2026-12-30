@@ -29,7 +29,7 @@ the key sees it in clear text.
   [Multi-network keys](multi-network.md#the-same-name-on-two-networks).
 - Topics are covered by the global `process_incoming` and `process_outgoing` options
   (both on by default).
-- With 1.3 or later, `/satopic` of server operators is encrypted like `/topic`. A topic for a list of
+- Since 1.2.1, `/satopic` of server operators is encrypted like `/topic`. A topic for a list of
   channels is not sent if one of them encrypts its topics: set it for each channel.
 - Topics that you set through a service, for example with `/msg ChanServ topic #channel ...`, are
   ordinary messages to that service. ReefCrypt does not encrypt them with the key of the channel.

@@ -166,8 +166,6 @@ About 1 in 250 exchanges with some other clients gives two different keys. See t
 - Channel names with brackets in another spelling. Many servers treat `#a[b]` and `#a{b}` as the
   same channel, but a Blowfish key for one is not used for the other. Use the name that you set the
   key for.
-- With `no_legacy=1`, messages on a server that does not send its network name, or sends another one
-  than the key was stored for.
 
 ## Outgoing messages fail closed
 
@@ -176,6 +174,4 @@ is not sent at all. See [Common problems](common-problems.md).
 
 ## Planned improvements
 
-From the project README ("The future"):
-
-- Clean up, fix and improve the `.mrc` file.
+See the [roadmap](../development/roadmap.md).

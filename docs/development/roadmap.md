@@ -23,7 +23,6 @@ not ready or not safe. Finished work is on the
 
 **Gaps inherited from FiSH 10**
 
-- Notices sent to several targets are encrypted for each target.
 - Long ECB and CBC messages are split instead of truncated by the server.
 - A warning when a contact set to CBC sends ECB.
 - The encryption mark survives changes made from the mIRC menu.

@@ -88,6 +88,8 @@ regenerated**: a fixture that no longer passes is a regression, not a stale file
 | [v1.1.0](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.0) | `ReefCrypt-1.1.0-win32.zip` |
 | [v1.1.1](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.1) | `ReefCrypt-1.1.1-win32.zip` |
 | [v1.1.2](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.2) | `ReefCrypt-1.1.2-win32.zip` |
+| [v1.1.3](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.3) | `ReefCrypt-1.1.3-win32.zip` |
+| [v1.2.0](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.2.0) | `ReefCrypt-1.2.0-win32.zip` |
 
 Release 1.0.0 has no AEAD, so the AEAD records are reported as not applicable for it.
 

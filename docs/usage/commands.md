@@ -26,7 +26,7 @@
 | `/FiSH.aeadcancel [nick]` | Cancels a running AEAD key exchange. |
 | `/FiSH.aeadverify [target] [confirm [code]]` | Shows the verification code of an AEAD key. With `confirm`, marks the key as verified if it still has the code that was last shown, or the code that you type. |
 | `/FiSH.aeadsharekey <#channel> <nick> [nick ...]` | Offers the AEAD key of a channel to verified contacts. See [Share a channel key](sharing-keys.md) (1.3 or later). |
-| `/FiSH.aeadacceptkey <nick> <#channel> <code> [replace]` | Saves an offered channel key. The code is in the question. Without a code, shows the question again. |
+| `/FiSH.aeadacceptkey <nick> <#channel> [<code> [replace]]` | Saves an offered channel key. The code is in the question. Without a code, shows the question again. |
 | `/FiSH.aeaddeclinekey <nick> <#channel>` | Declines an offered channel key. |
 | `/FiSH.aeadrekey <#channel> <nick> [nick ...]` | Makes a new AEAD key for a channel and offers it to these nicks, after a question. |
 | `/FiSH.verify` | Same as `/FiSH.aeadverify`. |

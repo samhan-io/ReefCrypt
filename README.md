@@ -173,16 +173,17 @@ encrypted.
   does not work between computers that share it over the network.
 * Remove the password before you go back to an older version. Older versions keep the protected
   keys in the file, but cannot use them. They encrypt Blowfish messages with a wrong key, so that
-  nobody can read them. Versions 1.1 and 1.2 block AEAD messages, but after a nick change, messages
-  to the new nick can go out in plain text. Versions before 1.1 and FiSH 10 ignore AEAD keys.
+  nobody can read them. Versions 1.1 and 1.2 block AEAD messages. After a nick change, versions 1.1.0
+  to 1.2.0 can send messages to the new nick in plain text; 1.2.1 does not send them. Versions before
+  1.1 and FiSH 10 ignore AEAD keys.
 
 See [Master password](docs/usage/master-password.md).
 
 ### KEY LIST, SIMPLE MENU AND UPDATE CHECK
 
 Version 1.3 adds `/FiSH.listkeys`, which lists the contacts that have a key without showing the
-keys, an optional simple right-click menu, and `/FiSH.checkupdate`, which looks for a newer
-version when you ask for it. See [Commands and menus](docs/usage/commands.md).
+keys, and an optional simple right-click menu. `/FiSH.checkupdate` (1.2.1 or later) looks for a
+newer version when you ask for it. See [Commands and menus](docs/usage/commands.md).
 
 ### MULTI-NETWORK SUPPORT
 
