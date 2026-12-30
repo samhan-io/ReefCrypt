@@ -368,6 +368,26 @@ static void TestMarks()
 	for(const std::string l_line : {":Carl!u@h PRIVMSG me :\x01""SOUND a.wav text\x01", ":Alice!u@h PRIVMSG me :\x01""SOUNDS a.wav text\x01", ":Alice!u@h NOTICE me :\x01""SOUND a.wav text\x01", ":Alice!u@h PRIVMSG me :\x01VERSION\x01"})
 		CheckEqual(Receive(l_line), l_line + "\r\n", l_line + " is unchanged");
 	CheckEqual(Receive(":Alice!u@h NOTICE word"), ":Alice!u@h NOTICE * :" + l_mark + "word\n", "a notice with only one word");
+	// Names of a long list are not looked up. Such a line is marked, and does not take long.
+	const auto l_names = [](size_t a_count) {
+		std::string l_list;
+		for(size_t i = 0; i < a_count; ++i)
+			l_list += "n" + std::to_string(i) + ",";
+		return l_list + "me";
+	};
+	for(const std::string l_command : {"PRIVMSG", "NOTICE"})
+	{
+		std::string l_list = l_names(19);
+		CheckEqual(Receive(":Eve!u@h " + l_command + " " + l_list + " :hello"), ":Eve!u@h " + l_command + " " + l_list + " :hello\r\n", "a list without a key");
+		l_list += ",#aead"; // The name that has the key is the last of 21.
+		CheckEqual(Receive(":Eve!u@h " + l_command + " " + l_list + " :[AEAD] fake"), ":Eve!u@h " + l_command + " " + l_list + " :" + l_mark + "[AEAD] fake\n", "more names than are looked up");
+		l_list = l_names(18) + ",#aead";
+		CheckEqual(Receive(":Eve!u@h " + l_command + " " + l_list + " :[AEAD] fake"), ":Eve!u@h " + l_command + " " + l_list + " :" + l_mark + "[AEAD] fake\n", "the last name that is looked up");
+		l_list = l_names(20000);
+		const auto l_start = std::chrono::steady_clock::now();
+		CheckEqual(Receive(":Eve!u@h " + l_command + " " + l_list + " :[AEAD] fake"), ":Eve!u@h " + l_command + " " + l_list + " :" + l_mark + "[AEAD] fake\n", "a very long list");
+		Check(std::chrono::steady_clock::now() - l_start < std::chrono::seconds(1), "a very long list is read at once");
+	}
 	CheckEqual(Receive("TOP\rIC #aead :fake"), "TOPIC #aead :" + l_mark + "fake\n", "a CR in a topic line");
 	// mIRC ignores what follows a NUL. The result still ends the line.
 	using namespace std::string_literals;

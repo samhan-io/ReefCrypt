@@ -63,7 +63,7 @@ With `aead_notice=0`, notices follow the legacy settings, as before 1.3.
 
 A target list that the socket layer cannot split is blocked if it contains an AEAD target. `CNOTICE`, `WALLCHOPS`, `WALLHOPS` and `WALLVOICES` to an AEAD target are blocked, like `CPRIVMSG`. Rules 1 to 3 also apply to `CNOTICE`, which mIRC uses by itself for `/notice` and for key exchanges when it is an operator on a server that offers it.
 
-On receipt, a notice in an AEAD conversation that is not an authenticated frame gets `aead_unauthenticated_mark`, except the lines of rules 1 and 2. Legacy ciphertext is first decrypted as usual.
+On receipt, a line for more than 20 targets always counts as one of an AEAD conversation, because its names are not looked up. A notice in an AEAD conversation that is not an authenticated frame gets `aead_unauthenticated_mark`, except the lines of rules 1 and 2. Legacy ciphertext is first decrypted as usual.
 
 ReefCrypt 1.1 and 1.2 show `+FISH-AEAD1N ...` as ciphertext. The sender is told so the first time for each contact and connection.
 

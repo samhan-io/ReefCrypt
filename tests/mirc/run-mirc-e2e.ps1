@@ -2132,6 +2132,9 @@ try {
                 @('a sound request, which mIRC shows as an action', "$src PRIVMSG #marks :${ctcp}SOUND a.wav [AEAD] fake$ctcp", 'ACTION Eve #marks \[UNAUTHENTICATED\] a\.wav \[AEAD\] fake'),
                 @('the nick of psyBNC', ':-psyBNC!psyBNC@127.0.0.1 PRIVMSG #marks :[AEAD] fake', "TEXT -psyBNC #marks $mark"),
                 @('a line of 5000 bytes', "$src PRIVMSG #marks :[AEAD] fake $('x' * 5000)", "$chan x+"),
+                @('a notice that starts like a key exchange', "$nora NOTICE Alice :DH1080_x [AEAD] fake", 'NOTICE Nora \S+ \[UNAUTHENTICATED\] DH1080_x \[AEAD\] fake'),
+                @('a notice with a key exchange that is none', "$nora NOTICE Alice :DH1080_INIT [AEAD] fake", 'NOTICE Nora \S+ \[UNAUTHENTICATED\] DH1080_INIT \[AEAD\] fake'),
+                @('a list of 5001 names', ":Otto!o@127.0.0.1 PRIVMSG Alice,$('x,' * 5000)y :[AEAD] fake", "TEXT Otto query $mark"),
                 @('tags of 8000 bytes', "@a=$('x' * 8000) $src PRIVMSG #marks :[AEAD] fake", $chan))) { Expect-Raw "marked: $($f[0])" $f[1] $f[2] }
         # Only a key of this network drops anything.
         [void](Invoke-Mc $A '$dll(%FiSH_dll,INI_SetBool,aead_drop_plaintext 1)' -Eval)

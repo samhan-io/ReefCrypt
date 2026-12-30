@@ -768,9 +768,14 @@ static bool ParseTopicLine(std::string_view a_line, TopicLine& ar_topic)
 
 
 // The name whose AEAD key applies to a message or notice from a_sender, for every target that mIRC
-// displays. "+me", "@me" and lists such as "me,#chan" can be a private message as well.
-static std::string AeadContact(const CBlowIni& a_ini, const std::string& a_network, std::string_view a_target, std::string a_sender)
+// displays. "+me", "@me" and lists such as "me,#chan" can be a private message as well. Every name of a
+// list costs time, and no server sends long ones. ar_tooMany: not all of them were looked up, so the line
+// has to count as one of an AEAD conversation.
+static std::string AeadContact(const CBlowIni& a_ini, const std::string& a_network, std::string_view a_target, std::string a_sender, bool& ar_tooMany)
 {
+	ar_tooMany = std::count(a_target.begin(), a_target.end(), ',') >= 20;
+	if(ar_tooMany)
+		return a_sender;
 	const bool l_list = a_target.find(',') != std::string_view::npos;
 	const auto l_channel = AeadTarget(a_target);
 	if(!l_list && (l_channel.starts_with('#') || l_channel.starts_with('&')))
@@ -1139,6 +1144,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		return nullptr;
 
 	std::string l_leading, l_trailing, l_aeadContact;
+	bool l_tooManyTargets = false;
 
 	if(l_cmd_type == CMD_N322 || l_cmd_type == CMD_N332 || l_cmd_type == CMD_TOPIC)
 	{
@@ -1178,9 +1184,9 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 
 		const std::string l_aeadNetwork = AeadNetworkName(SocketNetwork(a_socket));
 		// The nick ends at "!" or "@". Several status prefixes (@+#chan) must not avoid the AEAD rules.
-		l_aeadContact = AeadContact(*l_ini, l_aeadNetwork, l_ircTarget, l_line.substr(1, l_line.find_first_of("!@ ", 1) - 1));
+		l_aeadContact = AeadContact(*l_ini, l_aeadNetwork, l_ircTarget, l_line.substr(1, l_line.find_first_of("!@ ", 1) - 1), l_tooManyTargets);
 		// Anybody can use the nick -psyBNC, so its log lines get no exception in a conversation with an AEAD key.
-		if(l_cmd_type == CMD_PRIVMSG && l_line.compare(0, 16, ":-psyBNC!psyBNC@") == 0 && !l_ini->HasAeadKeyForTarget(l_aeadContact))
+		if(l_cmd_type == CMD_PRIVMSG && l_line.compare(0, 16, ":-psyBNC!psyBNC@") == 0 && !l_tooManyTargets && !l_ini->HasAeadKeyForTarget(l_aeadContact))
 		{
 			// psyBNC private message log playback hack
 			// example <-psyBNC> Thu Dec 27 20:52:38 :(nick!ident@host) +OK blowcryptedtext
@@ -1264,7 +1270,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 
 	}
 
-	if(l_contact.empty() && l_aeadContact.empty())
+	if(l_contact.empty() && l_aeadContact.empty() && !l_tooManyTargets)
 		return nullptr;
 
 	const std::string l_networkName = SocketNetwork(a_socket);
@@ -1325,7 +1331,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		}
 		// Keys of other networks and similar spellings count too: the server chooses the network name.
 		const bool l_ownKey = !l_aeadKey.empty();
-		const bool l_aeadConversation = l_ownKey || l_ini->HasAeadKeyForTarget(l_aeadContact)
+		const bool l_aeadConversation = l_ownKey || l_tooManyTargets || l_ini->HasAeadKeyForTarget(l_aeadContact)
 			|| (l_explicitChannel && l_ircTarget != l_aeadContact && l_ini->HasAeadKeyForTarget(l_ircTarget));
 		OPENSSL_cleanse(l_aeadKey.data(), l_aeadKey.size());
 		if(l_cmd_type == CMD_NOTICE)
