@@ -81,6 +81,7 @@ nav:
       - Keys and modes: usage/keys-and-modes.md
       - DH1080 key exchange: usage/key-exchange.md
       - AEAD channels and queries: usage/aead.md
+      - Share a channel key: usage/sharing-keys.md
       - Topic encryption: usage/topics.md
       - Plaintext prefix: usage/plaintext-prefix.md
       - Multi-network keys: usage/multi-network.md

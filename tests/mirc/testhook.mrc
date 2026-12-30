@@ -11,3 +11,4 @@ raw 332:*:{ tlog N332 $2- }
 raw 322:*:{ tlog N322 $2- }
 on *:NICK:{ tlog NICK $nick $newnick }
 on *:SIGNAL:reefcrypt.aeadkx:{ tlog AEADKX $1- }
+on *:SIGNAL:reefcrypt.aeadshare:{ tlog AEADSHARE $1- }

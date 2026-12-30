@@ -42,6 +42,18 @@ EXPORTS
 	FiSH_AeadKx_Timeout
 	FiSH_AeadVerify
 	FiSH_AeadVerifyMark
+	FiSH_AeadShare_Check
+	FiSH_AeadShare_Offer
+	FiSH_AeadShare_Receive
+	FiSH_AeadShare_Pending
+	FiSH_AeadShare_Accept
+	FiSH_AeadShare_Decline
+	FiSH_AeadShare_Rekey
+	FiSH_AeadShare_Room
+	FiSH_AeadShare_Unanswered
+	FiSH_AeadShare_Nick
+	FiSH_AeadShare_Left
+	FiSH_AeadShare_Reset
 	FiSH_ListKeys10
 	FiSH_Master_Status
 	FiSH_Master_Dialog

@@ -1139,7 +1139,7 @@ static void TestStorage()
 		Check(l_ini.WriteBlowAlias("Net", "#cbc", "Both", true) == Alias::Error && l_ini.WriteBlowAlias("Net", "x", "nobody", true) == Alias::NoKey, "a key is never replaced");
 		Check(l_ini.CopyStoredAeadKey("Net", "nick1", "Both") == Alias::Ok && l_ini.CopyStoredAeadKey("Net", "nick3", "#aead") == Alias::Ok
 			&& l_ini.CopyStoredAeadKey("Net", "nick1", "Both") == Alias::Error && l_ini.CopyStoredAeadKey("Net", "x", "#ecb") == Alias::NoKey, "copy AEAD keys while locked");
-		CheckEqual(l_ini.GetAeadVerified("Net", "nick3"), "0123456789abcdef", "the verified mark is copied");
+		Check(l_ini.GetAeadVerified("Net", "nick3").empty() && l_ini.GetAeadVerified("Net", "#aead") == "0123456789abcdef", "the verified mark is not copied");
 		CheckEqual(l_ini.KeyState("Net", "nick1"), "both", "the new nick is known to have keys");
 		Check(l_ini.UnlockMaster(l_password).result == MasterResult::Ok, "unlock");
 		l_more.keys.insert(l_more.keys.end(), {{"Net", "nick1", "cbc:both secret", true, s_aeadHex}, {"Net", "nick2", "cbc secret", true, ""}, {"Net", "nick3", "", false, s_aeadHex}});
@@ -1226,6 +1226,8 @@ static void TestOrphaned()
 		l_ini->SetInt(L"encrypt_notice", 1);
 		Check(l_ini->GetMasterState() == State::Orphaned && !l_ini->IsLocked() && !l_ini->CanStoreKeys(), "state");
 		CheckEqual(Export(FiSH_Master_Status, ""), "orphaned", "status");
+		CheckEqual(Export(FiSH_AeadShare_Check, "Net openaead"), "error locked", "no key is shared");
+		CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #new none 1"), "error locked", "no channel key is made");
 
 		CheckKeys(*l_ini, {"", "", {{"Net", "open", "open secret", false, ""}, {"Net", "#open", "cbc secret", true, ""}, {"Net", "openaead", "", false, s_aeadHex}, {"Net", "openlink", "open secret", false, ""}, {"Other", "#ecb", "open secret", false, ""}}}, "open keys");
 		for(const std::string l_target : {"open", "#open", "openlink"})
@@ -1874,6 +1876,11 @@ static void TestLines()
 	CheckEqual(Export(FiSH_AeadKx_Accept, "1 Bob"), "error locked", "accept an exchange");
 	const std::string l_init = "DHAEAD1_INIT AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 	CheckEqual(Export(FiSH_AeadKx_Receive, "1 Net Net Bob " + l_init), "locked -", "receive an exchange");
+	CheckEqual(Export(FiSH_AeadShare_Offer, "1 Net Both #aead 000000000000"), "error locked", "offer a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Receive, "1 Net Both +FISH-AEAD1K abc"), "error locked", "receive a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Accept, "1 Net Both #aead 000000000000 1"), "error locked", "accept a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #aead 000000000000 1"), "error locked", "rekey a channel");
+	CheckEqual(Receive(":Both!u@h NOTICE me :+FISH-AEAD1K abc"), ":Both!u@h NOTICE me :+FISH-AEAD1K abc\r\n", "the script gets the offer and explains the problem");
 	Check(ReadAll(l_path) == l_bytes, "the file is untouched");
 	CheckEqual(Export(FiSH_CopyAeadKey10, "Net newnick Both"), "ok", "nick change");
 	CheckEqual(Export(FiSH_KeyState10, "Net newnick"), "aead", "the new nick is protected");
@@ -1901,6 +1908,27 @@ static void TestLines()
 
 /* ---- the dialog of the real DLL ---- */
 
+// Counts the matches from ar_position on. Another thread, for example of Windows, may free memory
+// during the search. Then this returns false, and ar_position tells where.
+static bool CountInRegion(const char* a_data, size_t a_size, const char* a_inverted, size_t a_length, size_t& ar_position, int& ar_count)
+{
+	__try
+	{
+		for(; ar_position + a_length <= a_size; ++ar_position)
+		{
+			size_t l_match = 0;
+			while(l_match < a_length && a_data[ar_position + l_match] == static_cast<char>(~a_inverted[l_match]))
+				++l_match;
+			ar_count += l_match == a_length;
+		}
+		return true;
+	}
+	__except(::GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+	{
+		return false;
+	}
+}
+
 // Counts copies of a secret in the memory of this process. The secret is given with every byte
 // inverted, so that the search does not find itself.
 static int CountInMemory(const std::string& a_inverted)
@@ -1912,13 +1940,9 @@ static int CountInMemory(const std::string& a_inverted)
 		if(l_info.State != MEM_COMMIT || (l_info.Protect & 0xFF) != PAGE_READWRITE || (l_info.Protect & PAGE_GUARD))
 			continue;
 		const char* l_data = static_cast<const char*>(l_info.BaseAddress);
-		for(size_t i = 0; i + a_inverted.size() <= l_info.RegionSize; ++i)
-		{
-			size_t l_match = 0;
-			while(l_match < a_inverted.size() && l_data[i + l_match] == static_cast<char>(~a_inverted[l_match]))
-				++l_match;
-			l_count += l_match == a_inverted.size();
-		}
+		// After a page that is gone, the search goes on with the next one.
+		for(size_t i = 0; !CountInRegion(l_data, l_info.RegionSize, a_inverted.data(), a_inverted.size(), i, l_count);)
+			i = (i / 4096 + 1) * 4096;
 	}
 	return l_count;
 }

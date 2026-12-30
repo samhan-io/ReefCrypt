@@ -6,7 +6,7 @@ This specification defines an opt-in ChaCha20-Poly1305 format for IRC messages, 
 
 - Keep existing ECB/CBC settings, wire formats, and defaults. A nonempty `aead_key` in the explicit network/contact section of `blow.ini` selects AEAD for that conversation. It is exactly 64 hexadecimal characters encoding an independently generated 32-byte random key. An all-zero key is rejected. `/FiSH.genaeadkey <target>` generates a key with the OpenSSL CSPRNG, stores it for the target on the current network, and displays it once locally for distribution. Use the same key across participants in one conversation and a different key for every other conversation. Provision it over a separate authenticated channel and rotate it when membership or trust changes.
 - Targets containing a square bracket or tilde use a separate INI section whose target is hex-encoded. Reprovision these targets with the AEAD key command after upgrading from the initial v1 implementation. Old entries containing a tilde may represent multiple targets and block sending until a new exact key is configured. Remove the old ambiguous entry manually only after reviewing every affected target.
-- AEAD keys are direct and network-scoped. Legacy aliases and DH1080 do not import or derive them. The mIRC script's NickTracker copies a contact's AEAD key to the contact's new nickname unless that nickname already has one. Removing the AEAD key restores the conversation's configured legacy behavior. FiSH stores new AEAD keys as `+OK ` followed by the key wrapped with the blow.ini key, like legacy keys, and still reads raw 64-character hexadecimal entries. With the built-in blow.ini key this is obfuscation only. Protect the INI and backups as they contain the AEAD key in recoverable form.
+- AEAD keys are direct and network-scoped. Legacy aliases and DH1080 do not import or derive them. The mIRC script's NickTracker copies a contact's AEAD key to the contact's new nickname unless that nickname already has one. The mark that the key is verified is not copied (since 1.3). Removing the AEAD key restores the conversation's configured legacy behavior. FiSH stores new AEAD keys as `+OK ` followed by the key wrapped with the blow.ini key, like legacy keys, and still reads raw 64-character hexadecimal entries. With the built-in blow.ini key this is obfuscation only. Protect the INI and backups as they contain the AEAD key in recoverable form.
 - For configured targets, regular outgoing `PRIVMSG` uses AEAD, including text beginning with the legacy plaintext prefix. Invalid keys, unavailable crypto, disabled outgoing encryption, a missing or mismatched network identity or target spelling for a known AEAD target, and failures to format or encrypt block the send and report a local error. There is no automatic fallback. CTCP requests other than `ACTION`, and `CPRIVMSG`, to these targets are blocked. [Actions](#actions) are always sealed, and [notices](#notices) are sealed by default. ReefCrypt before 1.3 refuses actions and sends notices with their legacy settings. A new `TOPIC` is sealed or refused, see [Topics](#topics). Unless a legacy key encrypts it, ReefCrypt 1.1.2 to 1.2 refuses it, and 1.1.0 and 1.1.1 send it in plaintext.
 - FiSH uses the mIRC-compatible normalized `NETWORK` value for lookup. A known AEAD target without a resolvable key on the current network is blocked even when its spelling matches another configured network or is an IRC case-equivalent. This prevents a server from using a changed `NETWORK` token to make a configured target leak plaintext. Use a distinct target or remove the AEAD configuration explicitly when intentionally sending in legacy mode to an identically named target elsewhere.
 - A v1 receiver only opens v1 ciphertext in an AEAD-configured conversation. Unsupported versions, malformed frames, failed authentication, and replays remain opaque. ECB/CBC ciphertext for a regular `PRIVMSG` in an AEAD conversation remains opaque. FiSH prefixes every authenticated and decrypted line with a configurable mark (`aead_mark`, default `[AEAD]`) followed by a space. The mark cannot be disabled. In a conversation whose AEAD key resolves on the current network, every other incoming `PRIVMSG` or action, whether ordinary plaintext, legacy ciphertext, or a rejected frame, is prefixed with `aead_unauthenticated_mark` (default `[UNAUTHENTICATED]`), or dropped when `aead_drop_plaintext` is set. Every other incoming `NOTICE` gets the same mark, apart from the exceptions listed under [Notices](#notices), and is never dropped. The same holds for a [topic](#topics). This includes lines with extra spaces, a missing colon, or a sender without `user@host`, which IRC clients also display, see [Reading incoming lines](#reading-incoming-lines). CTCP requests other than `ACTION` and `SOUND` are not marked. Such text carries no authentication. A valid tag proves possession of the shared conversation key. Each holder can create a message attributed by IRC to any nickname, so AEAD establishes no individual identity.
@@ -54,7 +54,7 @@ Everything is as for `PRIVMSG`, except that the HKDF info is `"FiSH-AEAD1 notice
 
 ReefCrypt 1.3 applies these rules, in this order, to a `NOTICE` for an AEAD target:
 
-1. Key exchange lines are public and pass unchanged: a token `DHAEAD1_*` or `DHAEAD2_*` in uppercase letters, one space and only Base64url characters; `+FISH-AEAD1K`, one space and only Base64url characters (reserved for sharing keys); or one word that starts with `DH1080_`, one space and data.
+1. Key exchange lines are public and pass unchanged: a token `DHAEAD1_*` or `DHAEAD2_*` in uppercase letters, one space and only Base64url characters; `+FISH-AEAD1K`, one space and only Base64url characters (see [Sharing a channel key](#sharing-a-channel-key)); or one word that starts with `DH1080_`, one space and data.
 2. Text that starts with 0x01 is a CTCP reply. It is not encrypted, because the other client has to parse it. A local warning is shown.
 3. If the target also has a legacy key and `encrypt_notice` is 1, the notice is encrypted with the legacy key, with a local warning. A notice that the legacy settings would send in plaintext, for example because of the plaintext prefix, is sealed instead.
 4. Everything else is sealed. If that fails, the notice is dropped with a local error.
@@ -100,6 +100,41 @@ A date that the system cannot represent is shown as `0000-00-00 00:00`. Clients 
 **What this does not protect.** The server, or anybody who may set the topic, can put back any topic that was ever set under the current key. They can claim that somebody else set it, hide the current topic, or clear it. The frame does not name the channel, so a topic also opens in another channel with the same key. Only the date shows that a topic is old. The `OLD TOPIC` mark needs a newer topic that this process has already seen, so after a restart only the date remains. A new conversation key makes all old topics unreadable.
 
 ReefCrypt 1.1 and 1.2 show `+FISH-AEAD1T ...` as the topic.
+
+## Sharing a channel key
+
+ReefCrypt 1.3 and later can send the conversation key of a channel to a contact. This uses a `NOTICE` to that nick with a frame of its own, so that a client that does not know it shows ciphertext and never the key:
+
+```text
+"+FISH-AEAD1K " || base64url(header || ciphertext || tag)
+```
+
+Everything is as for `NOTICE`, except that the HKDF info is `"FiSH-AEAD1 key share"`, that the AAD starts with `"+FISH-AEAD1K "`, and that the plaintext is binary. The conversation key is the one of the **private** conversation with the nick. Session, counter and replay window are shared with the other frames of that key. The plaintext is one of:
+
+```text
+OFFER    = 0x01 || 0x01 || share_id (8) || channel key (32) || n (1) || channel name (n)
+ACCEPTED = 0x01 || 0x02 || share_id (8)
+DECLINED = 0x01 || 0x03 || share_id (8)
+```
+
+The first byte is the version and the second one the type. `share_id` is random for each offer. There are no other lengths, and trailing bytes are an error. The channel name has 1 to 128 bytes, starts with `#` or `&`, is valid UTF-8, and has no comma, colon, space of any kind, control, invisible, direction or private use character. A receiver MUST refuse any other name, in particular a nick, and a name for which it would store the key under another one, and a channel key of 32 zero bytes. It MUST NOT show the plaintext or pass it to a script.
+
+Both sides:
+
+- MUST have marked the key of the private conversation as verified, after comparing its code.
+- MUST refuse if that key is also stored for a channel or for another network. A frame names neither its sender nor its network, so it would not show who made it or where. Other nicks of the same network may have the key, because it follows nick changes. The confirmation then has to be for exactly the nick that sends or receives, since the server can invent a nick change.
+- MUST NOT send or accept anything on a connection where they cannot encrypt, or while their keys are locked.
+
+A receiver:
+
+- Stores nothing without the consent of the user. The question names the contact, the channel, the network and the 12-digit code of the channel key, and says if a key gets replaced. It SHOULD warn about a name that is not plain ASCII. The answer applies only to the key with this code. A newer offer of the same contact for the same channel takes the place of the old one and needs a new answer.
+- Stores the key only if the channel still has the key, or none, that the question was about, and the private key is still the same and verified.
+- Refuses an offer that is older than the newest one it has opened under the same private key, by timestamp, or by counter within one session. The server could otherwise deliver a held back offer of an old key last.
+- Refuses an offer with a timestamp before its own start. Its replay windows and its own sessions of an earlier run are forgotten, and the freshness window alone would allow a replay for 10 minutes.
+- Wipes an offer after 10 minutes, when the contact changes nick, on a disconnect and when the keys are locked.
+- Answers `ACCEPTED` without a question if the channel already has this key.
+
+A sender accepts an answer once, on the same connection, and only under the private key that sealed the offer. Vectors are [below](#reference-vector).
 
 ## Reading incoming lines
 
@@ -172,6 +207,17 @@ The topic `FiSH AEAD v1` with the session ID as salt and the same key and timest
 ```text
 topic traffic key   0ea3edca700935a6f90b3d1e0474343a6b8c8d0c53677d2dd940c6da63d8a479
 topic wire          +FISH-AEAD1T AAECAwQFBgcICQoLDA0ODwAAaVW5AMYz2rVPnsQgYx7Z5NgZXzpuQKVo1NFPa9phw0w
+```
+
+An offer of the channel key `20 21 ... 3f` for `#reefcrypt` with the share ID `a0 ... a7`, and with the counter 43, the answer:
+
+```text
+key share traffic key  2e9fa0cdff89e8b18c0a600ab6d59996a7eeeab2a0ad3dee45117d88feb39409
+offer plaintext        0101a0a1a2a3a4a5a6a7202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f0a23726565666372797074
+offer wire             +FISH-AEAD1K AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqTMBlyHJwPYFhfduXRVBymWhTOrvxWn4zkTM68-eZU_dvhcDpEtw6_Ev3GgdA-QS-12rzvQXY_Y8B4mnthv2IFobZi4xk
+accepted plaintext     0102a0a1a2a3a4a5a6a7
+accepted wire          +FISH-AEAD1K AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAArO1G0FMi1-89RRCgSBYfVolQyp7Xt52hnVKU
+code of the channel    419 321 591 930
 ```
 
 ## Implementation acceptance

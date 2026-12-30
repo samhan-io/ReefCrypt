@@ -29,7 +29,7 @@ try {
         "$PSScriptRoot\master-test.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\blowini_master.cpp" `
         "$repo\fish_10\src\master.cpp" "$repo\fish_10\src\master_dialog.cpp" "$repo\fish_10\src\util.cpp" `
         "$repo\fish_10\src\blowfish.cpp" "$repo\fish_10\src\blowfish_cbc.cpp" "$repo\fish_10\src\dh1080.cpp" `
-        "$repo\fish_10\src\aead.cpp" "$repo\fish_10\src\aead_keyx.cpp" `
+        "$repo\fish_10\src\aead.cpp" "$repo\fish_10\src\aead_keyx.cpp" "$repo\fish_10\src\aead_share.cpp" `
         /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib user32.lib
     if ($LASTEXITCODE) { throw 'The master password test did not compile.' }
     Copy-Item -LiteralPath "$repo\lib\libcrypto-3.dll" -Destination $temp.FullName

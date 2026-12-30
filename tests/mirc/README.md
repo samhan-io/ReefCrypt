@@ -95,6 +95,13 @@ interoperate.
 | S37 | Servers and proxies that send a lot, or something unusual, before mIRC registers: more than 8 KB, PING, half a line, long and split proxy answers; in plain text, with TLS and with STARTTLS. Scripts that send lines of their own first. The messages after that must be encrypted. |
 | S38 | Connections that are not IRC stay byte-identical: HTTP and HTTPS downloads, script sockets (plain and TLS, also with a WebSocket of their own), DCC SEND of 5 MB and of a text with IRC commands, and DCC CHAT, in both directions, active and passive. Runs before S37. |
 | S39 | WebSocket servers (`ws:` and `wss:`): messages, actions, notices, CTCP and topics for a target with an ECB, CBC or AEAD key are not sent, each with an error, and everything for other targets is. Runs before S37. |
+| S45 | Sharing a channel key: nothing for a contact that is not verified on either side, decline, accept, a wrong code, `replace`, a newer offer behind the question, replayed, reflected and altered notices, a nick change. No key in `wire.log`, `events.log`, a mIRC log, a setting or a window. Runs before S38. |
+| S46 | `/FiSH.aeadrekey` with two receivers and one that cannot get the key, the reminder after a part and a kick but not after a lost connection, and names with characters of the mIRC language. |
+| S47 | Sharing a channel key with a `-PeerBuild` before 1.3: it shows ciphertext, and the sender is told that 1.3 is needed. |
+| S48 | A nick change copies the AEAD key but not the verified mark: messages stay encrypted, no channel key is shared with or taken from the new nick until its code is confirmed, and a mark of an older version is not enough. |
+| S49 | `/FiSH.aeadrekey` keeps the old key while other offers fill the queue or when the connection ends during the question, and drops offers of the old key. |
+| S50 | Channel names in offers: a warning for letters that are not ASCII, the same lines in the window of the menu, and invisible characters are refused. |
+| S51 | Confirming a code marks only the key that was compared: a key exchange that finishes while the question of the menu is open or before `confirm` is typed, a code that was never shown, a wrong code, the code with spaces, a key replaced by another mIRC, and a new connection. |
 
 S10 to S16 run with `aead_keyx_hybrid=off`, so they keep covering the exchange of 1.2. S30 to S32
 turn the hybrid exchange on, and are skipped when a build does not have it. With the same build on

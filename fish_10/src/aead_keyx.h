@@ -144,6 +144,8 @@ std::string FoldNick(std::string_view nick);
 bool VerificationCode(std::string_view keyHex, std::string& digits);
 // 16 hexadecimal characters stored as aead_verified: identifies the verified key without revealing it.
 bool VerifiedTag(std::string_view keyHex, std::string& tag);
+// 16 hexadecimal characters stored as aead_verified_nick: the same for one nick only.
+bool VerifiedNickTag(std::string_view keyHex, std::string_view nick, std::string& tag);
 
 // Building blocks, exposed for the test vectors.
 namespace protocol

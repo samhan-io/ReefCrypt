@@ -867,6 +867,10 @@ void CheckVerifiedFlag(const std::wstring& iniPath)
 	std::string tagA, tagB;
 	Require(VerifiedTag(keyA, tagA) && tagA.size() == 16, "tag of key A");
 	Require(VerifiedTag(keyB, tagB) && tagB != tagA, "tags differ per key");
+	std::string nickTag, otherNickTag;
+	Require(VerifiedNickTag("e189247eb15d06a5fa25b7179c0f9a182d7737f0675e54147b50adc00d7e0965", "Bob[", nickTag) && nickTag == "6166a0df5d1eef85", "tag of a key and a nick");
+	Require(VerifiedNickTag(keyA, "bOB[", otherNickTag) && VerifiedNickTag(keyA, "Bob[", nickTag) && otherNickTag == nickTag, "the case of a nick does not matter");
+	Require(VerifiedNickTag(keyA, "Bob{", otherNickTag) && otherNickTag != nickTag && nickTag != tagA, "tags differ per nick");
 	std::string again;
 	Require(VerifiedTag("E189247EB15D06A5FA25B7179C0F9A182D7737F0675E54147B50ADC00D7E0965", again) && again == tagA,
 		"tag ignores hexadecimal case");
