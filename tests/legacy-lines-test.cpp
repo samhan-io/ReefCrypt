@@ -6,6 +6,7 @@
 #define FISH_INJECT_ENGINE_DLLNAME nullptr // This program stands in for fish_inject.dll.
 #include "../fish_10/src/fish-main.cpp"
 #include "inject-socket.h"
+#include <functional>
 #include <cstdio>
 #include <openssl/provider.h>
 
@@ -847,6 +848,8 @@ static void TestCommandAfterCr()
 		}
 	}
 	CheckSent(l_irc, "PRIVMSG alice :hi\rPRIVMSG #key :a\rb", "PRIVMSG alice :hi\rPRIVMSG #key :", "k", false, "ab");
+	Check(GetBlowIni()->WriteBlowKey("Net", "#cbc", std::string("cbc:k")), "store a CBC key");
+	CheckSent(l_irc, "PRIVMSG alice :hi\rPRIVMSG #cbc :a\rb", "PRIVMSG alice :hi\rPRIVMSG #cbc :", "k", true, "ab");
 	// In front of the text, the names behind the CR are not recipients of the first command.
 	for(const std::string l_first : {"PRIVMSG a,b", "PRIVMSG a", "NOTICE a,b,", "@x= :me PRIVMSG a,b", "@x= :me PRIVMSG a,#key", "PRIVMSG", "PRIVMSG a,b "})
 	{
@@ -1085,6 +1088,137 @@ static std::string Upper(std::string a_name)
 
 
 // Every form of a name in every place where a name is read.
+// The same line as a notice.
+static std::string Notice(std::string a_line)
+{
+	for(const std::string l_command : {"PRIVMSG", "privmsg", "PRI\rVMSG"})
+	{
+		if(const size_t l_pos = a_line.find(l_command); l_pos != std::string::npos)
+			return a_line.replace(l_pos, l_command.size(), l_command == "privmsg" ? "notice" : l_command == "PRIVMSG" ? "NOTICE" : "NO\rTICE");
+	}
+	return a_line;
+}
+
+
+struct TypedPassword : fish_master::Password
+{
+	explicit TypedPassword(const std::wstring& a_text) { Check(Assign(a_text.data(), a_text.size(), true) == Error::None, "test password accepted"); }
+};
+
+
+// The item of a master password, made once because Argon2id is slow on purpose.
+static const std::string& MasterItem()
+{
+	static const std::string ls_item = [] {
+		WriteIni("[FiSH]\r\nno_legacy=1\r\n");
+		Check(GetBlowIni()->SetMaster(TypedPassword(L"zebra crossing 1968")).result == CBlowIni::MasterResult::Ok, "set a master password");
+		const std::string l_text = ReadIni();
+		const size_t l_start = l_text.find("master=");
+		return l_text.substr(l_start, l_text.find("\r\n", l_start) + 2 - l_start);
+	}();
+	return ls_item;
+}
+
+
+// The keys in the file are locked, as after a start of mIRC.
+static void LockIni(const std::string& a_item = MasterItem())
+{
+	std::string l_text = ReadIni();
+	l_text.insert(l_text.find("[FiSH]\r\n") + 8, a_item);
+	WriteIni(l_text.c_str());
+}
+
+
+static std::string Script(int (__stdcall *a_function)(HWND, HWND, char*, char*, BOOL, BOOL), const std::string& a_args)
+{
+	char l_data[MIRC_PARAM_DATA_LENGTH_LOW];
+	strcpy_s(l_data, a_args.c_str());
+	return a_function(nullptr, nullptr, l_data, nullptr, FALSE, FALSE) == MIRC_RET_DATA_RETURN ? l_data : "halt";
+}
+
+
+// The rules for other networks, new nicks and allowed plain text, with a master password in every state.
+static void TestMasterPassword()
+{
+	using Result = CBlowIni::MasterResult;
+	const std::string l_key(64, 'a'), l_rename = ":srv 005 me NETWORK=Other :are supported", l_item = MasterItem();
+	const TypedPassword l_password(L"zebra crossing 1968"), l_second(L"purple monkey 2077");
+	WriteIni("[FiSH]\r\nno_legacy=1\r\nencrypt_notice=1\r\n[Net:#key]\r\nkey=k\r\n[Net:carl]\r\nkey=k\r\ncbc=1\r\n[Net:#two]\r\nkey=k\r\n");
+	const auto l_ini = GetBlowIni();
+	Check(l_ini->SetAeadKey("Net", "#sealed", l_key) && l_ini->SetAeadKey("Net", "dave", l_key), "store AEAD keys");
+	s_engineRegistered = true;
+	Connection l_net(70), l_other(71, l_rename);
+	ReportAddress(l_other, "irc.other.net");
+	Check(AllowPlain("on #key irc.other.net Other") == "allowed", "allow plain text");
+
+	// The permission stays, and nothing else is allowed, whatever happens to the master password.
+	const std::pair<std::string, std::function<Result()>> l_steps[] = {{"nothing", [] { return Result::Ok; }}, {"set", [&] { return l_ini->SetMaster(l_password).result; }}, {"lock", [&] { l_ini->LockMaster(); return Result::Ok; }},
+		{"change while locked", [&] { return l_ini->ChangeMaster(l_password, l_second).result; }}, {"lock again", [&] { l_ini->LockMaster(); return Result::Ok; }}, {"unlock", [&] { return l_ini->UnlockMaster(l_second).result; }},
+		{"change", [&] { return l_ini->ChangeMaster(l_second, l_password).result; }}, {"remove", [&] { return l_ini->RemoveMaster(l_password).result; }}};
+	for(const auto& [l_step, l_run] : l_steps)
+	{
+		Check(l_run() == Result::Ok, "master password: " + l_step);
+		const bool l_locked = l_ini->IsLocked();
+		Check(l_ini->GetPlainTextServer("Other", "#key") == "irc.other.net" && AllowPlain("status #key irc.other.net Other") == "allowed", l_step + ": the permission stays");
+		for(const std::string l_line : {"PRIVMSG #key :text", "NOTICE @#key :text", "PRIVMSG #key,#open :text"})
+			Check(Unchanged(l_other, l_line), l_step + ": allowed: " + l_line);
+		for(const std::string l_line : {"PRIVMSG #two :secret", "NOTICE #two :secret", "PRIVMSG #sealed :secret", "NOTICE #sealed :secret", "PRIVMSG carl@srv :secret"})
+			Check(l_other.Send(l_line).empty(), l_step + ": not allowed: " + l_line);
+		for(const std::string l_target : {"#key", "#two", "#sealed", "carl", "dave"})
+		{
+			const std::string l_wire = l_net.Send("PRIVMSG " + l_target + " :secret");
+			Check(l_locked ? l_wire.empty() : Contains(l_wire, " :+"), l_step + ": to " + l_target + ": " + l_wire);
+		}
+		Check(KeyState("Net #key") == std::string(l_locked ? "locked" : "ecb") + " #key network" && KeyState("Net CARL") == std::string(l_locked ? "locked" : "cbc") + " CARL network"
+			&& KeyState("Other #two") == "other" && KeyState("Net nobody") == "none", l_step + ": key state");
+		Check(AllowPlain("on #key irc.net Net") == "has_key" && AllowPlain("on #sealed irc.other.net Other") == "aead" && AllowPlain("status #two irc.other.net Other") == "blocked", l_step + ": /FiSH.allowplain");
+		// The user can also decide while the keys are locked.
+		Check(AllowPlain("on #two irc.other.net Other") == "allowed" && Unchanged(l_other, "PRIVMSG #two :text") && AllowPlain("off #two irc.other.net Other") == "blocked", l_step + ": allow and withdraw");
+	}
+
+	// A new AEAD key ends the permission too.
+	Check(l_ini->SetAeadKey("Other", "#key", l_key) && l_ini->GetPlainTextServer("Other", "#key").empty() && Script(FiSH_DelAeadKey10, "Other #key") == "ok"
+		&& Blocked(l_other, "PRIVMSG #key :secret"), "an AEAD key ends the permission");
+
+	// While the keys are locked, a nick change copies the key or blocks the new nick.
+	Check(l_ini->SetMaster(l_password).result == Result::Ok, "set it again");
+	l_ini->LockMaster();
+	for(const auto& [l_old, l_new] : {std::pair<std::string, std::string>("carl", "carl2"), {"dave", "dave2"}})
+	{
+		l_net.Receive(": " + l_old + "!u@h NICK :" + l_new);
+		Check(Blocked(l_net, "PRIVMSG " + l_new + " :secret") && Contains(s_echoes.back(), "a contact with a key changed nick"), l_new + " is blocked before the key is copied");
+	}
+	Script(FiSH_WriteAlias10, "Net carl2 carl nick");
+	Check(Script(FiSH_CopyAeadKey10, "Net dave2 dave") == "ok", "copy the AEAD key");
+	for(const std::string l_new : {"carl2", "dave2"})
+		Check(Blocked(l_net, "PRIVMSG " + l_new + " :secret") && Contains(s_echoes.back(), "the keys are locked"), l_new + " has a locked key now: " + s_echoes.back());
+	Check(l_ini->UnlockMaster(l_password).result == Result::Ok, "unlock");
+	CheckSent(l_net, "PRIVMSG carl2 :secret", "PRIVMSG carl2 :", "k", true);
+	Check(l_net.Send("PRIVMSG dave2 :secret").starts_with("PRIVMSG dave2 :+FISH-AEAD1 "), "the copied AEAD key is used");
+
+	// Without the master line, and with a damaged one. The keys still count.
+	const std::string l_text = ReadIni();
+	const size_t l_start = l_text.find("master="), l_end = l_text.find("\r\n", l_start) + 2;
+	for(const std::string l_line : {"", "master=1,x\r\n"})
+	{
+		WriteIni((l_text.substr(0, l_start) + l_line + l_text.substr(l_end)).c_str());
+		Check(l_ini->GetMasterState() == (l_line.empty() ? CBlowIni::MasterState::Orphaned : CBlowIni::MasterState::Damaged), "state");
+		Check(KeyState("Net #key") == "locked #key network" && KeyState("Other #key") == "other" && AllowPlain("on #key irc.net Net") == "has_key", "the keys count: " + KeyState("Net #key"));
+		for(const std::string l_target : {"#key", "#sealed", "carl2", "dave2"})
+		{
+			for(Connection* l_irc : {&l_net, &l_other})
+			{
+				const size_t l_echoes = s_echoes.size();
+				const std::string l_wire = l_irc->Send("PRIVMSG " + l_target + " :secret") + l_irc->Send("NOTICE " + l_target + " :secret");
+				Check(l_wire.empty() && s_echoes.size() == l_echoes + 2, "blocked, with an error: " + l_target + ": " + l_wire + s_echoes.back());
+			}
+		}
+		Check(l_net.Receive(":dave2!u@h PRIVMSG me :[AEAD] fake") == ":dave2!u@h PRIVMSG me :[UNAUTHENTICATED] [AEAD] fake\n"
+			&& l_other.Receive(":dave2!u@h NOTICE me :[AEAD] fake") == ":dave2!u@h NOTICE me :[UNAUTHENTICATED] [AEAD] fake\n", "marks stay");
+	}
+}
+
+
 static void TestNameMatrix()
 {
 	const std::string l_key(64, 'a'), l_renamed = ":srv 005 me NETWORK=Renamed :are supported", l_same = ":srv 005 me NETWORK=Net :are supported";
@@ -1097,14 +1231,21 @@ static void TestNameMatrix()
 	for(const bool l_aead : {false, true})
 	for(const std::string l_legacy : {"0", "1"})
 	for(const std::string& l_network : {l_same, l_renamed, std::string()})
+	for(const bool l_locked : {false, true})
 	{
-		const std::string l_mode = std::string(l_aead ? "AEAD" : "Blowfish") + ", no_legacy=" + l_legacy + ", '" + l_network.substr(0, 26) + "', ";
+		const std::string l_mode = std::string(l_locked ? "locked " : "") + (l_aead ? "AEAD" : "Blowfish") + ", no_legacy=" + l_legacy + ", '" + l_network.substr(0, 26) + "', ";
 		const auto l_reset = [&] {
 			s_renamed.clear();
 			WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\nencrypt_notice=1\r\nencrypt_action=1\r\nplain_prefix=\"+p \"\r\n").c_str());
 		};
 		const auto l_set = [&](const std::string& a_name) {
-			return l_aead ? GetBlowIni()->SetAeadKey("Net", a_name, l_key) : GetBlowIni()->WriteBlowKey("Net", a_name, std::string("k"));
+			const bool l_stored = l_aead ? GetBlowIni()->SetAeadKey("Net", a_name, l_key) : GetBlowIni()->WriteBlowKey("Net", a_name, std::string("k"));
+			if(l_locked)
+			{
+				LockIni();
+				Check(GetBlowIni()->GetMasterState() == CBlowIni::MasterState::Locked, l_mode + "the keys are locked");
+			}
+			return l_stored;
 		};
 		const auto l_noText = [&](Connection& a_irc, const std::string& a_target, const std::string& a_what) {
 			for(const std::string l_text : {"secret", "\x01""ACTION secret\x01", "\x01""action secret\x01"})
@@ -1113,8 +1254,7 @@ static void TestNameMatrix()
 				const std::string l_wire = a_irc.Send("PRIVMSG " + a_target + " :" + l_text);
 				Check(!Contains(l_wire, "secret"), l_mode + a_what + ": plain text: " + l_wire);
 			}
-			if(!l_aead)
-				Check(!Contains(a_irc.Send("NOTICE " + a_target + " :secret"), "secret"), l_mode + a_what + ": plain text in a notice");
+			Check(!Contains(a_irc.Send("NOTICE " + a_target + " :secret"), "secret"), l_mode + a_what + ": plain text in a notice");
 		};
 
 		for(const auto& l_name : l_all)
@@ -1163,8 +1303,8 @@ static void TestNameMatrix()
 					++l_cases;
 					const std::string l_wire = l_irc.Send("PRIVMSG " + l_target + " :secret");
 					// The part for "nobody" may leave.
-					for(const auto& l_line : Lines(l_wire))
-						Check(!Contains(l_line, "secret") || l_line == "PRIVMSG nobody :secret\r", l_mode + "target " + l_target + ": " + l_line);
+					for(const auto& l_line : Lines(l_wire + l_irc.Send("NOTICE " + l_target + " :secret")))
+						Check(!Contains(l_line, "secret") || l_line.ends_with(" nobody :secret\r"), l_mode + "target " + l_target + ": " + l_line);
 				}
 				if(!l_aead)
 					continue;
@@ -1182,6 +1322,7 @@ static void TestNameMatrix()
 						++l_cases;
 						Check(Contains(l_irc.Receive(l_line + "[AEAD] fake"), l_mark), l_mode + "no mark: " + l_line);
 						Check(Contains(l_irc.Receive(l_line + "\x01""action [AEAD] fake\x01"), l_mark), l_mode + "no mark on an action: " + l_line);
+						Check(Contains(l_irc.Receive(Notice(l_line) + "[AEAD] fake"), l_mark), l_mode + "no mark on a notice: " + Notice(l_line));
 					}
 				}
 			}
@@ -1330,18 +1471,6 @@ static void TestCodePage()
 
 
 // A line is marked in every form that mIRC displays, also when it is not a well-formed IRC line.
-// The same line as a notice.
-static std::string Notice(std::string a_line)
-{
-	for(const std::string l_command : {"PRIVMSG", "privmsg", "PRI\rVMSG"})
-	{
-		if(const size_t l_pos = a_line.find(l_command); l_pos != std::string::npos)
-			return a_line.replace(l_pos, l_command.size(), l_command == "privmsg" ? "notice" : l_command == "PRIVMSG" ? "NOTICE" : "NO\rTICE");
-	}
-	return a_line;
-}
-
-
 static void TestDisplayedForms()
 {
 	using namespace std::string_literals;
@@ -1505,6 +1634,17 @@ static void TestWebSocket()
 	for(const std::string l_line : {"TOPIC #ecb", "TOPIC #ecb :", "JOIN #ecb", "MODE #ecb +t", "PING :x", "NOTICE Bob :DH1080_INIT abc CBC", "PRIVMSG", "PRIVMSG #ecb", "PRIVMSG #open,Al :text", "CPRIVMSG Al #open :text"})
 		Check(l_irc.Send(l_line) == l_line + "\r\n", "WebSocket: unchanged: " + l_line);
 
+	// A key of another network and a new nick, until the user allows plain text.
+	ReportAddress(l_irc, "irc.web.net");
+	Check(GetBlowIni()->WriteBlowKey("Other", "#far", std::string("k")), "store a key on another network");
+	l_irc.Receive(":Bob!b@h NICK :Rob");
+	for(const std::string l_target : {"#far", "Rob"})
+	{
+		for(const std::string l_command : {"PRIVMSG", "NOTICE"})
+			Check(Blocked(l_irc, l_command + " " + l_target + " :secret") && Contains(s_echoes.back(), "/FiSH.allowplain " + l_target), "WebSocket: " + l_command + " to " + l_target + ": " + s_echoes.back());
+		Check(AllowPlain("on " + l_target + " irc.web.net Net") == "allowed" && Unchanged(l_irc, "PRIVMSG " + l_target + " :text") && Unchanged(l_irc, "NOTICE " + l_target + " :text"), "WebSocket: allowed for " + l_target);
+	}
+
 	GetBlowIni()->SetInt(L"process_outgoing", 0);
 	Check(l_irc.Send("PRIVMSG #ecb :text") == "PRIVMSG #ecb :text\r\n", "WebSocket: process_outgoing=0 applies");
 	Check(l_irc.Send("PRIVMSG #aead :secret").empty(), "WebSocket: process_outgoing=0 does not apply to AEAD keys");
@@ -1555,6 +1695,7 @@ int wmain(int argc, wchar_t** argv)
 	TestTopicSetting();
 	TestNickChanges();
 	TestNamesThatAreNotNicks();
+	TestMasterPassword();
 	TestNameMatrix();
 	TestNameKeys();
 	TestServerReport();
