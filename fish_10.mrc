@@ -1198,7 +1198,7 @@ alias -l fish10.share.reason {
   if ($1 == unreadable) return an AEAD key in blow.ini cannot be read.
   if ($1 == nokey) return you have no AEAD key for $3 $+ .
   if ($1 == changed) return the AEAD key for $3 has changed in the meantime.
-  if ($1 == channel) return the name of the channel cannot be used: it has invisible characters $+ $chr(44) or blow.ini cannot store it as it is.
+  if ($1 == channel) return the name of the channel cannot be used: it has invisible characters $+ $chr(44) it can also mean the operators of another channel $+ $chr(44) or blow.ini cannot store it as it is.
   if ($1 == long) return the names are too long for one IRC line.
   if ($1 == full) return too many offers are waiting.
   if ($1 == invalid) return the message is not authentic, was already received, or is older than 10 minutes.
@@ -1351,6 +1351,7 @@ alias -l fish10.share.handle {
 ; or replace, $3 code, $4 channel, $5 number of the line
 alias -l fish10.share.text {
   if ($5 == 1) return $1 offers you the AEAD key for $4 on $network (code $fish10.kx.code($3) $+ ). Your AEAD key for $1 is verified. $iif($2 == replace,This REPLACES your current AEAD key for $4 $+ .)
+  if ($5 == 2) && ($2 == new) && (($gettok($fish10.key.state($4),1,32) == other) || ($dll(%FiSH_dll,FiSH_HasAeadKey10,$4) == 1)) return You have a key for this name $+ $chr(44) or a similar one $+ $chr(44) on another network. If you expected that key to be used here $+ $chr(44) the server may have changed its network name.
   if ($5 == 2) && ($2 == legacy) return You have a Blowfish key for $4 $+ . It is kept, but messages will use the AEAD key.
   if ($5 == 3) && ($me !ison $4) return You are not in $4 $+ .
   if ($5 == 4) && ($regex($4,/[^\x21-\x7e]/)) return The name $4 has letters that are not plain ASCII. Some look like other letters. Check that this is the channel you mean.
@@ -1563,9 +1564,14 @@ alias -l fish10.menu.share.nicks {
   if (%nicks != $null) && ($network == %network) FiSH. $+ $1 $2 %nicks
 }
 
+; Somebody else can have this nick from now on, so a code that was shown for it no longer counts.
+alias -l fish10.kx.unshow {
+  if ($hget(reefcrypt.fish.shown)) hdel reefcrypt.fish.shown $fish10.kx.item($1)
+}
+
 alias -l fish10.kx.forget {
   if ($hget(reefcrypt.fish.reminded)) hdel reefcrypt.fish.reminded $fish10.kx.item($1)
-  if ($hget(reefcrypt.fish.shown)) hdel reefcrypt.fish.shown $fish10.kx.item($1)
+  fish10.kx.unshow $1
 }
 
 on *:OPEN:?:*:{
@@ -1588,6 +1594,10 @@ on ^*:NICK:{
     }
     fish10.share.nick $nick $newnick
   }
+  if ($nick != $me) && ($fish10.kx.item($nick) != $fish10.kx.item($newnick)) {
+    fish10.kx.unshow $nick
+    fish10.kx.unshow $newnick
+  }
   ; Neither does a DH1080 request that waits for the user.
   if ($nick != $me) && ($fish10.dh.waiting($nick) != $null) fish10.dh.ask.expire $fish10.pending.item($nick)
   if (%NickTrack != $null) && (!$fish10.enabled(%NickTrack)) return
@@ -1603,6 +1613,7 @@ on ^*:NICK:{
 
 ; Somebody else can take the nick after this.
 on *:QUIT:{
+  fish10.kx.unshow $nick
   if ($fish10.dh.waiting($nick) != $null) fish10.dh.ask.expire $fish10.pending.item($nick)
 }
 

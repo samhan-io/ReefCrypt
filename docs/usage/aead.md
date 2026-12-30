@@ -63,6 +63,7 @@ a contact's key is not verified. A new key always starts unverified.
 `confirm` counts for the code that ReefCrypt last showed you. If the key has changed since then, for
 example because a key exchange finished while you were comparing, ReefCrypt marks nothing and shows the
 new code. You can also type the code that you compared: `/FiSH.aeadverify <nick> confirm <code>`.
+ReefCrypt forgets the code it showed when the contact changes nick or quits. `confirm` then shows it again first.
 
 - If you have no key for a nick, ReefCrypt answers its request by itself. If you already have an
   AEAD or Blowfish key for it, ReefCrypt asks first: type `/FiSH.aeadaccept <nick>` or
