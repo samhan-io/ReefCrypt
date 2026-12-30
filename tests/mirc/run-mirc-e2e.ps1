@@ -2461,6 +2461,92 @@ try {
         [void](Clear-QueryKeys)
     }
 
+    # ---- 57
+    Scenario 'S57 channel keys and the rules for keys of other networks' {
+        if (-not ($aliceShares -and $bobShares -and (Test-Export $Build 'FiSH_AllowPlain10'))) { Report SKIP 'needs sharing of channel keys on both sides'; return }
+        $peer = $B.Nick; $chan = '#meet'
+        Initialize-Share $chan
+        Set-Verified $A $peer; Set-Verified $B 'Alice'
+        $wire = { param($Text) @(Get-WireOut | Where-Object { $_.Contains($Text) }).Count }
+        $plain = { Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_AllowPlain10,' + "status $chan 127.0.0.1 $Net)") -Eval }
+        # Alice has a key for this name on another network, and allows plain text here.
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteKey10,' + "raw_bytes OtherNet $chan cbc:elsewherekey" + ')') -Eval)
+        [void](Invoke-Mc $A "/window -a $chan")
+        $m = New-Marker 'meetblocked'; [void](Invoke-Mc $A "/msg $chan $m")
+        [void](Invoke-Mc $A "/FiSH.allowplain $chan")
+        $m = New-Marker 'meetplain' -Plain; [void](Send-Expect 'plain text is allowed' $A "/msg $chan hello $m" $B "TEXT Alice $chan .*$m")
+
+        $hex, $code = -split (New-AeadKey $B $chan)
+        [void](Expect-Share 'an offer for this channel' $B "/FiSH.aeadsharekey $chan Alice" $A "offer $peer new first $code $chan")
+        if (Test-Shown $A '*You have a key for this name*on another network*') { Report PASS 'the question names the key of the other network' } else { Report FAIL 'the question does not name the key of the other network' }
+        # The server repeats its welcome and changes the network name while the offer waits.
+        Send-Raw ':irc.test 001 Alice :Welcome again', ':irc.test 005 Alice NETWORK=FakeNet :are supported by this server'
+        if (Wait-Until { (Invoke-Mc $A '$network' -Eval) -eq 'FakeNet' } 8) { Report PASS 'the server changes its network name' } else { Report FAIL 'the network name did not change' }
+        [void](Expect-Share 'the offer does not count for another network name' $A "/FiSH.aeadacceptkey $peer $chan $code" $A "kept $peer $chan none")
+        [void](Expect-Share 'nothing is offered there' $A "/FiSH.aeadrekey $chan $peer" $A "kept - $chan nobody")
+        $m = New-Marker 'fakenet'; foreach ($c in "/msg $chan $m", "/msg $peer $m", "/notice $peer $m") { [void](Invoke-Mc $A $c) }
+        Send-Raw ":irc.test 005 Alice NETWORK=$Net :are supported by this server"
+        [void](Wait-Until { (Invoke-Mc $A '$network' -Eval) -eq $Net } 8)
+        if ((& $wire $m) -eq 0) { Report PASS 'nothing is sent in plain text there' } else { Report FAIL 'plain text was sent under the other network name' }
+        [void](Expect-Share 'accepted under the right name' $A "/FiSH.aeadacceptkey $peer $chan $code" $B "accepted Alice $chan")
+        $m = New-Marker 'meetkey'; [void](Send-Expect 'the shared key is used' $A "/msg $chan hello $m" $B "TEXT Alice $chan .*$m" -Also '\[AEAD\]')
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net $chan" + ')') -Eval)
+        $m = New-Marker 'meetafter'; [void](Invoke-Mc $A "/msg $chan $m"); [void](Invoke-Mc $A '/msg #open after')
+        $state = & $plain
+        if ($state -eq 'blocked' -and (& $wire $m) -eq 0) { Report PASS 'the shared key ended the permission for plain text' } else { Report FAIL "after the key: '$state', $(& $wire $m) lines" }
+
+        # An offer with a space in front of the nick, which mIRC ignores.
+        Set-Filter 'drop +FISH-AEAD1K'
+        [void](Expect-Share 'an offer that the server holds back' $B "/FiSH.aeadsharekey $chan Alice" $B "offered Alice $chan")
+        Start-Sleep -Seconds 1
+        Set-Filter
+        $frame = (@(Get-WireOut | Where-Object { $_ -match ' NOTICE Alice :\+FISH-AEAD1K ' })[-1] -split ' :', 2)[1]
+        $from = @(Get-Events $A).Count
+        Send-Raw ": $peer!u@h NOTICE Alice :$frame"
+        if (Wait-Event $A $from "AEADSHARE offer $peer new first $code $chan") { Report PASS 'a space in front of the nick changes nothing' } else { Report FAIL "a space in front of the nick: $(@(Get-Events $A | Select-Object -Skip $from) -join ' / ')" }
+        [void](Invoke-Mc $A "/FiSH.aeaddeclinekey $peer $chan")
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelKey10,' + "OtherNet $chan" + ')') -Eval)
+
+        # The same while the question about a new key is open.
+        $from = @(Get-Events $A).Count
+        [E2EWin]::Hold = $true
+        try {
+            [void](Invoke-Mc $A "/.timer 1 0 FiSH.aeadrekey $chan $peer")
+            Start-Sleep -Seconds 2
+            Send-Raw ':irc.test 001 Alice :Welcome again', ':irc.test 005 Alice NETWORK=FakeNet :are supported by this server'
+            Start-Sleep -Seconds 2
+        }
+        finally { [E2EWin]::Hold = $false }
+        $kept = Wait-Event $A $from "AEADSHARE kept - $chan network"
+        Send-Raw ":irc.test 005 Alice NETWORK=$Net :are supported by this server"
+        [void](Wait-Until { (Invoke-Mc $A '$network' -Eval) -eq $Net } 8)
+        if ($kept -and (Get-Code $A $chan) -eq 'none') { Report PASS 'no new key if the network name changes during the question' } else { Report FAIL "rekey: $(@(Get-Events $A | Select-Object -Skip $from) -join ' / '); code $(Get-Code $A $chan)" }
+
+        # A code that was shown counts until somebody else can have the nick.
+        foreach ($case in 'nick change', 'quit') {
+            [void](Clear-QueryKeys)
+            if (-not (Share-AeadKey $peer 'Alice')) { throw 'could not install the AEAD key of the query' }
+            [void](Invoke-Mc $A "/FiSH.aeadverify $peer")
+            if ($case -eq 'quit') {
+                $from = @(Get-Events $A).Count
+                [void](Invoke-Mc $B '/disconnect'); [void](Wait-Until { (Invoke-Mc $A "`$nick($chan,0)" -Eval) -eq '1' } 8)
+                Connect-Inst $B; [void](Join-Chan $chan)
+            }
+            else {
+                [void](Send-Expect 'bob changes nick' $B '/nick Robbie' $A "NICK $peer Robbie"); $B.Nick = 'Robbie'
+                [void](Send-Expect 'and back' $B "/nick $peer" $A "NICK Robbie $peer"); $B.Nick = $peer
+                [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Robbie" + ')') -Eval)
+            }
+            [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm")
+            $first = Get-Code $A $peer
+            [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm")
+            $second = Get-Code $A $peer
+            if ($first -match ' unverified$' -and $second -match ' verified$') { Report PASS "${case}: the code is shown again before it is confirmed" } else { Report FAIL "${case}: '$first', then '$second'" }
+        }
+        Test-NoKeyLeak
+        [void](Clear-QueryKeys)
+    }
+
     # ---- 51
     Scenario 'S51 confirming a code marks only the key that was compared' {
         if (-not ($kxBoth -and $aliceShares)) { Report SKIP 'needs the AEAD key exchange, and a build from 1.3'; return }

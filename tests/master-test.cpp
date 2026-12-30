@@ -1907,6 +1907,20 @@ static void TestLines()
 	CheckEqual(Export(FiSH_GetKey10, "Net #cbc"), "cbc:cbc secret", "keys can be shown as before");
 	CheckEqual(Export(FiSH_GetKey10, "Net #cbc exists") + "," + Export(FiSH_GetKey10, "Net nobody exists") + "," + Export(FiSH_GetKey10, "Net #aead exists"), "1,,", "asking for a key does not return it");
 
+	s_context = "locked with an open offer";
+	std::string l_shareTag, l_shareNickTag, l_shareCode;
+	const std::string l_kim(64, 'd'), l_shared(64, 'e');
+	Check(l_ini->SetAeadKey("Net", "Kim", l_kim) && l_ini->SetAeadKey("Net", "#shared", l_shared) && fish_aead_kx::VerifiedTag(l_kim, l_shareTag)
+		&& fish_aead_kx::VerifiedNickTag(l_kim, "Kim", l_shareNickTag) && fish_aead_kx::VerificationCode(l_shared, l_shareCode)
+		&& l_ini->SetAeadVerified("Net", "Kim", l_shareTag) && l_ini->SetAeadVerified("Net", "Kim", l_shareNickTag, true), "a verified contact");
+	Check(Export(FiSH_AeadShare_Offer, "1 Net Kim #shared " + l_shareCode).starts_with("offer ") && Export(FiSH_AeadShare_Unanswered, "1").starts_with("wait "), "an offer waits");
+	CheckEqual(Export(FiSH_Master_Lock, "x"), "ok", "lock");
+	CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #shared " + l_shareCode + " 1"), "error locked", "no new key");
+	Check(Send("PRIVMSG #shared :secret words").empty(), "the shared key counts as a locked key");
+	Check(l_ini->UnlockMaster(TypedPassword(s_password)).result == MasterResult::Ok, "unlock again");
+	CheckEqual(Export(FiSH_AeadShare_Unanswered, "1"), "none", "the offer is forgotten");
+	Check(l_ini->GetAeadKey("Net", "#shared") == l_shared && l_ini->GetAeadVerified("Net", "Kim", true) == l_shareNickTag, "key and mark are still there");
+
 	s_context = "damaged";
 	WriteAll(l_path, Replace(ReadAll(l_path), "master=1,", "master=2,"));
 	CheckEqual(Export(FiSH_Master_Status, ""), "damaged", "status");

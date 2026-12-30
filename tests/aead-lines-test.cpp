@@ -702,6 +702,41 @@ static std::string Export(int (__stdcall *a_function)(HWND, HWND, char*, char*, 
 }
 
 
+// A name that can take part in sharing must mean one nick or channel only when it is used in a line.
+static void TestShareNames()
+{
+	int l_nicks = 0, l_channels = 0;
+	const std::string l_marks = "~&@%+!#[]{}|\\^`_-:,*?$= \r\x01\x7f\x80\xA0\xC3\xA9\xE9\xFF" "aZ0";
+	std::vector<std::string> l_names{""};
+	for(size_t l_from = 0, l_length = 1; l_length <= 3; ++l_length)
+	{
+		const size_t l_to = l_names.size();
+		for(size_t i = l_from; i < l_to; ++i)
+			for(const char l_char : l_marks)
+				l_names.push_back(l_names[i] + l_char);
+		l_from = l_to;
+	}
+	for(const auto& l_name : l_names)
+	{
+		const std::string l_read = ReadLikeMirc(l_name); // The script passes the name like this.
+		if(fish_aead_share::ValidNick(l_read))
+		{
+			++l_nicks;
+			Check(IsOnlyNick(l_read) && KeyNames(l_read).size() == 1 && SplitTargets(l_read).size() == 1 && l_read.find_first_of(" \r") == std::string::npos, "a nick only: [" + l_read + "]");
+		}
+		if(fish_aead_share::protocol::ValidChannel(l_read))
+		{
+			++l_channels;
+			Check(KeyNames(l_read).size() == 1 && StatusTargetNames(l_read).empty() && SplitTargets(l_read).size() == 1, "one channel only: [" + l_read + "]");
+		}
+	}
+	Check(l_nicks > 1000 && l_channels > 100, "enough names");
+	// Nicks that are equal for key sharing are equal for the nick changes too.
+	for(const auto& [l_one, l_two] : {std::pair<std::string, std::string>("a[b]\\~", "A{B}|^"), {"Nick", "nICK"}})
+		Check(fish_aead_kx::FoldNick(l_one) == fish_aead_kx::FoldNick(l_two) && FoldNick(l_one) == FoldNick(l_two), "the same nick");
+}
+
+
 // The exports for sharing a key, with blow.ini and the connections.
 static void TestKeyShare()
 {
@@ -786,21 +821,51 @@ static void TestKeyShare()
 	const std::string l_text = l_offer.substr(6);
 	CheckEqual(Send("NOTICE Carol :" + l_text), "NOTICE Carol :" + l_text + "\r\n", "the offer is sent as it is");
 	CheckEqual(Receive(":Carol!u@h NOTICE me :" + l_text), ":Carol!u@h NOTICE me :" + l_text + "\r\n", "the offer reaches the script");
+	// The forms that mIRC reads in the same way: the script gets them without a mark too.
+	for(const std::string l_line : {": Carol!u@h NOTICE me :" + l_text, " :Carol!u@h NOTICE me :" + l_text, "@time=1  :  Carol!u@h NOTICE me :" + l_text})
+		CheckEqual(Receive(l_line), l_line + "\r\n", "[" + l_line.substr(0, 30) + "] reaches the script");
+	const std::string l_split = Receive(":Carol!u@h NO\rTICE me :" + l_text);
+	Check(Contains(l_split, l_text) && !Contains(l_split, "UNAUTHENTICATED"), "a CR inside");
+	// More text behind the frame is no key notice.
+	Check(Contains(Receive(":Carol!u@h NOTICE me :" + l_text + " words"), "[UNAUTHENTICATED] "), "text behind a frame is marked");
+	// The rules for keys of other networks and for changed nicks do not hold back an offer or an answer.
+	const std::string l_offerLine = "NOTICE Carol :" + l_text;
+	Check(Export(FiSH_WriteKey10, "raw_bytes Elsewhere Carol cbc:elsewhere") == "ok" && l_ini->SetAeadKey("Elsewhere", "Carol", l_other), "keys on another network");
+	CheckEqual(Send(l_offerLine), l_offerLine + "\r\n", "an offer to a contact with keys elsewhere");
+	CheckEqual(Receive(":Carol!u@h NOTICE me :" + l_text), ":Carol!u@h NOTICE me :" + l_text + "\r\n", "an offer from this contact");
+	Check(Export(FiSH_WriteKey10, "raw_bytes Net Carol cbc:here") == "ok", "a Blowfish key here");
+	l_ini->SetInt(L"encrypt_notice", 1);
+	CheckEqual(Send(l_offerLine), l_offerLine + "\r\n", "an offer to a contact with a Blowfish key");
+	l_ini->SetInt(L"aead_notice", 0);
+	CheckEqual(Send(l_offerLine), l_offerLine + "\r\n", "the settings for notices do not matter");
+	l_ini->SetInt(L"aead_notice", 1);
+	l_ini->SetInt(L"encrypt_notice", 0);
+	Check(l_ini->DeleteBlowKey("Net", "Carol") && l_ini->DeleteBlowKey("Elsewhere", "Carol") && l_ini->SetAeadKey("Elsewhere", "Carol", {}), "remove them");
+	Receive(":Carol!u@h NICK Carla");
+	Check(RenamedKeys("Carla") == KEY_AEAD && Send("PRIVMSG Carla :secret").empty(), "the new nick has no key yet");
+	CheckEqual(Send("NOTICE Carla :" + l_text), "NOTICE Carla :" + l_text + "\r\n", "an answer to the new nick");
+	Check(Export(FiSH_CopyAeadKey10, "Net Carla Carol") == "ok" && !RenamedKeys("Carla") && Export(FiSH_AeadShare_Check, "Net Carla").starts_with("error unverified "), "the copied key encrypts, but is not verified");
+	Check(Export(FiSH_DelAeadKey10, "Net Carla") == "ok", "remove");
+	fish_aead::test::UsePeer(1);
 	Check(l_ini->SetAeadKey("Net", "#share", l_other), "store another key");
 	CheckEqual(Export(FiSH_AeadShare_Receive, "1 Net Carol " + l_text), "offered replace first " + l_code(l_channel) + " #share", "receive");
 	CheckEqual(l_ini->GetAeadKey("Net", "#share"), l_other, "nothing is stored yet");
 	CheckEqual(Export(FiSH_AeadShare_Pending, "1 Net Carol 0"), "1", "pending");
 	CheckEqual(Export(FiSH_AeadShare_Accept, "1 Net Carol #share " + l_code(l_channel) + " 0"), "error exists", "without replace");
+	Check(l_ini->SetPlainTextServer("Net", "#share", "irc.test"), "plain text was allowed");
 	::SetFileAttributesW(L"aead-lines.ini", FILE_ATTRIBUTE_READONLY);
 	CheckEqual(Export(FiSH_AeadShare_Accept, "1 Net Carol #share " + l_code(l_channel) + " 1"), "error store", "a read-only file");
 	::SetFileAttributesW(L"aead-lines.ini", FILE_ATTRIBUTE_NORMAL);
 	Check(Export(FiSH_AeadShare_Accept, "1 Net Carol #share " + l_code(l_channel) + " 1").starts_with("ok +FISH-AEAD1K "), "accept");
 	CheckEqual(l_ini->GetAeadKey("Net", "#share"), l_channel, "the key is stored");
+	CheckEqual(l_ini->GetPlainTextServer("Net", "#share"), "", "a shared key ends the permission for plain text");
+	Check(l_ini->SetPlainTextServer("Net", "#share", "irc.test"), "allowed again");
 
 	// Rekey, and a new key only replaces the one that was shown.
 	CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #share " + l_code(l_other) + " 1"), "error changed", "rekey");
 	const std::string l_rekeyed = Export(FiSH_AeadShare_Rekey, "1 Net #share " + l_code(l_channel) + " 1");
 	CheckEqual(l_rekeyed, "ok " + l_code(l_ini->GetAeadKey("Net", "#share")), "the new code");
+	CheckEqual(l_ini->GetPlainTextServer("Net", "#share"), "", "so does a new key");
 	CheckEqual(Export(FiSH_AeadShare_Left, "Net Carol #share"), "0", "the old key does not count");
 	CheckEqual(Export(FiSH_AeadShare_Unanswered, "1"), "none", "nobody can answer the offer of the old key any more");
 	CheckEqual(Export(FiSH_AeadShare_Room, "1 Net #share 2"), "ok", "room");
@@ -854,6 +919,7 @@ int main(int argc, char** argv)
 	TestLegacyTopics();
 	TestOldMessages();
 	TestKeyShare();
+	TestShareNames();
 
 	if(!s_failures)
 		std::puts("AEAD line tests passed.");
