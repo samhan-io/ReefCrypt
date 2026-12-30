@@ -314,9 +314,25 @@ std::string CSocketInfo::ProcessOutgoingCommand(const std::string& a_command)
 }
 
 
+// Whether a command has a text behind its target, with or without a colon.
+static bool HasText(const std::string& line)
+{
+	const size_t command = FindCommand(line);
+	if (command == std::string::npos)
+		return false;
+	if (line.find(" :", command) != std::string::npos)
+		return true;
+	size_t word = command;
+	for (int i = 0; i < 2 && word != std::string::npos; ++i)
+		word = line.find_first_not_of(" \r\n", line.find(' ', word));
+	return word != std::string::npos;
+}
+
+
 // Many servers also end a line at a lone CR, so other commands can follow it. Each command is read
 // without what follows, because the names behind the CR are not its recipients. But if the message of a
-// command is encrypted or blocked, everything behind it belongs to the message.
+// command is encrypted or blocked, everything behind it belongs to the message. This is decided for
+// each recipient: the others get their own command only, and what follows is then sent once.
 std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 {
 	std::string result;
@@ -333,19 +349,50 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 			result += command;
 			continue;
 		}
-		const std::string processed = ProcessOutgoingCommand(command);
-		if (processed != command && command.find(" :", std::min(FindCommand(command), command.size())) != std::string::npos)
+		auto recipients = SplitRecipients(command);
+		if (recipients.empty())
+			recipients.push_back(command);
+
+		std::string sent;
+		bool modified = false, more = false;
+		for (const std::string& recipient : recipients)
 		{
-			// Blocked: the rest would be blocked too, with the same error once more.
-			if (processed.empty())
-				return result;
-			const std::string rest = command + a_line.substr(start);
-			// The engine leaves a line with the plaintext prefix and a CR as it is.
-			const std::string whole = ProcessOutgoingCommand(rest);
-			if (whole != rest)
-				return result + whole;
+			std::string processed = ProcessOutgoingCommand(recipient);
+			if (processed == recipient)
+			{
+				// A server that only knows LF must not read the next recipient as part of this text.
+				if (recipients.size() > 1)
+					processed += '\n';
+			}
+			else
+			{
+				modified = true;
+				if (HasText(recipient))
+				{
+					// Blocked: the rest would be blocked too, with the same error once more.
+					if (processed.empty())
+						continue;
+					std::string rest = recipient + a_line.substr(start);
+					// A text of one word needs no colon, but with the rest it does.
+					if (recipient.find(" :", FindCommand(recipient)) == std::string::npos)
+						rest.insert(recipient.rfind(' ', recipient.find_last_not_of(" \r")) + 1, 1, ':');
+					// The engine leaves a line with the plaintext prefix and a CR as it is.
+					const std::string whole = ProcessOutgoingCommand(rest);
+					if (whole != rest)
+					{
+						sent += whole;
+						continue;
+					}
+				}
+			}
+			sent += processed;
+			more = true;
 		}
-		result += processed;
+		// Keep the original target list when all engines pass it through.
+		result += modified ? sent : command;
+		// Everybody got the rest as a part of the message, or nobody gets anything.
+		if (!more)
+			return result;
 	}
 	return result;
 }

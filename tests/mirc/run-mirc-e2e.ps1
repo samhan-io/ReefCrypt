@@ -2072,6 +2072,15 @@ try {
         [void](Wait-Until { & $all | Where-Object { $_.Contains('PRIVMSG alice9 :hi') } } 5); Start-Sleep -Milliseconds 300
         $w = & $all
         if (($w | Where-Object { $_.Contains('PRIVMSG alice9 :hi') }) -and -not ($w | Where-Object { $_.Contains($m) -or $_.Contains(':secret') })) { Report PASS 'text behind a CR is not sent in plain text' } else { Report FAIL "behind a CR: $($w -join ' / ')" }
+        # Lists in which only one name has a key, and a text without a colon.
+        foreach ($c in @('PRIVMSG Nils2,alice9 $+(:open,$cr,PRIVMSG) Nils2 :$+ ', 2, 1), @('PRIVMSG alice9,Nils2 $+(:open,$cr,PRIVMSG) Nils2 :$+ ', 2, 1), @('NOTICE alice9,Nils2 $+(:open,$cr,NOTICE) Nils2 :$+ ', 2, 1), @('PRIVMSG Nils2 $+(open,$cr,words) ', 1, 0)) {
+            $m = New-Marker 'listcr'; $n0 = @(& $all).Count
+            [void](Invoke-Mc $A ('//sockwrite -n e2ecr ' + $c[0] + $m))
+            [void](Wait-Until { @(& $all).Count -ge $n0 + $c[1] + $c[2] } 5); Start-Sleep -Milliseconds 300
+            $w = @(& $all | Select-Object -Skip $n0)
+            $key = @($w | Where-Object { $_ -match ' Nils2 :\+OK \*' }).Count; $open = @($w | Where-Object { $_ -match ' alice9 :open\s*$' }).Count
+            if ($key -eq $c[1] -and $open -eq $c[2] -and -not ($w | Where-Object { $_.Contains($m) })) { Report PASS "behind a CR: $($c[0])" } else { Report FAIL "behind a CR: $($c[0]): $($w -join ' / ')" }
+        }
         [void](Invoke-Mc $A '/sockclose e2ecr')
 
         # A second command behind a CR, after text that is meant to be plain.
