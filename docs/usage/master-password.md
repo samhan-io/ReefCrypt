@@ -52,7 +52,7 @@ While the keys are locked:
 | Situation | What happens |
 | --- | --- |
 | You write to a contact or channel that has a key: a message, action, notice or topic | **Nothing is sent**, also with the `+p ` prefix. A line in the window says so. |
-| You write to somebody without a key | Sent as usual, in plain text. |
+| You write to somebody without a key, or to whom you [allowed plain text](multi-network.md#the-same-name-on-two-networks) | Sent as usual, in plain text. |
 | An encrypted message or topic arrives | It stays encrypted and is marked `[LOCKED]`. A message cannot be decrypted later. For a topic, unlock the keys and type `/topic #channel` to see it. |
 | Setting, showing, sharing or removing a key, or a key exchange | Refused. Key exchanges and channel keys from others get no answer. |
 | A contact changes nick | The key goes with the contact as usual. |

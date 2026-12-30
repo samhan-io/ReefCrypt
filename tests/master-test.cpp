@@ -1748,9 +1748,9 @@ static void TestTargets()
 			for(const std::string l_command : {"PRIVMSG ", "NOTICE ", "TOPIC "})
 				CheckEqual(Send(l_command + l_target + " :secret words", Unknown), "", l_command + l_target + " without a known network");
 			CheckEqual(Export(FiSH_HasAeadKey10, l_target), "1", l_target + " has an AEAD key");
-			CheckEqual(Export(FiSH_KeyState10, "- " + l_target), "aead", "state of " + l_target);
+			CheckEqual(Export(FiSH_KeyKinds10, "- " + l_target), "aead", "state of " + l_target);
 		}
-		CheckEqual(Export(FiSH_KeyState10, "- other"), "legacy", "the last section is found");
+		CheckEqual(Export(FiSH_KeyKinds10, "- other"), "legacy", "the last section is found");
 		CheckEqual(Export(FiSH_ListKeys10, "count"), "5", "all contacts are listed");
 		const std::string l_before = ReadAll(l_path);
 		Check(l_ini->SetMaster(TypedPassword(s_password)).protectedKeys == 5 && !Contains(ReadAll(l_path), "key=+OK "), "all keys are protected");
@@ -1810,10 +1810,21 @@ static void TestLines()
 			CheckEqual(Send("PRIVMSG " + l_target + " :secret words", Unknown), "", "nothing to " + l_target + " without a known network");
 		}
 		for(const std::string l_line : {"PRIVMSG #open :hello", "PRIVMSG nobody :hello", "NOTICE nobody :hello", "TOPIC #open :hello", "PRIVMSG #open,nobody :hello", "TOPIC #ecb", "TOPIC #ecb :",
-			"JOIN #ecb", "PING :x", "PRIVMSG elsewhere :hello", "PRIVMSG nobody :\x01""ACTION hello\x01", "NOTICE nobody :DH1080_INIT abc", "MODE #ecb +o x"})
+			"JOIN #ecb", "PING :x", "PRIVMSG nobody :\x01""ACTION hello\x01", "NOTICE nobody :DH1080_INIT abc", "MODE #ecb +o x"})
 			CheckEqual(Send(l_line), l_line + "\r\n", "[" + l_line + "] is sent");
-		CheckEqual(Send("PRIVMSG elsewhere :hello", Unknown), "", "a key on any network counts without a known network");
+
 		CheckEqual(Send("PRIVMSG nobody :hello", Unknown), "PRIVMSG nobody :hello\r\n", "no key on any network");
+
+		// A locked key that only exists for another network follows the same rules as one that is not locked.
+		const bool l_on = l_settings != "process_outgoing" && l_settings != "aead_notice", l_actions = l_settings == "encrypt_action";
+		for(const auto& [l_line, l_blocked] : {std::pair<std::string, bool>("PRIVMSG elsewhere :secret words", l_on), {"PRIVMSG Elsewhere@srv :secret words", l_on}, {"NOTICE elsewhere :secret words", l_on && !l_settings.empty()},
+			{"PRIVMSG elsewhere :\x01""ACTION secret words\x01", l_actions}, {"NOTICE elsewhere :DH1080_INIT abc", false}})
+		{
+			s_echoes.clear();
+			CheckEqual(Send(l_line), l_blocked ? "" : l_line + "\r\n", "[" + l_line + "], a key on another network");
+			Check(s_echoes.size() == static_cast<size_t>(l_blocked) && (!l_blocked || Contains(s_echoes[0], "but there is a key for this name, or a similar one, elsewhere")), "[" + l_line + "] is reported: " + (s_echoes.empty() ? "" : s_echoes[0]));
+		}
+		CheckEqual(Send("PRIVMSG elsewhere :hello", Unknown), "", "a key on any network counts without a known network");
 	}
 	s_context = "CTCP replies";
 	s_echoes.clear();
@@ -1865,7 +1876,7 @@ static void TestLines()
 	Check(Export(FiSH_GetKey10, "Net #ecb").empty() && Export(FiSH_GetKey10, "Net #ecb hex").empty() && Export(FiSH_GetKey10, "Net #cbc").empty(), "no key is returned");
 	const std::pair<const char*, const char*> l_states[] = {{"Net #ecb", "legacy"}, {"Net #aead", "aead"}, {"Net Both", "both"}, {"Net nobody", "none"}, {"- elsewhere", "legacy"}, {"Net elsewhere", "none"}, {"Net gone", "legacy"}, {"Net", "unknown"}};
 	for(const auto& [l_data, l_state] : l_states)
-		CheckEqual(Export(FiSH_KeyState10, l_data), l_state, std::string("state of ") + l_data);
+		CheckEqual(Export(FiSH_KeyKinds10, l_data), l_state, std::string("state of ") + l_data);
 	const std::string l_bytes = ReadAll(l_path);
 	CheckEqual(Export(FiSH_WriteKey10, "raw_bytes Net #ecb other"), "<none>", "write a key");
 	CheckEqual(Export(FiSH_WriteAeadKey10, "Net #aead " + s_aeadHex), "error", "write an AEAD key");
@@ -1883,7 +1894,7 @@ static void TestLines()
 	CheckEqual(Receive(":Both!u@h NOTICE me :+FISH-AEAD1K abc"), ":Both!u@h NOTICE me :+FISH-AEAD1K abc\r\n", "the script gets the offer and explains the problem");
 	Check(ReadAll(l_path) == l_bytes, "the file is untouched");
 	CheckEqual(Export(FiSH_CopyAeadKey10, "Net newnick Both"), "ok", "nick change");
-	CheckEqual(Export(FiSH_KeyState10, "Net newnick"), "aead", "the new nick is protected");
+	CheckEqual(Export(FiSH_KeyKinds10, "Net newnick"), "aead", "the new nick is protected");
 	bool l_listed = false;
 	Check(std::ranges::count(l_ini->ListKeys(fish_aead_kx::VerifiedTag, l_listed), "Net Both locked locked -") == 1 && l_listed, "the key list says locked");
 
@@ -1895,6 +1906,20 @@ static void TestLines()
 	Check(Contains(Receive(":srv 332 me #aead :" + l_topicFrame), "] hello there\n") && Contains(Send("TOPIC #aead :hello"), ":+FISH-AEAD1T "), "AEAD topics work again");
 	CheckEqual(Export(FiSH_GetKey10, "Net #cbc"), "cbc:cbc secret", "keys can be shown as before");
 	CheckEqual(Export(FiSH_GetKey10, "Net #cbc exists") + "," + Export(FiSH_GetKey10, "Net nobody exists") + "," + Export(FiSH_GetKey10, "Net #aead exists"), "1,,", "asking for a key does not return it");
+
+	s_context = "locked with an open offer";
+	std::string l_shareTag, l_shareNickTag, l_shareCode;
+	const std::string l_kim(64, 'd'), l_shared(64, 'e');
+	Check(l_ini->SetAeadKey("Net", "Kim", l_kim) && l_ini->SetAeadKey("Net", "#shared", l_shared) && fish_aead_kx::VerifiedTag(l_kim, l_shareTag)
+		&& fish_aead_kx::VerifiedNickTag(l_kim, "Kim", l_shareNickTag) && fish_aead_kx::VerificationCode(l_shared, l_shareCode)
+		&& l_ini->SetAeadVerified("Net", "Kim", l_shareTag) && l_ini->SetAeadVerified("Net", "Kim", l_shareNickTag, true), "a verified contact");
+	Check(Export(FiSH_AeadShare_Offer, "1 Net Kim #shared " + l_shareCode).starts_with("offer ") && Export(FiSH_AeadShare_Unanswered, "1").starts_with("wait "), "an offer waits");
+	CheckEqual(Export(FiSH_Master_Lock, "x"), "ok", "lock");
+	CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #shared " + l_shareCode + " 1"), "error locked", "no new key");
+	Check(Send("PRIVMSG #shared :secret words").empty(), "the shared key counts as a locked key");
+	Check(l_ini->UnlockMaster(TypedPassword(s_password)).result == MasterResult::Ok, "unlock again");
+	CheckEqual(Export(FiSH_AeadShare_Unanswered, "1"), "none", "the offer is forgotten");
+	Check(l_ini->GetAeadKey("Net", "#shared") == l_shared && l_ini->GetAeadVerified("Net", "Kim", true) == l_shareNickTag, "key and mark are still there");
 
 	s_context = "damaged";
 	WriteAll(l_path, Replace(ReadAll(l_path), "master=1,", "master=2,"));

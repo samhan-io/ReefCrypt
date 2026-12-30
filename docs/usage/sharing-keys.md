@@ -68,6 +68,8 @@ channel key* asks the same question in a window.
   can compare it.
 - Look at the name of the channel. ReefCrypt warns you about letters that are not plain ASCII, because
   some look like other letters.
+- If you have a key for the same or a similar channel name on another network, ReefCrypt says so. If you
+  expected that key to be used here, the server may have changed its network name.
 - An offer waits for ten minutes. It is dropped when Alice changes nick, when you disconnect, lock
   the keys or close mIRC. Ask Alice to share the key again.
 - Only accept a key from somebody who should decide about the channel. Whoever made the key can
@@ -108,6 +110,8 @@ who got the key when mIRC closes.
 
 ReefCrypt does not share a key for a channel whose name has invisible characters, spaces of any kind or
 characters that change the direction of the text. Two such names can look the same.
+It also refuses names such as `&#channel`, because some servers read them as the administrators of
+`#channel`.
 
 With `no_legacy=1`, a `blow.ini` that is not saved as Unicode cannot hold every letter. Windows then
 uses a similar one, which is the name of another channel. ReefCrypt refuses such a name instead of

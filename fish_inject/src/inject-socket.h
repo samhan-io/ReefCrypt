@@ -88,6 +88,7 @@ protected:
 
 	// used internally:
 	void Identify(const char* a_data, size_t a_len);
+	std::string ProcessOutgoingCommand(const std::string& a_command);
 	std::string ProcessOutgoingLine(const std::string& a_line);
 	bool IsUnchangedByEngines(const std::string& a_text);
 	void OnSendingWebSocket(const char* a_data, size_t a_len);

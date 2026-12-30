@@ -10,6 +10,22 @@ about them. The project's own document is
 
 ## Known weaknesses
 
+### Plain text caused by the server (before 1.2.1)
+
+Before 1.2.1, the server or a proxy could turn off the encryption of a whole connection. Use 1.2.1 or
+later. See [Known issues](../troubleshooting/known-issues.md#before-121-a-server-could-turn-off-the-encryption).
+Version 1.2.1 also fixes [other problems](../troubleshooting/known-issues.md#other-problems-fixed-in-121):
+plain text after a changed network name, after a nick change behind it, or to `@#chan`, and keys that
+others could replace.
+
+The server still delivers your messages and chooses names. It can tell mIRC that a contact has a new
+nick. If the key does not follow, ReefCrypt [does not send](../usage/nick-changes.md#if-the-key-was-not-copied)
+your messages until you decide. It remembers such nicks until you restart mIRC. A nick that the server
+or a person only tells you in a message is not known to ReefCrypt: messages to it are plain text if it
+has no key.
+Connections to [WebSocket servers](../troubleshooting/known-issues.md#websocket-servers) are not
+encrypted. Since version 1.3, messages for a contact with a key are not sent there.
+
 ### Unsigned distribution
 
 The binaries are not signed. A third party could provide similar, malicious files, and there is
@@ -49,7 +65,8 @@ IRC and FiSH cannot verify that the remote party is who they claim to be.
 ### No protection against MITM attacks
 
 FiSH does nothing to protect against man-in-the-middle attacks. This includes the DH1080 key
-exchange.
+exchange. ReefCrypt asks before somebody else's exchange replaces a key and shows the address of the
+sender, but the server can change that too. It cannot tell you who is asking.
 
 ## Using ReefCrypt securely
 
@@ -80,7 +97,9 @@ This is an incomplete list of steps that raise the level of security:
 - **AEAD** for authenticated, replay-resistant messages. See [AEAD channels and queries](../usage/aead.md)
   and the [specification](../fish-aead-v1.md).
 - **Fail-closed sending.** A configured key that cannot be used blocks the message. It is not
-  sent in plain text.
+  sent in plain text. This includes a key that belongs to another network, because the server chooses
+  the network name.
+- **No silent key changes.** A key exchange replaces an existing key only if you started it or accept it.
 - **Unauthenticated marks** on messages, actions, notices and topics in AEAD conversations, and an option
   to drop such messages.
 
@@ -125,7 +144,8 @@ What it gives you:
 
 - A copy of `blow.ini` is useless without the password. How long guessing takes depends on the
   password, so use the suggested words or something as long.
-- While the keys are locked, nothing is sent to a contact that has a key.
+- While the keys are locked, nothing is sent to a contact that has a key, unless you allowed plain text
+  for that contact because its key belongs to [another network](../usage/multi-network.md#the-same-name-on-two-networks).
 - The password is typed in a window of the DLL. It never passes through mIRC scripts, variables,
   logs or the command line. ReefCrypt overwrites the password and all derived keys in memory after
   use. While the keys are unlocked, the data key stays in memory, and the key of a contact is there

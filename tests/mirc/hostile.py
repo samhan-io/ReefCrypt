@@ -1,4 +1,4 @@
-"""Test server for the recognition of IRC connections (S37 to S39 of run-mirc-e2e.ps1).
+"""Test server for the recognition of IRC connections (S37 to S39 and S56 of run-mirc-e2e.ps1).
 
 Every --serve NAME:PORT opens a port on 127.0.0.1 whose connections behave as NAME says. NAME is one or
 more words joined by "+":
@@ -9,16 +9,19 @@ more words joined by "+":
   nostarttls offers STARTTLS, floods, and refuses it
   socks4, socks5, http    a proxy that answers in single bytes and plays the IRC server itself
   longproxy  with one of the proxies: a long answer in one packet, with the greeting behind it
+  splitproxy with one of the proxies: the usual answer in two parts, with a pause between them
   ws         IRC over WebSocket, also with TLS
   flood      sends more than 8 KB as soon as the connection is open
   ping       sends PING, like an HTTP request and with NUL, as soon as the connection is open
   early      sends a message with a false mark as soon as the connection is open
   half       sends half a line as soon as the connection is open, and the rest after the first data
+  other      the network is called OtherNet
+  unnamed    the server sends no network name
   echo       not IRC: returns every byte
   web        not IRC: answers every HTTP request with the file --body
 
-The rest is a small IRC server that announces the network TestNet, lets everybody join and answers
-nobody. Every line that a client sends is written to the log as "NAME >> line".
+The rest is a small IRC server that announces the network TestNet, or what NAME says, lets everybody
+join and answers nobody. Every line that a client sends is written to the log as "NAME >> line".
 
 Usage: python hostile.py LOG [--cert PEM] [--body FILE] --serve NAME:PORT ...
 """
@@ -148,10 +151,17 @@ def trickle(sock, data):
         time.sleep(0.02)
 
 
-def proxy(sock, kind, long, extra):
+def proxy(sock, kind, long, split, extra):
     """Answers like a proxy. extra follows the last answer in the same packet if long is set."""
     def answer(data, last=False):
-        if long:
+        if split:
+            # In front of the empty line of HTTP, and after 4 bytes of the 10 of SOCKS5 and the 8 of SOCKS4.
+            size = len(data) - 2 if kind == "http" else 4
+            sock.sendall(data[:size])
+            time.sleep(0.5)
+            if data[size:]:
+                sock.sendall(data[size:])
+        elif long:
             sock.sendall(data + (extra if last else b""))
         else:
             trickle(sock, data)
@@ -178,7 +188,8 @@ def proxy(sock, kind, long, extra):
         request += sock.recv(2)
         log("proxy", "--", repr(request))
         # The longest answers have a domain name or an IPv6 address.
-        answer(b"\5\0\0" + (b"\x03\xff" + b"p" * 255 if long else b"\x04" + b"\0" * 16) + b"\0\0", True)
+        address = b"\x03\xff" + b"p" * 255 if long else b"\x01" + b"\0" * 4 if split else b"\x04" + b"\0" * 16
+        answer(b"\5\0\0" + address + b"\0\0", True)
 
 
 def serve(sock, name):
@@ -196,7 +207,7 @@ def serve(sock, name):
     try:
         kind = next((w for w in words if w in ("socks4", "socks5", "http")), None)
         if kind:
-            proxy(sock, kind, "longproxy" in words, greeting if "tls" not in words else b"")
+            proxy(sock, kind, "longproxy" in words, "splitproxy" in words, greeting if "tls" not in words else b"")
             if "longproxy" in words and "tls" not in words:
                 greeting = b""
         conn = sock
@@ -267,7 +278,8 @@ def serve(sock, name):
                 if user and nick != "*" and not registered:
                     registered = True
                     reply(f":{SRV} 001 {nick} :Welcome")
-                    reply(f":{SRV} 005 {nick} NETWORK=TestNet CHANTYPES=# :are supported by this server")
+                    network = "" if "unnamed" in words else "NETWORK=OtherNet " if "other" in words else "NETWORK=TestNet "
+                    reply(f":{SRV} 005 {nick} {network}CHANTYPES=# :are supported by this server")
                     reply(f":{SRV} 422 {nick} :MOTD File is missing")
     except (OSError, ssl.SSLError, IndexError, KeyError) as e:
         log(name, "--", f"closed: {e!r}")

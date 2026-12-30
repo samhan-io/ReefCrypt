@@ -434,12 +434,12 @@ function Share-AeadKey([string]$TargetA, [string]$TargetB) {
 function Get-Code($Inst, [string]$Target) { Invoke-Mc $Inst ('$dll(%FiSH_dll,FiSH_AeadVerify,' + "$Net $Target" + ')') -Eval }
 # Rules for ircd.py, for example 'drop DHAEAD1_REPLY'. No argument: deliver everything.
 function Set-Filter([string]$Rule = '') { [IO.File]::WriteAllText("$WireLog.filter", $Rule, [Text.Encoding]::ASCII) }
-# Makes ircd.py send raw lines to alice, as a hostile server or a bouncer would.
 function Send-Raw([string[]]$Lines) {
+    # The server sends these lines to Alice as they are. It must have taken the lines before them.
+    if (-not (Wait-Until { -not (Test-Path -LiteralPath "$WireLog.play") } 10)) { throw 'the server does not send the raw lines' }
     [IO.File]::WriteAllText("$WireLog.tmp", (($Lines | ForEach-Object { "Alice $_`n" }) -join ''), [Text.Encoding]::Latin1)
     [IO.File]::Move("$WireLog.tmp", "$WireLog.play", $true)
 }
-# Alice shows a line sent by the server. $Match is what testhook.mrc logs.
 function Expect-Raw([string]$Label, [string]$Line, [string]$Match) {
     $from = @(Get-Events $script:A).Count
     Send-Raw $Line
@@ -1653,6 +1653,7 @@ try {
         # A hostile server or operator. Only the date can tell that an old topic is served again.
         Expect-Raw 'an old topic served on join is marked' ":irc.test 332 Alice #top :$firstFrame" "N332 #top \[AEAD OLD TOPIC $date\] hello $m1"
         Expect-Raw 'an old topic set again is marked' ":Eve!e@127.0.0.1 TOPIC #top :$firstFrame" "TOPIC Eve #top \[AEAD OLD TOPIC $date\] hello $m1"
+        Expect-Raw 'a topic with a space in front of the nick is marked' ': Eve!e@127.0.0.1 TOPIC #top :[AEAD] fake' 'TOPIC Eve #top \[UNAUTHENTICATED\] \[AEAD\] fake'
         Expect-Raw 'a cut topic is marked' ":irc.test 332 Alice #top :$($firstFrame.Substring(0, $firstFrame.Length - 4))" 'N332 #top \[UNAUTHENTICATED\] \+FISH-AEAD1T \S+'
         Expect-Raw '/list leaves the ciphertext' ":irc.test 322 Alice #top 5 :$firstFrame" "N322 #top 5 $([regex]::Escape($firstFrame))"
         $fake = '[AEAD 2026-12-22 14:03] fake'; $marked = '\[UNAUTHENTICATED\] \[AEAD 2026-12-22 14:03\] fake'
@@ -1744,6 +1745,7 @@ try {
                 @('a CR inside the channel name', "$src PRIVMSG #o${cr}ld :[AEAD] fake", $chan),
                 @('a CR in front of a line', "$cr$src PRIVMSG Alice :[AEAD] fake", $query),
                 @('a NUL after the text', "$src PRIVMSG #old :[AEAD] fake$nul hidden", $chan),
+                @('a notice with a space in front of the nick', ": $($src.Substring(1)) NOTICE #old :[AEAD] fake", $notice),
                 @('a notice without a target', "$src NOTICE :[AEAD] fake", $notice),
                 @('a private message to +Alice', "$src PRIVMSG +Alice :[AEAD] fake", $query),
                 @('a private message to a list', "$src PRIVMSG Alice,#old :[AEAD] fake", $query),
@@ -1781,6 +1783,9 @@ try {
         @('an early PING with TLS', 'tls+ping', '+', '', ''),
         @('half a line', 'half', '', '', ''),
         @('SOCKS5, answers in single bytes', 'socks5', '', '5', ''),
+        @('SOCKS5, answer in two parts', 'socks5+splitproxy', '', '5', ''),
+        @('SOCKS4, answer in two parts', 'socks4+splitproxy', '', '4', ''),
+        @('HTTP proxy, answer in two parts', 'http+splitproxy', '', 'p', ''),
         @('SOCKS4, extra data after the answer', 'socks4+longproxy+flood', '', '4', ''),
         @('SOCKS5, long answer and extra data', 'socks5+longproxy+flood', '', '5', ''),
         @('HTTP proxy, long answer and extra data', 'http+longproxy+flood', '', 'p', ''),
@@ -1789,7 +1794,7 @@ try {
         @('a script that sends lines before the registration', 'script1', '', '', 'lines'),
         @('a script that registers in lower case', 'script2', '', '', 'register')
     )
-    $others = 'web', 'tls+web', 'echo', 'tls+echo', 'ws', 'tls+ws'
+    $others = 'web', 'tls+web', 'echo', 'tls+echo', 'ws', 'tls+ws', 'plain', 'other', 'unnamed'
     $names = @($servers | ForEach-Object { $_[1] }) + $others
     $script:HostPort = @{}
     foreach ($n in $names) { $l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $l.Start(); $HostPort[$n] = $l.LocalEndpoint.Port; $l.Stop() }
@@ -1797,6 +1802,397 @@ try {
     $hostile = Start-Process -FilePath $py -ArgumentList (@('-u', "`"$(Join-Path $PSScriptRoot 'hostile.py')`"", "`"$HostLog`"", '--cert', "`"$CertFile.key`"", '--body', "`"$DataFile`"") `
         + @($names | ForEach-Object { '--serve', "$($_):$($HostPort[$_])" })) -WindowStyle Hidden -PassThru
     [void](Wait-Until { @(Read-Lines $HostLog).Count -gt 0 } 10)
+
+    # ---- 52
+    Scenario 'S52 lines and targets that need the key' {
+        if (-not (Test-Export $Build 'FiSH_AllowPlain10')) { Report SKIP 'alice build looks up @#chan literally'; return }
+        if (-not (Join-Chan '#ops')) { Report FAIL 'both clients joined #ops'; return }
+        # Not the keys of S27: Set-LegacyKey waits until the stored key changes.
+        foreach ($i in $A, $B) { if (-not (Set-LegacyKey $i '#ops' 'cbc:opslinekey')) { Report FAIL "$($i.Nick) stored the key"; return } }
+        if (-not (Set-LegacyKey $A 'Carol' 'carollinekey')) { Report FAIL 'alice stored the key for Carol'; return }
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,INI_SetBool,encrypt_notice 1)') -Eval)
+        # mIRC sends nothing for /onotice and /omsg unless somebody else is an operator.
+        [void](Invoke-Mc $A "/mode #ops +o $($B.Nick)")
+        if (-not (Wait-Until { (Invoke-Mc $A ('$nick(#ops,' + $B.Nick + ',o)') -Eval) -match '^[1-9]' } 5)) { Report FAIL 'bob is not an operator'; return }
+        # The command, what the wire has to show, and whether the test server delivers it to the peer.
+        foreach ($c in @('/onotice #ops hello', 'NOTICE @#ops :\+OK \*', 1), @('/omsg #ops hello', 'PRIVMSG @#ops :\+OK \*', 1), @('/notice +#ops hello', 'NOTICE \+#ops :\+OK \*', 1),
+            @('/msg @#ops hello', 'PRIVMSG @#ops :\+OK \*', 1), @('/describe @#ops hello', 'PRIVMSG @#ops :\x01ACTION \+OK \*', 1), @('/msg #ops +picard', 'PRIVMSG #ops :\+OK \*', 1),
+            @('/notice #ops DHello', 'NOTICE #ops :\+OK \*', 1), @('/raw PRIVMSG #ops', 'PRIVMSG #ops :\+OK \*', 1), @('/raw :Alice privmsg  #ops  :hello', '(?i)PRIVMSG +#ops +:\+OK \*', 0),
+            @('/raw PRIVMSG #ops, :hello', 'PRIVMSG #ops :\+OK \*', 1), @('/raw NOTICE ,#ops :hello', 'NOTICE #ops :\+OK \*', 1),
+            @('/msg Carol@irc.example.org hello', 'PRIVMSG Carol@irc.example.org :\+OK ', 0), @('/raw NOTICE Carol,#ops :hello', 'NOTICE Carol :\+OK ', 0)) {
+            $m = New-Marker 'form'; $w0 = @(Get-WireOut).Count; $from = @(Get-Events $B).Count
+            [void](Invoke-Mc $A "$($c[0]) $m")
+            [void](Wait-Until { @(Wire-Since $w0 | Where-Object { $_ -match "alice: .*$($c[1])" }).Count -ge 1 } 5)
+            $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (PRIVMSG|NOTICE) ' })
+            $arrived = -not $c[2] -or (Wait-Event $B $from "(TEXT|NOTICE|ACTION) Alice .*$m")
+            if ($w -match $c[1] -and $arrived) { Report PASS "$($c[0]) is encrypted" } else { Report FAIL "$($c[0]): arrived=$arrived, wire: $($w -join ' / ')" }
+        }
+        $m = New-Marker 'blocked'; $w0 = @(Get-WireOut).Count
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,INI_SetSectionBool,' + "$Net #ops encrypt_topic 1" + ')') -Eval)
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net #opsaead $('5a' * 32)" + ')') -Eval)
+        foreach ($c in 'CNOTICE Carol,Dave #ops :', 'WALLCHOPS #ops :', 'PRIVMSG #ops ', 'TOPIC #ops, :', 'TOPIC #ops,#x :', 'TOPIC :#ops :', 'SATOPIC #ops, :', 'CPRIVMSG #ops, #x :',
+            'TOPIC #opsaead, :', 'SATOPIC #opsaead :', 'WALLCHOPS #opsaead :', 'PRIVMSG :#opsaead :') { [void](Invoke-Mc $A "/raw ${c}hello $m") }
+        Start-Sleep -Milliseconds 800
+        $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (C?PRIVMSG|C?NOTICE|WALLCHOPS|(SA)?TOPIC) ' })
+        if (-not $w) { Report PASS 'lines that cannot be encrypted are not sent' } else { Report FAIL "on the wire: $($w -join ' / ')" }
+    }
+
+    # ---- 53
+    Scenario 'S53 a key exchange that would replace a key' {
+        if (-not (Test-Export $Build 'FiSH_KeyState10')) { Report SKIP 'alice build replaces keys without a question'; return }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        $said = { param($Text) [int](Invoke-Mc $A ('$fline(Status Window,*' + $Text + '*,0)') -Eval) }
+        $public = { (Invoke-Mc $A '$dll(%FiSH_dll,DH1080_gen,$null)' -Eval).Split(' ')[1] }
+        $init = { param($Nick, $Mode = '') ":${Nick}!u@127.0.0.1 NOTICE Alice :DH1080_INIT $(& $public)$Mode" }
+        $check = { param($Label, [bool]$Ok) if ($Ok) { Report PASS $Label } else { Report FAIL "$Label (last line: '$(Invoke-Mc $A '$strip($line(Status Window,$line(Status Window,0)))' -Eval)')" } }
+        $question = 'wants to replace a Blowfish key'
+
+        # A contact without a key needs no question, also with an old version.
+        if (-not (Clear-QueryKeys)) { Report FAIL 'the old keys were removed'; return }
+        [void](Invoke-Mc $B '/keyx Alice')
+        & $check 'the first exchange needs no question' ((Wait-Key $A $B.Nick) -and (Wait-Key $B 'Alice') -and (& $said $question) -eq 0)
+        # The user starts one: as before on this side. The peer asks if it is this version too.
+        $old = Get-KeyValue $A $B.Nick; $peerAsks = Test-Export $PeerBuild 'FiSH_KeyState10'
+        [void](Invoke-Mc $A "/keyx $($B.Nick)")
+        if ($peerAsks) { Start-Sleep -Milliseconds 1500; [void](Invoke-Mc $B '/FiSH.dhaccept Alice') }
+        & $check 'an exchange that the user started needs no question' ((Wait-Key $A $B.Nick $old) -and (& $said $question) -eq 0)
+        $m = New-Marker 'own'; [void](Send-Expect 'both sides use the new key' $A "/msg $($B.Nick) hello $m" $B "TEXT Alice query .*$m")
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        # The peer starts one.
+        $old = Get-KeyValue $A $B.Nick
+        [void](Invoke-Mc $B '/keyx Alice')
+        & $check 'the user is asked before the key is replaced' ((Wait-Until { (& $said "$($B.Nick) $question") -eq 1 } 8) -and (Get-KeyValue $A $B.Nick) -eq $old)
+        [void](Invoke-Mc $A "/FiSH.dhaccept $($B.Nick)")
+        & $check 'the key is replaced after the user accepts' (Wait-Key $A $B.Nick $old)
+        $m = New-Marker 'accepted'; [void](Send-Expect 'messages after the accepted exchange' $B "/msg Alice hello $m" $A "TEXT $($B.Nick) query .*$m")
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+
+        # Lines of a server that plays the contacts.
+        $nicks = 'Carl', '|x', '[bob]', 'Dave', '{', 'Frank', 'Gina', 'Hugo'
+        foreach ($n in $nicks) { if (-not (Set-LegacyKey $A $n "cbc:old$($n.Length)")) { Report FAIL "alice stored the key for $n"; return } }
+        $keys = { ($nicks | ForEach-Object { Get-KeyValue $A $_ }) -join ' ' }
+        $before = & $keys
+        Send-Raw (& $init 'Dave' ' CBC'); $sent = [Diagnostics.Stopwatch]::StartNew()
+        & $check 'a request that waits' (Wait-Until { (& $said "Dave $question") -eq 1 } 5)
+
+        Send-Raw (& $init 'Carl')
+        & $check 'the question names a change from CBC to ECB' (Wait-Until { (& $said 'The new key would use ECB. Your current key uses CBC') -eq 1 } 5)
+        Send-Raw @(1..20 | ForEach-Object { & $init 'Carl' ' CBC' })
+        Start-Sleep -Seconds 2
+        & $check 'twenty more requests show no other question' ((& $said "Carl $question") -eq 1 -and (& $keys) -eq $before)
+        [void](Invoke-Mc $A '/FiSH.dhaccept Carl')
+        & $check 'a request that changed is shown again' ((& $said "Carl $question") -eq 2 -and (& $keys) -eq $before)
+        $w0 = @(Read-Lines $WireLog).Count
+        [void](Invoke-Mc $A '/FiSH.dhaccept Carl')
+        & $check 'the changed request can be accepted' ((Wait-Key $A 'Carl' 'cbc:old4') -and [bool](Wait-Until { Read-Lines $WireLog | Select-Object -Skip $w0 | Where-Object { $_ -match 'NOTICE Carl :DH1080_FINISH \S+ CBC$' } } 5))
+        $before = & $keys
+
+        Send-Raw (& $init '|x' ' CBC'); [void](Wait-Until { (& $said "|x $question") -eq 1 } 5)
+        [void](Invoke-Mc $A '/FiSH.dhdecline |x')
+        & $check 'the user can decline' ((& $said 'declined the DH1080 key exchange with |x') -eq 1 -and (& $keys) -eq $before)
+        [void](Invoke-Mc $A '/FiSH.dhaccept |x')
+        & $check 'a declined request is gone' ((& $said 'No DH1080 key exchange request from |x') -eq 1 -and (& $keys) -eq $before)
+
+        Send-Raw (& $init ']bob[' ' CBC')
+        & $check 'another spelling: the question names the stored contact' (Wait-Until { (& $said 'key stored for ~bob~ on') -eq 1 -and (& $said 'may belong to somebody else') -eq 1 } 5)
+        Send-Raw ':]bob[!u@127.0.0.1 NICK :zed'
+        & $check 'a request ends with a nick change' (Wait-Until { (& $said 'request from ]bob?*expired') -eq 1 } 5)
+        [void](Invoke-Mc $A '/FiSH.dhaccept ]bob[')
+        & $check 'the key of the other spelling stays' ((& $keys) -eq $before)
+
+        # A key that only exists for another network.
+        [void](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes OtherNet Olga cbc:olga)' -Eval)
+        Send-Raw (& $init 'Olga' ' CBC')
+        & $check 'a key on another network leads to a question' (Wait-Until { (& $said 'Olga wants to set up a Blowfish key') + (& $said "Olga $question") -eq 1 } 5)
+
+        # Nicks that mean something in a script, and more contacts than questions.
+        Send-Raw @('{', '$me', '%x', '$chr(65)', 'Frank', 'Gina', 'Hugo' | ForEach-Object { & $init $_ ' CBC' })
+        Start-Sleep -Seconds 3
+        $all = (& $said $question) + (& $said 'wants to set up a Blowfish key')
+        # Bob and Carl were accepted, which makes room for others: Dave, |x, ]bob[, Olga and one more.
+        & $check "no more than five questions for contacts that wait ($all in all)" ($all -eq 8 -and (& $keys) -eq $before)
+        [void](Invoke-Mc $A '/FiSH.dhaccept Hugo')
+        & $check 'a request without a question is shown before it is accepted' ((& $said "Hugo $question") -eq 1 -and (& $keys) -eq $before)
+
+        # Somebody else takes the nick while a request waits.
+        foreach ($n in 'Ivy', 'Jan') { if (-not (Set-LegacyKey $A $n 'cbc:oldkey')) { Report FAIL "alice stored the key for $n"; return } }
+        [void](Invoke-Mc $A '/hfree -w reefcrypt.fish.dhshown')
+        $before = & $keys; $ivy = Get-KeyValue $A 'Ivy'; $jan = Get-KeyValue $A 'Jan'
+        Send-Raw (":Ivy!ivy@real.example NOTICE Alice :DH1080_INIT $(& $public) CBC")
+        & $check 'the question shows the address' (Wait-Until { (& $said "Ivy $question*The request came from ivy@real.example.") -eq 1 } 5)
+        Send-Raw (":Ivy!e%me`$me@attacker.example NOTICE Alice :DH1080_INIT $(& $public) CBC"); Start-Sleep -Milliseconds 800
+        [void](Invoke-Mc $A '/FiSH.dhaccept Ivy')
+        & $check 'a swapped request is shown again, with its address' ((& $said "Ivy $question*The request came from e?me?me@attacker.example.") -eq 1 -and (Get-KeyValue $A 'Ivy') -eq $ivy)
+        Send-Raw (":Jan!jan@real.example NOTICE Alice :DH1080_INIT $(& $public) CBC")
+        [void](Wait-Until { (& $said "Jan $question") -eq 1 } 5)
+        Send-Raw ':Jan!jan@real.example QUIT :bye'
+        & $check 'a request ends when the contact leaves' (Wait-Until { (& $said 'request from Jan expired') -eq 1 } 5)
+        [void](Invoke-Mc $A '/FiSH.dhaccept Jan')
+        & $check 'and cannot be accepted' ((& $said 'No DH1080 key exchange request from Jan') -eq 1 -and (Get-KeyValue $A 'Jan') -eq $jan)
+        # Mircryption asks with another command. The answer after a question has to be the one that it understands.
+        if (-not (Set-LegacyKey $A 'Mia' 'cbc:oldkey')) { Report FAIL 'alice stored the key for Mia'; return }
+        $key = & $public
+        Send-Raw ":Mia!mia@real.example NOTICE Alice :DH1080_INIT $key CBC"
+        [void](Wait-Until { (& $said "Mia $question") -eq 1 } 5)
+        Send-Raw ":Mia!mia@real.example NOTICE Alice :DH1080_INIT_cbc $key"; Start-Sleep -Milliseconds 800
+        [void](Invoke-Mc $A '/FiSH.dhaccept Mia')
+        & $check 'a request that became one of Mircryption is shown again' ((& $said "Mia $question") -eq 2 -and (Get-KeyValue $A 'Mia') -eq 'cbc:oldkey')
+        $w0 = @(Read-Lines $WireLog).Count
+        [void](Invoke-Mc $A '/FiSH.dhaccept Mia')
+        & $check 'an accepted request of Mircryption gets DH1080_FINISH_cbc' ((Wait-Key $A 'Mia' 'cbc:oldkey') -and (Get-KeyValue $A 'Mia').StartsWith('cbc:') `
+                -and [bool](Wait-Until { Read-Lines $WireLog | Select-Object -Skip $w0 | Where-Object { $_ -match 'NOTICE Mia :DH1080_FINISH_cbc [A-Za-z0-9+/]+$' } } 5))
+        # The tests use no_legacy=1. Without it, a new key replaces the global one as well.
+        [void](Invoke-Mc $A '$dll(%FiSH_dll,INI_SetBool,no_legacy 0)' -Eval); [void](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_SetIniPath,%blow_ini)' -Eval)
+        if (-not (Set-LegacyKey $A 'Kim' 'cbc:oldkey')) { Report FAIL 'alice stored the key for Kim'; return }
+        Send-Raw (& $init 'Kim' ' CBC')
+        & $check 'the question names the global key' (Wait-Until { (& $said 'also replaces the key for Kim that is used on every network') -eq 1 } 5)
+        foreach ($n in 'Ivy', 'Jan', 'Kim', 'Mia') { [void](Invoke-Mc $A "/FiSH.removekey $n") }
+        [void](Invoke-Mc $A '$dll(%FiSH_dll,INI_SetBool,no_legacy 1)' -Eval); [void](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_SetIniPath,%blow_ini)' -Eval)
+
+        [void](Wait-Until { $sent.Elapsed.TotalSeconds -gt 113 } 115)
+        & $check 'a request expires' ((& $said 'request from Dave expired') -eq 1)
+        [void](Invoke-Mc $A '/FiSH.dhaccept Dave')
+        & $check 'an expired request cannot be accepted' ((& $said 'No DH1080 key exchange request from Dave') -eq 1 -and (& $keys) -eq $before)
+        & $check 'no script error' ((& $said 'fish_10.mrc)') -eq 0)
+        foreach ($n in $nicks) { [void](Invoke-Mc $A "/FiSH.removekey $n") }
+    }
+
+    # ---- 55
+    Scenario 'S55 names behind a changed network name' {
+        if (-not (Test-Export $Build 'FiSH_ReportServer10')) { Report SKIP 'alice build sends plain text after a nick change'; return }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        $said = { param($Text) [int](Invoke-Mc $A ('$fline(Status Window,*' + $Text + '*,0)') -Eval) }
+        $name = { param($Value) Send-Raw ":irc.test 005 Alice NETWORK=$Value :are supported by this server"; Start-Sleep -Milliseconds 500 }
+        # Sends a line and returns what reached the server.
+        $say = { param($Line, $Marker)
+            $w0 = @(Get-WireOut).Count
+            [void](Invoke-Mc $A "$Line$Marker")
+            Start-Sleep -Milliseconds 600
+            Wire-Since $w0 | Where-Object { $_ -match ' PRIVMSG ' } }
+        $blocked = { param($Label, $Nick) $m = New-Marker 'nick'; $w = @(& $say "/msg $Nick " $m); if ($w.Count -eq 0) { Report PASS $Label } else { Report FAIL "${Label}: $($w -join ' / ')" } }
+        foreach ($n in 'Nina', 'Nils', 'Nate') { if (-not (Set-LegacyKey $A $n "cbc:key$n")) { Report FAIL "alice stored the key for $n"; return } }
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net Nell $('6c' * 32)" + ')') -Eval)
+        [void](Invoke-Mc $A '/query -n Nina')
+        & $name 'Renamed'
+        Send-Raw ':Nina!n@127.0.0.1 NICK :Nina2', ':Nell!n@127.0.0.1 NICK :Nell2'
+        if (-not (Wait-Until { (Invoke-Mc $A '$query(Nina2)' -Eval) -eq 'Nina2' } 8)) { Report FAIL 'mIRC renamed the query'; return }
+        $m = New-Marker 'query'; $w = @(& $say '/editbox -n Nina2 hello ' $m)
+        if ($w.Count -eq 0) { Report PASS 'text typed in the renamed query is not sent' } else { Report FAIL "renamed query: $($w -join ' / ')" }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        & $blocked 'a message to the new nick is not sent' 'Nina2'
+        if (Wait-Until { (& $said 'Nina2 NOT sent: a contact with a key changed nick to this one') -ge 1 } 5) { Report PASS 'the message says why' } else { Report FAIL 'no message' }
+        & $blocked 'an AEAD contact' 'Nell2'
+        Send-Raw ': Nina2!n@127.0.0.1 NICK :Nina3'; Start-Sleep -Milliseconds 500; & $name $Net
+        & $blocked 'another nick change and the old network name do not help' 'Nina3'
+        & $blocked 'the nick before it' 'Nina2'
+        $public = (Invoke-Mc $A '$dll(%FiSH_dll,DH1080_gen,$null)' -Eval).Split(' ')[1]
+        Send-Raw ":Nina3!n@127.0.0.1 NOTICE Alice :DH1080_INIT $public CBC"
+        if (Wait-Until { (& $said 'contact with a key changed nick to Nina3') -eq 1 } 5) { Report PASS 'a key exchange with the new nick asks first' } else { Report FAIL 'no question for the new nick' }
+        # The user decides.
+        [void](Invoke-Mc $A '/FiSH.dhaccept Nina3')
+        $m = New-Marker 'exchanged'; $w = @(& $say '/msg Nina3 ' $m)
+        if ($w.Count -eq 1 -and $w[0] -match 'PRIVMSG Nina3 :\+OK \*') { Report PASS 'an accepted exchange ends the block' } else { Report FAIL "exchange: $($w -join ' / ')" }
+        [void](Invoke-Mc $A '/FiSH.allowplain Nell2')
+        $m = New-Marker 'allowed' -Plain; $w = @(& $say '/msg Nell2 ' $m)
+        if ($w.Count -eq 1 -and $w[0].Contains($m)) { Report PASS 'the user can allow plain text' } else { Report FAIL "allowplain: $($w -join ' / ')" }
+        # The usual case, and without NickTracker.
+        Send-Raw ':Nils!n@127.0.0.1 NICK :Nils2'
+        [void](Wait-Key $A 'Nils2')
+        $m = New-Marker 'copied'; $w = @(& $say '/msg Nils2 ' $m)
+        if ($w.Count -eq 1 -and $w[0] -match 'PRIVMSG Nils2 :\+OK \*') { Report PASS 'a copied key is used' } else { Report FAIL "copied: $($w -join ' / ')" }
+        [void](Invoke-Mc $A '/set %NickTrack Off')
+        Send-Raw ':Nate!n@127.0.0.1 NICK :Nate2'; Start-Sleep -Milliseconds 500
+        & $blocked 'NickTracker is off: the new nick needs a decision' 'Nate2'
+        [void](Invoke-Mc $A '/set %NickTrack On')
+
+        # Names that the code page of Windows lacks: a word in Cyrillic and one in Japanese.
+        $mir = '$+($chr(35),$chr(1084),$chr(1080),$chr(1088))'; $nihon = '$+($chr(35),$chr(26085),$chr(26412))'
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes ' + "$Net $mir cbc:mirkey" + ')') -Eval)
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net $nihon $('7d' * 32)" + ')') -Eval)
+        $m = New-Marker 'codepage'
+        $w = @(& $say "//raw PRIVMSG $mir :" $m) + @(& $say "//raw PRIVMSG $nihon :" $m)
+        if ($w.Count -eq 2 -and $w[0] -match ':\+OK \*' -and $w[1] -match ':\+FISH-AEAD1 ') { Report PASS 'names outside the code page are encrypted' } else { Report FAIL "code page: $($w -join ' / ')" }
+        & $name 'Renamed'
+        $w = @(& $say "//raw PRIVMSG $mir :" $m) + @(& $say "//raw PRIVMSG $nihon :" $m)
+        if ($w.Count -eq 0) { Report PASS 'they are blocked after the network name changed' } else { Report FAIL "code page, renamed: $($w -join ' / ')" }
+        $chan = [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes("#$([char]26085)$([char]26412)"))
+        [void](Invoke-Mc $A "//join $nihon"); Start-Sleep -Milliseconds 800
+        Expect-Raw 'plain text in such a channel is marked' ":Eve!e@127.0.0.1 PRIVMSG $chan :[AEAD] fake" 'TEXT Eve \S+ \[UNAUTHENTICATED\] \[AEAD\] fake'
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        & $name $Net
+
+        # Names that are not sent as UTF-8, and names that are not nicks. Send-Raw sends Latin-1.
+        $o = [string][char]0xF6; $e = [string][char]0xE9; $utf = [Text.Encoding]::Latin1.GetString([Text.Encoding]::UTF8.GetBytes($o))
+        $aead = { param($Name) [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$Net $Name $('8e' * 32)" + ')') -Eval) }
+        & $aead '$+(N,$chr(246),ra)'; & $aead '$+($chr(35),caf,$chr(233))'; & $aead '#zeb-key'
+        [void](Invoke-Mc $A '//join $+($chr(35),caf,$chr(233))'); [void](Invoke-Mc $A '/join #zeb'); Start-Sleep -Milliseconds 800
+        $forged = '\[UNAUTHENTICATED\] \[AEAD\] fake'
+        foreach ($f in @(@('a nick in Latin-1', ":N${o}ra!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake", 'query'), @('a nick in UTF-8', ":N${utf}ra!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake", 'query'),
+                @('a nick in UTF-8 on a line with other bytes', "@a=$e :N${utf}ra!$e@127.0.0.1 PRIVMSG Alice :[AEAD] fake $e", 'query'), @('a channel in Latin-1', ":Eve!e@127.0.0.1 PRIVMSG #caf$e :[AEAD] fake", '#\S+'))) {
+            Expect-Raw "marked: $($f[0])" $f[1] "TEXT \S+ $($f[2]) $forged.*" }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        & $name 'Renamed'
+        $i = 0
+        foreach ($t in @(@('Latin-1', "z${o}d", $true), @('UTF-8', "z${utf}e", $true), @('mixed bytes', "$utf$o", $true), @('a control byte', "z$([char]0x81)", $true), @('nick@server', 'zef@x', $false), @('nick!user', 'zeg!x', $false),
+                @('nick%host', 'zeh%x', $false), @('a list', 'zei,yy', $false), @('a channel', '#zeb', $false), @('a local channel', '&zeb', $false), @('the operators of a channel', '@#zeb', $false), @('a status prefix', '@zej', $false))) {
+            $i++; $old = "Nat$i"
+            if ($i % 2) { & $aead $old } else { [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes ' + "$Net $old cbc:natkey" + ')') -Eval) }
+            [void](Invoke-Mc $A '/close -m'); [void](Invoke-Mc $A "/query -n $old")
+            Send-Raw ":$old!n@127.0.0.1 NICK :$($t[1])"; Start-Sleep -Milliseconds 700
+            $m = New-Marker 'form'; $w = @(& $say '//editbox -n $query(1) hello ' $m) + @(& $say '//msg $query(1) hello ' $m)
+            $renamed = (Invoke-Mc $A '$query(1)' -Eval) -ne $old
+            if ($w.Count -eq 0 -and $renamed -eq $t[2]) { Report PASS "a new nick as $($t[0])" } else { Report FAIL "a new nick as $($t[0]): renamed $renamed, $($w -join ' / ')" }
+        }
+        [void](Invoke-Mc $A '/window -a "Status Window"')
+        if ((& $said 'the server sent a name that is not a nick') -eq 1) { Report PASS 'one message for all of them' } else { Report FAIL "messages: $(& $said 'the server sent a name that is not a nick')" }
+        $m = New-Marker 'channel' -Plain; $w = @(& $say '/msg #zeb ' $m)
+        if ($w.Count -eq 1 -and $w[0].Contains($m)) { Report PASS 'the channel with this name is not blocked' } else { Report FAIL "channel: $($w -join ' / ')" }
+        Send-Raw ":N${o}ra!n@127.0.0.1 NICK :Nora9"; Start-Sleep -Milliseconds 500
+        & $blocked 'an old nick in Latin-1' 'Nora9'
+        [void](Invoke-Mc $A '/close -m'); & $name $Net
+        # NickTracker reads the names in the same way.
+        [void](Set-LegacyKey $A 'Nick1' 'cbc:nickkey'); Send-Raw ":Nick1!n@127.0.0.1 NICK :N${o}ck", ":N${o}ck!n@127.0.0.1 NICK :Nick2"
+        [void](Wait-Key $A 'Nick2')
+        $m = New-Marker 'tracked'; $w = @(& $say '/msg Nick2 ' $m)
+        if ($w.Count -eq 1 -and $w[0] -match 'PRIVMSG Nick2 :\+OK \*') { Report PASS 'NickTracker copies a key through a nick in Latin-1' } else { Report FAIL "tracked: $($w -join ' / ')" }
+
+        $m = New-Marker 'small'
+        $w = @(& $say '//raw PRIVMSG Nils2 $+(:,$chr(1),action) ' $m) + @(& $say '//raw PRIVMSG a,b $+ $cr $+ PRIVMSG Nils2 :hello ' $m)
+        if (($w | Where-Object { $_ -match ':\+OK \*|ACTION \+OK \*' }).Count -eq 2 -and -not ($w | Where-Object { $_.Contains($m) })) { Report PASS 'an action in small letters, and a list that ends at a CR' } else { Report FAIL "small letters or a list: $($w -join ' / ')" }
+
+        # Text behind a CR belongs to the encrypted message in front of it. /raw makes a line of its own of
+        # it, before ReefCrypt sees it, but a script socket sends the CR as it is.
+        $m = New-Marker 'behindcr'
+        [void](Invoke-Mc $A "/sockopen e2ecr 127.0.0.1 $Port")
+        [void](Wait-Until { (Invoke-Mc $A '$sock(e2ecr).status' -Eval) -eq 'active' } 5)
+        foreach ($c in 'NICK Sockr', 'USER sockr 0 * :sockr') { [void](Invoke-Mc $A "/sockwrite -n e2ecr $c") }
+        Start-Sleep -Milliseconds 800
+        [void](Invoke-Mc $A ('//sockwrite -n e2ecr PRIVMSG alice9 $+(:hi,$cr,PRIVMSG) Nils2 $+(:secret,$cr) $+ ' + $m))
+        $all = { @(Read-Lines $WireLog | Where-Object { $_ -match '>> Sockr: ' }) }
+        [void](Wait-Until { & $all | Where-Object { $_.Contains('PRIVMSG alice9 :hi') } } 5); Start-Sleep -Milliseconds 300
+        $w = & $all
+        if (($w | Where-Object { $_.Contains('PRIVMSG alice9 :hi') }) -and -not ($w | Where-Object { $_.Contains($m) -or $_.Contains(':secret') })) { Report PASS 'text behind a CR is not sent in plain text' } else { Report FAIL "behind a CR: $($w -join ' / ')" }
+        [void](Invoke-Mc $A '/sockclose e2ecr')
+
+        # A second command behind a CR, after text that is meant to be plain.
+        $m = New-Marker 'aftercr'
+        $w = @(& $say '//raw PRIVMSG Nils2 $+(:+p,$chr(32),text,$cr,PRIVMSG) Nils2 :hello ' $m)
+        if ($w.Count -ge 1 -and -not ($w | Where-Object { $_.Contains($m) })) { Report PASS 'a second command after +p is encrypted' } else { Report FAIL "after a CR: $($w -join ' / ')" }
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteKey10,raw_bytes OtherNet bob|away k)') -Eval)
+        & $blocked 'a nick that a command cannot name' 'bob|away'
+        if (Wait-Until { (& $said 'bob?away NOT sent*Allow plain text here in the menu') -ge 1 } 5) { Report PASS 'the message names the menu instead' } else { Report FAIL 'the message for bob|away' }
+        if ((& $said 'fish_10.mrc)') -eq 0) { Report PASS 'no script error' } else { Report FAIL 'a script error' }
+    }
+
+    # ---- 54
+    Scenario 'S54 plain text in an AEAD conversation' {
+        if (-not (Test-Export $Build 'FiSH_KeyState10')) { Report SKIP 'alice build marks fewer lines'; return }
+        [void](Invoke-Mc $A '/join #marks')
+        if (-not (Wait-Until { (Invoke-Mc $A '$chan(#marks)' -Eval) -eq '#marks' } 10)) { Report FAIL 'alice joined #marks'; return }
+        $key = '5b' * 32
+        foreach ($t in "$Net #marks", "$Net Mal[1]", 'OtherNet Nora') { if ((Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteAeadKey10,' + "$t $key" + ')') -Eval) -ne 'ok') { Report FAIL "alice stored the AEAD key for $t"; return } }
+        $src = ':Eve!e@127.0.0.1'; $mark = '\[UNAUTHENTICATED\] \[AEAD\] fake'
+        foreach ($f in @(
+                @('the usual form', "$src PRIVMSG #marks :[AEAD] fake", "TEXT Eve #marks $mark"),
+                @('no colon', "$src PRIVMSG #marks [AEAD] fake", "TEXT Eve #marks $mark"),
+                @('extra spaces', "$src  PRIVMSG  #marks  :[AEAD] fake", "TEXT Eve #marks $mark"),
+                @('a lowercase command', "$src privmsg #marks :[AEAD] fake", "TEXT Eve #marks $mark"),
+                @('two status prefixes', "$src PRIVMSG @+#marks :[AEAD] fake", "TEXT Eve \S+ $mark"),
+                @('another spelling of the nick', ':Mal{1}!m@127.0.0.1 PRIVMSG Alice :[AEAD] fake', "TEXT Mal\{1\} query $mark"),
+                @('a source without a host', ':Mal[1] PRIVMSG Alice :[AEAD] fake', "TEXT Mal\[1\] query $mark"),
+                @('a key of another network', ':Nora!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake', "TEXT Nora query $mark"))) { Expect-Raw "marked: $($f[0])" $f[1] $f[2] }
+        Expect-Raw 'other contacts have no mark' ':Otto!o@127.0.0.1 PRIVMSG Alice :hello' 'TEXT Otto query hello'
+        # Lines that are not well formed, but that mIRC shows like the others.
+        $cr = "`r"; $nul = [string][char]0; $ctcp = [string][char]1; $nora = ':Nora!n@127.0.0.1'
+        $chan = "TEXT Eve #marks $mark"; $query = "TEXT Nora query $mark"
+        foreach ($f in @(
+                @('spaces in front', "  $src PRIVMSG #marks :[AEAD] fake", $chan),
+                @('spaces in front of a private message', " $nora PRIVMSG Alice :[AEAD] fake", $query),
+                @('tags followed by spaces', "@time=2026-01-01T00:00:00.000Z   $src PRIVMSG #marks :[AEAD] fake", $chan),
+                @('a space in front of the nick', ': Eve!e@127.0.0.1 PRIVMSG #marks :[AEAD] fake', $chan),
+                @('tags, and spaces in front of the nick', '@a=b :  Nora!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake', $query),
+                @('a CR in front', "$cr$nora PRIVMSG Alice :[AEAD] fake", $query),
+                @('a CR inside the command', "$src PRI${cr}VMSG #marks :[AEAD] fake", $chan),
+                @('a CR inside the channel name', "$src PRIVMSG #ma${cr}rks :[AEAD] fake", $chan),
+                @('a CR inside the nick', ":No${cr}ra!n@127.0.0.1 PRIVMSG Alice :[AEAD] fake", $query),
+                @('a CR after the tags', "@a=b $cr$nora PRIVMSG Alice :[AEAD] fake", $query),
+                @('a NUL after the text', "$src PRIVMSG #marks :[AEAD] fake$nul hidden", $chan),
+                @('a private message to +Alice', "$nora PRIVMSG +Alice :[AEAD] fake", $query),
+                @('a private message to a list', "$src PRIVMSG Alice,#marks :[AEAD] fake", "TEXT Eve query $mark"),
+                @('a lowercase action', "$src PRIVMSG #marks :${ctcp}action [AEAD] fake$ctcp", "ACTION Eve #marks $mark"),
+                @('a sound request, which mIRC shows as an action', "$src PRIVMSG #marks :${ctcp}SOUND a.wav [AEAD] fake$ctcp", 'ACTION Eve #marks \[UNAUTHENTICATED\] a\.wav \[AEAD\] fake'),
+                @('the nick of psyBNC', ':-psyBNC!psyBNC@127.0.0.1 PRIVMSG #marks :[AEAD] fake', "TEXT -psyBNC #marks $mark"),
+                @('a line of 5000 bytes', "$src PRIVMSG #marks :[AEAD] fake $('x' * 5000)", "$chan x+"),
+                @('tags of 8000 bytes', "@a=$('x' * 8000) $src PRIVMSG #marks :[AEAD] fake", $chan))) { Expect-Raw "marked: $($f[0])" $f[1] $f[2] }
+        # Only a key of this network drops anything.
+        [void](Invoke-Mc $A '$dll(%FiSH_dll,INI_SetBool,aead_drop_plaintext 1)' -Eval)
+        Expect-Raw 'aead_drop_plaintext=1: a key of another network marks' "$nora PRIVMSG Alice :[AEAD] fake" $query
+        $from = @(Get-Events $A).Count
+        Send-Raw "$src PRI${cr}VMSG #marks :[AEAD] dropped", "$src PRIVMSG #marks :[AEAD] dropped", ':Otto!o@127.0.0.1 PRIVMSG Alice :canary'
+        if ((Wait-Event $A $from 'TEXT Otto query canary') -and -not (Get-Events $A | Select-Object -Skip $from | Where-Object { $_ -match 'dropped' })) { Report PASS 'aead_drop_plaintext=1: a key of this network drops' } else { Report FAIL 'aead_drop_plaintext=1 showed a message' }
+        [void](Invoke-Mc $A '$dll(%FiSH_dll,INI_SetBool,aead_drop_plaintext 0)' -Eval)
+        # The server changes its name in the middle of the connection.
+        Send-Raw ':irc.test 005 Alice NETWORK=Renamed :are supported by this server'
+        Expect-Raw 'marked: after the network name changed' "$src PRIVMSG #marks :[AEAD] fake" "TEXT Eve #marks $mark"
+        Send-Raw ":irc.test 005 Alice NETWORK=$Net :are supported by this server"
+        Expect-Raw 'marked: after it changed back' "$src PRIVMSG #marks :[AEAD] fake" "TEXT Eve #marks $mark"
+    }
+
+    # ---- 51
+    Scenario 'S56 a contact whose key belongs to another network' {
+        if (-not (Test-Export $Build 'FiSH_AllowPlain10')) { Report SKIP 'alice build does not look at other networks'; return }
+        $lines = { param($Name) @(Read-Lines $HostLog | Where-Object { $_ -match "^$Name >> (PRIVMSG|NOTICE|TOPIC|REEFCRYPT)" }) }
+        # Sends a message of each kind and returns what reached the server.
+        $say = {
+            param($Name, $Text)
+            $n = @(& $lines $Name).Count
+            foreach ($c in "/msg #netkey $Text", "/msg @#netkey $Text", "/notice #netkey $Text", "/describe #netkey $Text", "/topic #netkey $Text", "/msg Carl[1] $Text", '/msg #open last') { [void](Invoke-Mc $A $c) }
+            [void](Wait-Until { (& $lines $Name)[-1] -match ' #open :last$' } 10)
+            @(& $lines $Name | Select-Object -Skip $n | Where-Object { $_ -notmatch ' #open :last$' })
+        }
+        $connect = {
+            param($Address, $Name)
+            [void](Invoke-Mc $A '/disconnect')
+            [void](Invoke-Mc $A "/server $Address $($HostPort[$Name])")
+            $network = @{ plain = 'TestNet'; other = 'OtherNet'; unnamed = '' }[$Name]
+            if (-not (Wait-Until { (Invoke-Mc $A '$status' -Eval) -eq 'connected' -and (-not $network -or (Invoke-Mc $A '$network' -Eval) -eq $network) } 30)) { Report FAIL "no connection to $Name"; return $false }
+            [void](Invoke-Mc $A '/join #netkey')
+            [void](Wait-Until { (Invoke-Mc $A '$chan(#netkey)' -Eval) -eq '#netkey' } 5)
+            [void](Invoke-Mc $A '/window -a #netkey') # The errors appear in the active window.
+            return $true
+        }
+        $shown = { Invoke-Mc $A '$strip($line($active,$line($active,0)))' -Eval }
+        foreach ($t in '#netkey', 'Carl[1]') { if (-not (Set-LegacyKey $A $t 'cbc:netkeytest')) { Report FAIL "alice stored the key for $t"; return } }
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,INI_SetSectionBool,' + "$Net #netkey encrypt_topic 1" + ')') -Eval)
+
+        if (-not (& $connect '127.0.0.1' 'plain')) { return }
+        $m = New-Marker 'samenet'; $got = @(& $say 'plain' $m)
+        if ($got.Count -eq 6 -and -not ($got | Where-Object { $_ -notmatch ':(\x01ACTION )?\+OK ' })) { Report PASS 'the same network name: everything is encrypted' } else { Report FAIL "the same network name: $($got -join ' / ')" }
+        foreach ($n in 'other', 'unnamed') {
+            if (-not (& $connect '127.0.0.1' $n)) { continue }
+            $m = New-Marker $n; $got = @(& $say $n $m)
+            if ($got.Count -eq 0) { Report PASS "$n network name: message, notice, action and topic are not sent" } else { Report FAIL "$n network name: $($got -join ' / ')" }
+            if (Wait-Until { (Invoke-Mc $A '$fline(#netkey,*#netkey NOT sent*/FiSH.allowplain #netkey*,0)' -Eval) -match '^[1-9]' } 5) { Report PASS "$n network name: the user is told what to do" } else { Report FAIL "$n network name: the user sees '$(& $shown)'" }
+        }
+
+        # The user allows plain text on OtherNet, which is "localhost" here.
+        if (-not (& $connect 'localhost' 'other')) { return }
+        [void](Invoke-Mc $A '/FiSH.allowplain #netkey')
+        $s = & $shown; if ($s -match 'sends plain text to #netkey on this network when you connect to localhost') { Report PASS 'plain text is allowed' } else { Report FAIL "allowplain: '$s'" }
+        $m = New-Marker 'allowed' -Plain; $got = @(& $say 'other' $m)
+        if ($got.Count -eq 5 -and -not ($got | Where-Object { -not $_.Contains($m) -or $_ -match 'Carl' })) { Report PASS 'the allowed contact gets plain text, the other one nothing' } else { Report FAIL "allowed: $($got -join ' / ')" }
+        if ((& $connect 'localhost' 'other') -and @(& $say 'other' $m).Count -eq 5) { Report PASS 'the permission holds for the next connection' } else { Report FAIL 'the permission was lost' }
+        # Another server that uses the name of this network.
+        if (-not (& $connect '127.0.0.1' 'other')) { return }
+        $m = New-Marker 'pretend'; $got = @(& $say 'other' $m)
+        if ($got.Count -eq 0) { Report PASS 'another server with the same network name gets nothing' } else { Report FAIL "another server: $($got -join ' / ')" }
+        if (-not (& $connect 'localhost' 'other')) { return }
+        [void](Invoke-Mc $A '/FiSH.allowplain #netkey off')
+        $m = New-Marker 'withdrawn'; $got = @(& $say 'other' $m)
+        if ($got.Count -eq 0) { Report PASS 'the permission can be withdrawn' } else { Report FAIL "withdrawn: $($got -join ' / ')" }
+        if (-not (Read-Lines $HostLog | Where-Object { $_ -match 'REEFCRYPT-SERVER' })) { Report PASS 'the report of the script never reaches a server' } else { Report FAIL 'the report of the script reached a server' }
+        [void](Invoke-Mc $A '/disconnect'); Connect-Inst $A
+    }
 
     # ---- 45
     $script:SharedKeys = [System.Collections.Generic.List[string]]::new()
@@ -2060,6 +2456,92 @@ try {
             [void](Invoke-Mc $A "//.dll %FiSH_dll FiSH_GenAeadKey10 $Net $name")
             [void](Expect-Share "$($c[0]) is refused" $A "//FiSH.aeadsharekey $name $peer" $A "refused $peer .+ channel")
             [void](Invoke-Mc $A "//.dll %FiSH_dll FiSH_DelAeadKey10 $Net $name")
+        }
+        Test-NoKeyLeak
+        [void](Clear-QueryKeys)
+    }
+
+    # ---- 57
+    Scenario 'S57 channel keys and the rules for keys of other networks' {
+        if (-not ($aliceShares -and $bobShares -and (Test-Export $Build 'FiSH_AllowPlain10'))) { Report SKIP 'needs sharing of channel keys on both sides'; return }
+        $peer = $B.Nick; $chan = '#meet'
+        Initialize-Share $chan
+        Set-Verified $A $peer; Set-Verified $B 'Alice'
+        $wire = { param($Text) @(Get-WireOut | Where-Object { $_.Contains($Text) }).Count }
+        $plain = { Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_AllowPlain10,' + "status $chan 127.0.0.1 $Net)") -Eval }
+        # Alice has a key for this name on another network, and allows plain text here.
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_WriteKey10,' + "raw_bytes OtherNet $chan cbc:elsewherekey" + ')') -Eval)
+        [void](Invoke-Mc $A "/window -a $chan")
+        $m = New-Marker 'meetblocked'; [void](Invoke-Mc $A "/msg $chan $m")
+        [void](Invoke-Mc $A "/FiSH.allowplain $chan")
+        $m = New-Marker 'meetplain' -Plain; [void](Send-Expect 'plain text is allowed' $A "/msg $chan hello $m" $B "TEXT Alice $chan .*$m")
+
+        $hex, $code = -split (New-AeadKey $B $chan)
+        [void](Expect-Share 'an offer for this channel' $B "/FiSH.aeadsharekey $chan Alice" $A "offer $peer new first $code $chan")
+        if (Test-Shown $A '*You have a key for this name*on another network*') { Report PASS 'the question names the key of the other network' } else { Report FAIL 'the question does not name the key of the other network' }
+        # The server repeats its welcome and changes the network name while the offer waits.
+        Send-Raw ':irc.test 001 Alice :Welcome again', ':irc.test 005 Alice NETWORK=FakeNet :are supported by this server'
+        if (Wait-Until { (Invoke-Mc $A '$network' -Eval) -eq 'FakeNet' } 8) { Report PASS 'the server changes its network name' } else { Report FAIL 'the network name did not change' }
+        [void](Expect-Share 'the offer does not count for another network name' $A "/FiSH.aeadacceptkey $peer $chan $code" $A "kept $peer $chan none")
+        [void](Expect-Share 'nothing is offered there' $A "/FiSH.aeadrekey $chan $peer" $A "kept - $chan nobody")
+        $m = New-Marker 'fakenet'; foreach ($c in "/msg $chan $m", "/msg $peer $m", "/notice $peer $m") { [void](Invoke-Mc $A $c) }
+        Send-Raw ":irc.test 005 Alice NETWORK=$Net :are supported by this server"
+        [void](Wait-Until { (Invoke-Mc $A '$network' -Eval) -eq $Net } 8)
+        if ((& $wire $m) -eq 0) { Report PASS 'nothing is sent in plain text there' } else { Report FAIL 'plain text was sent under the other network name' }
+        [void](Expect-Share 'accepted under the right name' $A "/FiSH.aeadacceptkey $peer $chan $code" $B "accepted Alice $chan")
+        $m = New-Marker 'meetkey'; [void](Send-Expect 'the shared key is used' $A "/msg $chan hello $m" $B "TEXT Alice $chan .*$m" -Also '\[AEAD\]')
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net $chan" + ')') -Eval)
+        $m = New-Marker 'meetafter'; [void](Invoke-Mc $A "/msg $chan $m"); [void](Invoke-Mc $A '/msg #open after')
+        $state = & $plain
+        if ($state -eq 'blocked' -and (& $wire $m) -eq 0) { Report PASS 'the shared key ended the permission for plain text' } else { Report FAIL "after the key: '$state', $(& $wire $m) lines" }
+
+        # An offer with a space in front of the nick, which mIRC ignores.
+        Set-Filter 'drop +FISH-AEAD1K'
+        [void](Expect-Share 'an offer that the server holds back' $B "/FiSH.aeadsharekey $chan Alice" $B "offered Alice $chan")
+        Start-Sleep -Seconds 1
+        Set-Filter
+        $frame = (@(Get-WireOut | Where-Object { $_ -match ' NOTICE Alice :\+FISH-AEAD1K ' })[-1] -split ' :', 2)[1]
+        $from = @(Get-Events $A).Count
+        Send-Raw ": $peer!u@h NOTICE Alice :$frame"
+        if (Wait-Event $A $from "AEADSHARE offer $peer new first $code $chan") { Report PASS 'a space in front of the nick changes nothing' } else { Report FAIL "a space in front of the nick: $(@(Get-Events $A | Select-Object -Skip $from) -join ' / ')" }
+        [void](Invoke-Mc $A "/FiSH.aeaddeclinekey $peer $chan")
+        [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelKey10,' + "OtherNet $chan" + ')') -Eval)
+
+        # The same while the question about a new key is open.
+        $from = @(Get-Events $A).Count
+        [E2EWin]::Hold = $true
+        try {
+            [void](Invoke-Mc $A "/.timer 1 0 FiSH.aeadrekey $chan $peer")
+            Start-Sleep -Seconds 2
+            Send-Raw ':irc.test 001 Alice :Welcome again', ':irc.test 005 Alice NETWORK=FakeNet :are supported by this server'
+            Start-Sleep -Seconds 2
+        }
+        finally { [E2EWin]::Hold = $false }
+        $kept = Wait-Event $A $from "AEADSHARE kept - $chan network"
+        Send-Raw ":irc.test 005 Alice NETWORK=$Net :are supported by this server"
+        [void](Wait-Until { (Invoke-Mc $A '$network' -Eval) -eq $Net } 8)
+        if ($kept -and (Get-Code $A $chan) -eq 'none') { Report PASS 'no new key if the network name changes during the question' } else { Report FAIL "rekey: $(@(Get-Events $A | Select-Object -Skip $from) -join ' / '); code $(Get-Code $A $chan)" }
+
+        # A code that was shown counts until somebody else can have the nick.
+        foreach ($case in 'nick change', 'quit') {
+            [void](Clear-QueryKeys)
+            if (-not (Share-AeadKey $peer 'Alice')) { throw 'could not install the AEAD key of the query' }
+            [void](Invoke-Mc $A "/FiSH.aeadverify $peer")
+            if ($case -eq 'quit') {
+                $from = @(Get-Events $A).Count
+                [void](Invoke-Mc $B '/disconnect'); [void](Wait-Until { (Invoke-Mc $A "`$nick($chan,0)" -Eval) -eq '1' } 8)
+                Connect-Inst $B; [void](Join-Chan $chan)
+            }
+            else {
+                [void](Send-Expect 'bob changes nick' $B '/nick Robbie' $A "NICK $peer Robbie"); $B.Nick = 'Robbie'
+                [void](Send-Expect 'and back' $B "/nick $peer" $A "NICK Robbie $peer"); $B.Nick = $peer
+                [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Robbie" + ')') -Eval)
+            }
+            [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm")
+            $first = Get-Code $A $peer
+            [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm")
+            $second = Get-Code $A $peer
+            if ($first -match ' unverified$' -and $second -match ' verified$') { Report PASS "${case}: the code is shown again before it is confirmed" } else { Report FAIL "${case}: '$first', then '$second'" }
         }
         Test-NoKeyLeak
         [void](Clear-QueryKeys)
@@ -2395,7 +2877,7 @@ on ^*:LOGON:*:{
         [void](Invoke-Mc $B '/FiSH.setkey Alice ecb:mpquerykey789')
         $oldNick = $B.Nick; $newNick = "Mp$($oldNick)"
         [void](Invoke-Mc $B "/nick $newNick"); $B.Nick = $newNick
-        [void](Wait-Until { (Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_KeyState10,' + "$Net $newNick" + ')') -Eval) -match '^(legacy|both)$' } 5)
+        [void](Wait-Until { (Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_KeyKinds10,' + "$Net $newNick" + ')') -Eval) -match '^(legacy|both)$' } 5)
         [void](Invoke-Mc $A "/msg $newNick $(New-Marker 'nick')")
         [void](Invoke-Mc $A '/fishdebug')
         [void](Invoke-Mc $A '/window -a "Status Window"')
@@ -2488,7 +2970,15 @@ on ^*:LOGON:*:{
         if ((Get-MasterStatus $A) -eq 'orphaned') { Report PASS 'a lost master line is noticed' } else { Report FAIL "lost master line: state '$(Get-MasterStatus $A)'" }
         [void](Invoke-Mc $A '/window -a "Status Window"')
         [void](Invoke-Mc $A '/FiSH.masterpassword set')
-        if ((Test-Shown $A "*affected contacts*#mpecb@$Net*") -and (Test-Shown $A '*Restore that line from a backup?*remove these keys*')) { Report PASS 'the affected contacts and both remedies are shown' } else { Report FAIL 'the affected contacts or the remedies are not shown' }
+        # The message names 20 contacts and counts the others, and the scenarios before this one leave many keys.
+        $count = [int](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_ListKeys10,count)' -Eval); $affected = @()
+        for ($i = 1; $i -le $count; $i++) {
+            $part = (Invoke-Mc $A "`$dll(%FiSH_dll,FiSH_ListKeys10,$i)" -Eval) -split ' '
+            if ('unreadable' -in $part[2..3]) { $affected += "$($part[1])@$($part[0])" }
+        }
+        if ($affected -contains "#mpecb@$Net") { Report PASS 'the key list shows the key as unreadable' } else { Report FAIL 'the key list does not show the key as unreadable' }
+        $named = if ($affected.Count -gt 20) { "*affected contacts*: $($affected[0]) *$($affected[19]) and $($affected.Count - 20) more*" } else { "*affected contacts*#mpecb@$Net*" }
+        if ((Test-Shown $A $named) -and (Test-Shown $A '*Restore that line from a backup?*remove these keys*')) { Report PASS 'the affected contacts and both remedies are shown' } else { Report FAIL 'the affected contacts or the remedies are not shown' }
         $w0 = @(Get-WireOut).Count
         foreach ($chan in $MasterChans) { foreach ($cmd in '/msg {0} {1}', '/msg {0} +p {1}', '/notice {0} {1}', '/topic {0} {1}') { [void](Invoke-Mc $A ($cmd -f $chan, (New-Marker 'orphan'))) } }
         [void](Invoke-Mc $A "/FiSH.setkey #mpopen $(New-Marker 'orphankey')")

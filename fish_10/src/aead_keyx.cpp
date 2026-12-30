@@ -1149,6 +1149,8 @@ struct Engine::Impl
 			ask = "aead";
 		else if (store.HasLegacyKey(legacyNetwork, nick))
 			ask = "legacy";
+		else if (store.HasKeyElsewhere(nick))
+			ask = "other";
 		else if (config.policy == Policy::Ask)
 			ask = "policy";
 		if (ask)

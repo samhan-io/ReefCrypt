@@ -179,7 +179,7 @@ class FakeStore : public KeyStore
 {
 public:
 	std::map<std::string, std::string> aead;
-	std::set<std::string> legacy;
+	std::set<std::string> legacy, elsewhere;
 	int installs = 0;
 	bool readFails = false;
 
@@ -199,6 +199,11 @@ public:
 	bool HasLegacyKey(const std::string& legacyNetwork, const std::string& nick) override
 	{
 		return legacy.contains(Id(legacyNetwork, nick));
+	}
+
+	bool HasKeyElsewhere(const std::string& nick) override
+	{
+		return elsewhere.contains(FoldNick(nick));
 	}
 
 	bool InstallAeadKey(const std::string& network, const std::string& nick, const std::string& hex) override
@@ -708,6 +713,11 @@ void CheckPolicy()
 		Peer alice("Alice"), bob("Bob");
 		bob.config.policy = Policy::Ask;
 		Require(bob.Receive(alice, alice.Start(bob).text).Format() == "ask policy", "ask policy");
+	}
+	{
+		Peer alice("Alice"), bob("Bob");
+		bob.store.elsewhere.insert("alice");
+		Require(bob.Receive(alice, alice.Start(bob).text).Format() == "ask other", "a key on another network asks");
 	}
 	{
 		Peer alice("Alice"), bob("Bob");

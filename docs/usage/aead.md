@@ -63,6 +63,7 @@ a contact's key is not verified. A new key always starts unverified.
 `confirm` counts for the code that ReefCrypt last showed you. If the key has changed since then, for
 example because a key exchange finished while you were comparing, ReefCrypt marks nothing and shows the
 new code. You can also type the code that you compared: `/FiSH.aeadverify <nick> confirm <code>`.
+ReefCrypt forgets the code it showed when the contact changes nick or quits. `confirm` then shows it again first.
 
 - If you have no key for a nick, ReefCrypt answers its request by itself. If you already have an
   AEAD or Blowfish key for it, ReefCrypt asks first: type `/FiSH.aeadaccept <nick>` or
@@ -186,6 +187,11 @@ request is shown as a marked action with its file name, and no sound is played. 
 change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
 
+The mark also appears if the AEAD key for this name belongs to another network, because the server
+chooses the network name. Such messages are never dropped: they can be from another person or channel
+with the same name. So a server that changes its network name can make you see text that
+`aead_drop_plaintext=1` would drop, but always with the mark.
+
 Only messages, actions, notices and topics carry a mark. Anything else that mIRC shows is never
 authenticated, even if it contains the text `[AEAD]`. For example:
 
@@ -249,7 +255,8 @@ The date is part of the encrypted message, so nobody can change it.
 
 ## Nick changes and storage
 
-NickTracker copies an AEAD key to a contact's new nick unless that nick already has one. From
+NickTracker copies an AEAD key to a contact's new nick unless that nick already has one. If it cannot
+copy the key, [nothing is sent to the new nick](nick-changes.md#if-the-key-was-not-copied). From
 version 1.3, the new nick is [not verified](nick-changes.md#why-the-new-nick-is-not-verified) until you
 confirm the code for it.
 AEAD keys are stored per network, and always in the explicit network section such as

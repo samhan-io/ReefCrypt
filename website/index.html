@@ -92,7 +92,7 @@
     <article><h3>Key exchange with a check</h3><p>Two ReefCrypt users get a private AEAD key with one command, then compare a 12-digit code by voice to rule out an eavesdropper. From version 1.3, the exchange also resists quantum computers, and you can <a href="manual/usage/sharing-keys/">send a channel key</a> to a contact whose code you compared. A changed nick has to be confirmed again.</p></article>
     <article><h3>FiSH and Mircryption</h3><p>ECB, CBC and the DH1080 key exchange work with other FiSH clients, blowcrypt and Mircryption.</p></article>
     <article><h3>Channel topics</h3><p>Topics can be encrypted with ECB or CBC, one channel at a time. Version 1.3 adds AEAD topics that show when they were set.</p></article>
-    <article><h3>Everything in the menu</h3><p>Keys, key exchange, preferences and diagnostics are a right-click away in mIRC. Version 1.3 adds a key list, an update check, a simpler menu and an optional master password for the keys in <code>blow.ini</code>.</p></article>
+    <article><h3>Everything in the menu</h3><p>Keys, key exchange, preferences and diagnostics are a right-click away in mIRC. Version 1.3 adds a key list, a simpler menu and an optional master password for the keys in <code>blow.ini</code>.</p></article>
     <article class="wide"><h3>Tested against its own past</h3><p>Automated tests check that each build still reads messages and key files from every earlier ReefCrypt release. Two real mIRC clients also talk to each other in a separate test.</p><p><a href="manual/development/tests/">See how it is tested</a></p></article>
   </div>
 </section>
@@ -162,7 +162,7 @@
   <h2>Roadmap</h2>
   <p class="sub">Plans can change. An item waits for a later version if it is not ready or not safe.</p>
   <ol class="road">
-    <li class="done"><h3>1.2</h3><p class="when">Available</p><ul><li>AEAD key exchange with a verification code</li><li>Long AEAD messages are split, not cut off</li></ul></li>
+    <li class="done"><h3>1.2</h3><p class="when">Available</p><ul><li>AEAD key exchange with a verification code</li><li>Long AEAD messages are split, not cut off</li><li>1.2.1 fixes <a href="manual/troubleshooting/known-issues/#before-121-a-server-could-turn-off-the-encryption">security problems</a>. Update from any older version</li></ul></li>
     <li class="now"><h3>1.3</h3><p class="when">In development</p><ul><li>AEAD for <code>/me</code>, notices and topics</li><li>Key exchange that resists quantum computers</li><li>Channel key sharing in private chat</li><li>Optional master password</li></ul></li>
     <li><h3>1.4</h3><p class="when">Planned</p><ul><li>A script for WeeChat or HexChat</li><li>Tests with random network data</li></ul></li>
   </ol>

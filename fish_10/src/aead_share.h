@@ -137,7 +137,8 @@ struct Message
 };
 enum class Parsed { Ok, Invalid, Version, Channel };
 
-// A name for a channel without invisible, control or direction characters. Must be UTF-8.
+// A name for a channel without invisible, control or direction characters. Must be UTF-8, and must not
+// have the form of a status target such as &#chan (StatusTargetNames in fish-main.cpp).
 bool ValidChannel(std::string_view channel);
 // The caller wipes the result.
 std::string Encode(Type type, std::string_view shareId, std::string_view key = {}, std::string_view channel = {});

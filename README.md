@@ -188,7 +188,8 @@ version when you ask for it. See [Commands and menus](docs/usage/commands.md).
 
 The old FiSH never supported using different keys for #chan on NetworkOne and #chan
 on NetworkTwo. ReefCrypt keeps separate keys per network and continues to read existing
-blow.ini profiles.
+blow.ini profiles. If only one of the two channels has a key, `/FiSH.allowplain #chan` allows
+plain text in the other one.
 
 ### CBC MODE
 
@@ -266,6 +267,19 @@ The `raw_bytes` format passes key bytes through as supplied. The legacy
 that cannot be converted without changing the input.
 
 ## KNOWN ISSUES
+
+**Update to 1.2.1 or later.** In every version before 1.2.1, and in FiSH 10, an IRC server or proxy could
+make the plug-in send all messages of a connection in plain text, also to contacts with a key. The
+[known issues](https://samhan-io.github.io/ReefCrypt/manual/troubleshooting/known-issues/) in the
+manual say who is affected. 1.2.1 also fixes other cases in which messages were sent in plain text or a
+key could be replaced by somebody else.
+
+If a contact only has a key on another network, messages to it are not sent. Set a key on this
+network, or allow plain text there with `/FiSH.allowplain <target>`. The same applies to the new nick of a
+contact if its key could not be copied.
+
+Servers with a WebSocket address (`ws:` or `wss:`) are not supported. Messages for a contact with a key
+are not sent there. Before version 1.3, they were sent in plain text.
 
 FiSH 10 documented an incompatibility with AdMuncher because both integrate with mIRC.
 If you encounter this conflict, whitelist mirc.exe in AdMuncher.

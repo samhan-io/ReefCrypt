@@ -260,7 +260,9 @@ void TestParser()
 	Require(protocol::Parse(offer("#chan"), message) == protocol::Parsed::Ok && message.type == protocol::OfferType
 		&& message.shareId == ShareId && message.key == key && message.channel == "#chan", "parse an offer");
 	const std::string longest = "#" + std::string(127, 'x');
-	Require(parse(offer(longest)) == protocol::Parsed::Ok && parse(offer("&local")) == protocol::Parsed::Ok && parse(offer("#")) == protocol::Parsed::Ok
+	Require(parse(offer(longest)) == protocol::Parsed::Ok && parse(offer("&local")) == protocol::Parsed::Ok && parse(offer("#")) == protocol::Parsed::Ok && parse(offer("&~local")) == protocol::Parsed::Ok
+		&& parse(offer("&#chan")) == protocol::Parsed::Channel && parse(offer("&@#chan")) == protocol::Parsed::Channel
+		&& parse(offer("&&chan")) == protocol::Parsed::Channel && parse(offer("&+chan")) == protocol::Parsed::Channel
 		&& parse(offer("#\xc3\xa9t\xc3\xa9")) == protocol::Parsed::Ok, "channel names");
 	for (const std::string& name : std::vector<std::string>{ "", "Alice", "+chan", "!chan", "@#chan", "#a b", "#a,b", "#a:b", "#a\x07", std::string("#a\0", 3), "#a\r", "#a\n", "#a\x7f", "#a\xb\x3", longest + "x",
 		// Invisible, spaces, direction, private use, no characters.

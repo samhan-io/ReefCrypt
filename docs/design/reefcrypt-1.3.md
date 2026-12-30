@@ -417,8 +417,8 @@ The frame, the plaintext and the vectors are unchanged. The text above had gaps 
 - **Answers** count once, on the connection of the offer, and only under the private key that sealed the offer. They still count after a nick change, also while the new nick is not verified: an answer stores nothing.
 - **A quit does not drop an offer.** The code and the check of the private key protect the user. A nick change does drop it, and the user is told.
 - **Verified means verified for this nick.** NickTracker copied the verified mark with the key. A server that invents Bob -> Carol -> Bob would have made "Carol" a verified contact with the key of Bob. The mark is no longer copied, and `confirm` also stores `aead_verified_nick`, which depends on the key and the nick. Sharing needs it in both directions. A mark of 1.2 is not enough, even if no other nick has the key any more: Bob may have a new key by now, while the copy with the old one stayed. The refusal names another nick with the same key. One person with two nicks confirms each of them once.
-- **A confirmation names a code.** `/FiSH.aeadverify <nick> confirm` read the key again, so a key exchange that finished while the question was open got the mark without a comparison. This was so since 1.2. Menu and command now pass the code that the user saw, and `FiSH_AeadVerifyMark` compares it and writes both marks under one lock of `blow.ini`.
-- **Names.** Offers for names with invisible, control, space, direction or private use characters, or that are not UTF-8, are refused. The question warns about names that are not plain ASCII. Names that an ANSI `blow.ini` cannot hold are refused, because Windows would replace the key of a similar name. The window of the menu shows the same lines as the text.
+- **A confirmation names a code.** `/FiSH.aeadverify <nick> confirm` read the key again, so a key exchange that finished while the question was open got the mark without a comparison. This was so since 1.2. The code that was shown is forgotten when the contact changes nick or quits, when somebody else takes the nick, and with the connection. Menu and command now pass the code that the user saw, and `FiSH_AeadVerifyMark` compares it and writes both marks under one lock of `blow.ini`.
+- **Names.** Offers for names with invisible, control, space, direction or private use characters, or that are not UTF-8, are refused. The question warns about names that are not plain ASCII. Names that an ANSI `blow.ini` cannot hold are refused, because Windows would replace the key of a similar name. The window of the menu shows the same lines as the text. Names such as `&#chan` are refused, because the hooks read them as a status target of `#chan`. The question also says if the name has a key on another network.
 - **A new key needs room.** `/FiSH.aeadrekey` checks that all offers can be queued and sent, before the question and again before the key is replaced, and that connection and receivers are still the same. Offers of the old key are dropped.
 - **Limits:** 4 waiting offers per private key, not per nick, 8 authentic frames per contact and minute, 64 sent offers per connection that wait for an answer, 256 remembered receivers, and 20 nicks per command. Every problem gives one line per nick, reason and minute. In total, nicks without a key cause at most 4 lines per minute, and frames that only claim to come from a contact 8. They do not count against the lines about authentic frames. A timer wipes expired offers.
 - **Who has a key** is remembered in the DLL and not in a script table. It keeps a one-way tag of the key, so there is no reminder about a key that is no longer in use. The reminder is not repeated.
@@ -530,7 +530,7 @@ After mIRC starts, or after `/FiSH.lock`, a target counts as having a key if a n
 
 Details that are easy to miss:
 
-- `FiSH_GetKey10` returns nothing while locked. The script uses it to ask "is there a key?" in `on OPEN` with Auto-KeyXchange (`fish_10.mrc:629`) and in NickTracker (`fish_10.mrc:647`). Both would draw the wrong conclusion, and a new exchange would start or the new nick would have no key and get plaintext. A new export `FiSH_KeyState10` answers this question instead.
+- `FiSH_GetKey10` returns nothing while locked. The script uses it to ask "is there a key?" in `on OPEN` with Auto-KeyXchange (`fish_10.mrc:629`) and in NickTracker (`fish_10.mrc:647`). Both would draw the wrong conclusion, and a new exchange would start or the new nick would have no key and get plaintext. A new export `FiSH_KeyKinds10` answers this question instead.
 - `SetAeadKey` and `WriteBlowKey` MUST refuse to write while a `master` item exists and the DEK is missing. They must never fall back to the built-in key.
 - The self-test of `/fishdebug` writes a key (`fish_10.mrc:769`). It must report "locked" instead of failing.
 - `on INPUT` checks the state first, so that mIRC does not show a line that was not sent. The DLL check is the one that counts.
@@ -577,7 +577,7 @@ One gap remains. NickTracker of 1.1 and 1.2 cannot copy a `+MP1` AEAD key, so af
 FiSH_Master_Status   (nothing)                      off | locked | unlocked | damaged | unavailable | orphaned
 FiSH_Master_Dialog   "<unlock|set|change|remove>"   ok <number of newly protected keys> | cancelled | error <reason>
 FiSH_Master_Lock     (nothing)                      ok
-FiSH_KeyState10      "<network> <contact>"          none | legacy | aead | both | unknown
+FiSH_KeyKinds10      "<network> <contact>"          none | legacy | aead | both | unknown
 ```
 
 ### Changes in the implementation

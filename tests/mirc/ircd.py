@@ -16,6 +16,10 @@ A play file (<logfile>.play) makes the server send lines of its own, like a boun
 back old messages. Each line is "<nick> <raw line>". The file is deleted once it is read, so write
 it under another name and rename it.
 
+A play file (<logfile>.play) makes the server send lines of its own. Each line is
+"<nick> <raw line>". The file is deleted once it is read, so write it under another name and
+rename it.
+
 Usage: python ircd.py [logfile] [--port N]
 """
 import argparse
@@ -70,6 +74,24 @@ def downgrade(msg):
     head, payload = msg.replace(":DHAEAD2_", ":DHAEAD1_", 1).rsplit(" ", 1)
     body = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
     return head + " " + base64.urlsafe_b64encode(b"\x01" + body[1:]).decode().rstrip("=")
+
+
+def play():
+    """Sends the lines of the play file, once."""
+    while True:
+        time.sleep(0.1)
+        try:
+            with open(LOG + ".play", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+                lines = f.read().split("\n")
+            os.remove(LOG + ".play")
+        except OSError:
+            continue
+        for line in lines:
+            nick, _, raw = line.rstrip("\r").partition(" ")
+            with lock:
+                peer = clients.get(nick.lower())
+            if peer and raw:
+                peer.send(raw)
 
 
 class Client(threading.Thread):
