@@ -179,6 +179,7 @@ AEAD scenarios are skipped automatically when a build does not export the AEAD f
 | S48 | A nick change copies the AEAD key but not the verified mark: messages stay encrypted, no channel key is shared with or taken from the new nick until its code is confirmed, and a mark of an older version is not enough. |
 | S49 | `/FiSH.aeadrekey` keeps the old key while other offers fill the queue or when the connection ends during the question, and drops offers of the old key. |
 | S50 | Channel names in offers: a warning for letters that are not ASCII, the same lines in the window of the menu, and invisible characters are refused. |
+| S51 | Confirming a code marks only the key that was compared: a key exchange that finishes while the question of the menu is open or before `confirm` is typed, a code that was never shown, a wrong code, the code with spaces, a key replaced by another mIRC, and a new connection. |
 
 To read the menus, S19 right-clicks Alice's query window, so the mouse pointer moves for a
 moment. The menu checks are skipped when the window cannot be clicked, for example on a locked

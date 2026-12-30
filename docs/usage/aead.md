@@ -60,6 +60,10 @@ exchange*. After a moment both sides see that the key is established, with a ver
 `/FiSH.aeadverify <nick>` shows the code again. ReefCrypt reminds you once per connection while
 a contact's key is not verified. A new key always starts unverified.
 
+`confirm` counts for the code that ReefCrypt last showed you. If the key has changed since then, for
+example because a key exchange finished while you were comparing, ReefCrypt marks nothing and shows the
+new code. You can also type the code that you compared: `/FiSH.aeadverify <nick> confirm <code>`.
+
 - If you have no key for a nick, ReefCrypt answers its request by itself. If you already have an
   AEAD or Blowfish key for it, ReefCrypt asks first: type `/FiSH.aeadaccept <nick>` or
   `/FiSH.aeaddecline <nick>`. Change this with [`aead_keyx_accept`](../configuration/blow-ini.md).

@@ -417,13 +417,14 @@ The frame, the plaintext and the vectors are unchanged. The text above had gaps 
 - **Answers** count once, on the connection of the offer, and only under the private key that sealed the offer. They still count after a nick change, also while the new nick is not verified: an answer stores nothing.
 - **A quit does not drop an offer.** The code and the check of the private key protect the user. A nick change does drop it, and the user is told.
 - **Verified means verified for this nick.** NickTracker copied the verified mark with the key. A server that invents Bob -> Carol -> Bob would have made "Carol" a verified contact with the key of Bob. The mark is no longer copied, and `confirm` also stores `aead_verified_nick`, which depends on the key and the nick. Sharing needs it in both directions. A mark of 1.2 is not enough, even if no other nick has the key any more: Bob may have a new key by now, while the copy with the old one stayed. The refusal names another nick with the same key. One person with two nicks confirms each of them once.
+- **A confirmation names a code.** `/FiSH.aeadverify <nick> confirm` read the key again, so a key exchange that finished while the question was open got the mark without a comparison. This was so since 1.2. Menu and command now pass the code that the user saw, and `FiSH_AeadVerifyMark` compares it and writes both marks under one lock of `blow.ini`.
 - **Names.** Offers for names with invisible, control, space, direction or private use characters, or that are not UTF-8, are refused. The question warns about names that are not plain ASCII. Names that an ANSI `blow.ini` cannot hold are refused, because Windows would replace the key of a similar name. The window of the menu shows the same lines as the text.
 - **A new key needs room.** `/FiSH.aeadrekey` checks that all offers can be queued and sent, before the question and again before the key is replaced, and that connection and receivers are still the same. Offers of the old key are dropped.
 - **Limits:** 4 waiting offers per private key, not per nick, 8 authentic frames per contact and minute, 64 sent offers per connection that wait for an answer, 256 remembered receivers, and 20 nicks per command. Every problem gives one line per nick, reason and minute. In total, nicks without a key cause at most 4 lines per minute, and frames that only claim to come from a contact 8. They do not count against the lines about authentic frames. A timer wipes expired offers.
 - **Who has a key** is remembered in the DLL and not in a script table. It keeps a one-way tag of the key, so there is no reminder about a key that is no longer in use. The reminder is not repeated.
 - **Locked keys:** the hook passes key notices to the script without `[LOCKED]`, and the script says why the offer cannot be taken.
 - `/FiSH.aeadrekey` does nothing if nobody can receive the new key. It does not show the key, so members with an older version need `/FiSH.genaeadkey`.
-- The scenarios are S45 to S50 in `tests/mirc`.
+- The scenarios are S45 to S51 in `tests/mirc`.
 
 Known limit: a user with the same private key on two computers has two sessions that do not know each other. The server can send the offer of one computer to the other, where it looks like an offer of the contact. It names the user's own channel key and still needs consent.
 
@@ -713,7 +714,7 @@ Each piece is one pull request with its tests and user documentation. All touch 
 | B. `TOPIC` and `aead_show_old` | A | `aead.{h,cpp}`, `fish-main.cpp`, `tests/aead-test.cpp`, `tests/mirc/ircd.py`, S21, S28 |
 | C. Hybrid exchange | none | `aead_keyx.{h,cpp}`, `fish-main.cpp` (exports, notice exemption), `tests/aead-keyx-test.cpp`, S22 to S24 |
 | D. Master password | A, B | new `master.{h,cpp}` and dialog resource, `blowini.cpp`, `fish-internal.h`, `fish-main.cpp`, `fish_10.rc`, `fish_10.vcxproj`, new `tests/master-test.cpp`, `win32.yml`, S27 |
-| E. Channel key sharing | A, D | new `aead_share.{h,cpp}`, `fish-main.cpp`, `fish_10.vcxproj`, new `tests/aead-share-test.cpp`, `win32.yml`, S45 to S50 |
+| E. Channel key sharing | A, D | new `aead_share.{h,cpp}`, `fish-main.cpp`, `fish_10.vcxproj`, new `tests/aead-share-test.cpp`, `win32.yml`, S45 to S51 |
 | F. Specifications and release | all | `docs/fish-aead-v1.md` (sections for notice, topic and key frames), new `docs/fish-aead-keyx-v2.md`, `docs/usage/`, `docs/configuration/blow-ini.md`, `README.BLOWINI`, `SECURITY.md`, `NEWS`, `mkdocs.yml` |
 
 A and C can be done in parallel. D changes how every key is read, so it needs the most careful review. E comes after D so that the locked state is handled from the start.

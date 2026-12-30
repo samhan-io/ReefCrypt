@@ -240,7 +240,8 @@ New messages, as seen by each kind of receiver:
 /FiSH.aeadaccept [nick]              accept a pending request (a key already exists, or the policy is ask)
 /FiSH.aeaddecline [nick]             decline it, sends ABORT declined
 /FiSH.aeadcancel [nick]              cancel a running exchange
-/FiSH.aeadverify [target] [confirm]  show the verification code of the stored AEAD key, or mark it verified
+/FiSH.aeadverify [target] [confirm [code]]
+                                     show the verification code of the stored AEAD key, or mark it verified
 /FiSH.verify                         alias of /FiSH.aeadverify
 ```
 
@@ -248,7 +249,7 @@ The same actions are in the menu under *ReefCrypt > AEAD*.
 
 ### Verified mark
 
-A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> confirm` stores `aead_verified` in the section of the contact: the first 8 bytes, in lowercase hexadecimal, of HKDF-SHA-256 with IKM equal to the key, an empty salt and info equal to `"FiSH-AEAD1 verified"`. The mark counts only while it matches the stored key, so replacing the key invalidates it even when an older version did the replacing. Writing or removing the key also removes the mark. Up to version 1.2, a nick change copied it together with the key. Since 1.3 it does not, because a server can invent a nick change. While the key of a private contact is unverified, the script shows one reminder per contact and connection.
+A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> confirm` stores `aead_verified` in the section of the contact: the first 8 bytes, in lowercase hexadecimal, of HKDF-SHA-256 with IKM equal to the key, an empty salt and info equal to `"FiSH-AEAD1 verified"`. The mark counts only while it matches the stored key, so replacing the key invalidates it even when an older version did the replacing. Writing or removing the key also removes the mark. Up to version 1.2, a nick change copied it together with the key. Since 1.3 it does not, because a server can invent a nick change. The key can change between the comparison and the confirmation, and a server can choose that moment. The confirmation therefore names a code: the one in the question of the menu, the one that the user types, or the one that was last shown for this contact on this connection. An implementation MUST mark nothing if the stored key has another code, and MUST compare and write the marks without letting another writer in between. After an exchange that replaces a key whose code was shown, `confirm` without a code does not count until the user has asked for the new code. Changing or removing the key, a disconnect and locking the keys forget the shown code. While the key of a private contact is unverified, the script shows one reminder per contact and connection.
 
 Since 1.3, `confirm` also stores `aead_verified_nick`: the same calculation with info equal to `"FiSH-AEAD1 verified nick "` followed by the nick, with the letters A to Z in lowercase. Sharing a channel key needs this item, because an `aead_verified` of an older version may be a copy. Older versions ignore it and never copy it. Example: the key `e189247eb15d06a5fa25b7179c0f9a182d7737f0675e54147b50adc00d7e0965` and the nick `Bob[` give `6166a0df5d1eef85`.
 
