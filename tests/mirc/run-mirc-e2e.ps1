@@ -1745,8 +1745,9 @@ try {
     Scenario 'S52 lines and targets that need the key' {
         if (-not (Test-Export $Build 'FiSH_AllowPlain10')) { Report SKIP 'alice build looks up @#chan literally'; return }
         if (-not (Join-Chan '#ops')) { Report FAIL 'both clients joined #ops'; return }
-        foreach ($i in $A, $B) { if (-not (Set-LegacyKey $i '#ops' 'cbc:opskey')) { Report FAIL "$($i.Nick) stored the key"; return } }
-        if (-not (Set-LegacyKey $A 'Carol' 'carolkey')) { Report FAIL 'alice stored the key for Carol'; return }
+        # Not the keys of S27: Set-LegacyKey waits until the stored key changes.
+        foreach ($i in $A, $B) { if (-not (Set-LegacyKey $i '#ops' 'cbc:opslinekey')) { Report FAIL "$($i.Nick) stored the key"; return } }
+        if (-not (Set-LegacyKey $A 'Carol' 'carollinekey')) { Report FAIL 'alice stored the key for Carol'; return }
         [void](Invoke-Mc $A ('$dll(%FiSH_dll,INI_SetBool,encrypt_notice 1)') -Eval)
         # mIRC sends nothing for /onotice and /omsg unless somebody else is an operator.
         [void](Invoke-Mc $A "/mode #ops +o $($B.Nick)")
@@ -2461,7 +2462,15 @@ on ^*:LOGON:*:{
         if ((Get-MasterStatus $A) -eq 'orphaned') { Report PASS 'a lost master line is noticed' } else { Report FAIL "lost master line: state '$(Get-MasterStatus $A)'" }
         [void](Invoke-Mc $A '/window -a "Status Window"')
         [void](Invoke-Mc $A '/FiSH.masterpassword set')
-        if ((Test-Shown $A "*affected contacts*#mpecb@$Net*") -and (Test-Shown $A '*Restore that line from a backup?*remove these keys*')) { Report PASS 'the affected contacts and both remedies are shown' } else { Report FAIL 'the affected contacts or the remedies are not shown' }
+        # The message names 20 contacts and counts the others, and the scenarios before this one leave many keys.
+        $count = [int](Invoke-Mc $A '$dll(%FiSH_dll,FiSH_ListKeys10,count)' -Eval); $affected = @()
+        for ($i = 1; $i -le $count; $i++) {
+            $part = (Invoke-Mc $A "`$dll(%FiSH_dll,FiSH_ListKeys10,$i)" -Eval) -split ' '
+            if ('unreadable' -in $part[2..3]) { $affected += "$($part[1])@$($part[0])" }
+        }
+        if ($affected -contains "#mpecb@$Net") { Report PASS 'the key list shows the key as unreadable' } else { Report FAIL 'the key list does not show the key as unreadable' }
+        $named = if ($affected.Count -gt 20) { "*affected contacts*: $($affected[0]) *$($affected[19]) and $($affected.Count - 20) more*" } else { "*affected contacts*#mpecb@$Net*" }
+        if ((Test-Shown $A $named) -and (Test-Shown $A '*Restore that line from a backup?*remove these keys*')) { Report PASS 'the affected contacts and both remedies are shown' } else { Report FAIL 'the affected contacts or the remedies are not shown' }
         $w0 = @(Get-WireOut).Count
         foreach ($chan in $MasterChans) { foreach ($cmd in '/msg {0} {1}', '/msg {0} +p {1}', '/notice {0} {1}', '/topic {0} {1}') { [void](Invoke-Mc $A ($cmd -f $chan, (New-Marker 'orphan'))) } }
         [void](Invoke-Mc $A "/FiSH.setkey #mpopen $(New-Marker 'orphankey')")
