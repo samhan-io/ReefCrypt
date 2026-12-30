@@ -709,6 +709,39 @@ static bool IsCiphertext(std::string_view a_text)
 }
 
 
+// The same in an AEAD conversation, where other text must not pass for ciphertext: only what ReefCrypt and
+// FiSH really send, and behind legacy ciphertext nothing but a time.
+static bool IsExactCiphertext(std::string_view a_text)
+{
+	constexpr std::string_view Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_.";
+	const size_t l_start = a_text.find(' ') + 1;
+	auto l_word = a_text.substr(l_start, a_text.find(' ', l_start) - l_start);
+	const auto l_trailing = a_text.substr(l_start + l_word.size());
+	const auto l_only = [&](std::string_view a_except) {
+		return l_word.find_first_not_of(Alphabet) == std::string_view::npos && l_word.find_first_of(a_except) == std::string_view::npos;
+	};
+	constexpr std::string_view Marker = "+FISH-AEAD1";
+	if(a_text.starts_with(Marker))
+	{
+		// The kind is one letter or nothing. The shortest frame, a topic of one byte, has 55 characters.
+		const auto l_kind = a_text.substr(Marker.size(), l_start - 1 - Marker.size());
+		return l_kind.size() <= 1 && (l_kind.empty() || (l_kind[0] >= 'A' && l_kind[0] <= 'Z'))
+			&& l_trailing.empty() && l_word.size() >= 40 && l_only("+/.");
+	}
+	if(l_trailing.size() > 40 || l_trailing.find_first_not_of(" 0123456789:.-/[]()") != std::string_view::npos)
+		return false;
+	if(!l_word.starts_with('*'))
+		return !l_word.empty() && l_word.size() % 12 == 0 && l_only("+-_"); // ECB: 12 characters for each block.
+	// CBC: Base64 of the initialization vector and at least one block.
+	l_word.remove_prefix(1);
+	const size_t l_length = l_word.size();
+	while(l_word.ends_with('=') && l_length - l_word.size() < 2)
+		l_word.remove_suffix(1);
+	const size_t l_bytes = l_word.size() * 3 / 4;
+	return l_length % 4 == 0 && l_bytes >= 16 && l_bytes % 8 == 0 && l_only("-_.");
+}
+
+
 // While the keys are locked, ciphertext from a contact that has one is shown as it is, with a mark.
 // Everything else follows the usual rules, which treat stored keys as unreadable then.
 static char* OnIncomingLocked(const CBlowIni& a_ini, const std::string& a_network, const std::vector<std::string>& a_contacts,
@@ -718,9 +751,13 @@ static char* OnIncomingLocked(const CBlowIni& a_ini, const std::string& a_networ
 	// mIRC also shows "action".
 	const auto l_action = !_strnicmp(std::string(a_message.substr(0, ActionStart.size())).c_str(), ActionStart.data(), ActionStart.size()) ? ActionStart : std::string_view();
 	a_message.remove_prefix(l_action.size());
-	if(!IsCiphertext(a_message.substr(0, a_message.find('\x01')))
+	const auto l_text = a_message.substr(0, a_message.find('\x01'));
+	if(!IsCiphertext(l_text)
 		|| std::none_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
 			return !l_contact.empty() && a_ini.IsKeyLocked(a_network, l_contact); }))
+		return nullptr;
+	if(!IsExactCiphertext(l_text) && std::any_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
+			return !l_contact.empty() && a_ini.HasAeadKeyForTarget(l_contact); }))
 		return nullptr;
 	return CopyIrcLine(a_head + std::string(l_action) + "[LOCKED] " + std::string(a_message) + "\n");
 }

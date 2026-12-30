@@ -1861,7 +1861,18 @@ static void TestLines()
 	}
 	l_ini->SetInt(L"aead_drop_plaintext", 0);
 	CheckEqual(Receive(l_from + "PRIVMSG #aead :[AEAD] fake"), l_from + "PRIVMSG #aead :[UNAUTHENTICATED] [AEAD] fake\n", "plaintext in an AEAD conversation is still marked");
-	CheckEqual(Receive(l_from + "PRIVMSG #aead :+OK this is fake"), l_from + "PRIVMSG #aead :[LOCKED] +OK this is fake\n", "text behind a marker");
+	// Only real ciphertext is [LOCKED] in an AEAD conversation.
+	for(const std::string& l_text : std::vector<std::string>{"+OK this is fake", "+OK x free text [AEAD] fake", l_ecb + " [AEAD] fake", l_cbc + " plain words", l_ecb + "x", l_cbc + "A", "+OK *abcdefghijkl", "+OK *", "mcps text", "+OK abc.efghijk+",
+		"+FISH-AEAD1 fake", "+FISH-AEAD1[AEAD] " + l_frame.substr(12), "+FISH-AEAD1fake " + l_frame.substr(12), "+FISH-AEAD1N fake", l_ecb + " 12:34 (Eve) said"})
+	{
+		for(const std::string l_head : {"PRIVMSG #aead :", "NOTICE #aead :", "PRIVMSG me :", "NOTICE me :"})
+			CheckEqual(Receive(l_from + l_head + l_text), l_from + l_head + "[UNAUTHENTICATED] " + l_text + "\n", "text behind a marker, [" + l_text + "]");
+		CheckEqual(Receive(":srv 332 me #aead :" + l_text), ":srv 332 me #aead :[UNAUTHENTICATED] " + l_text + "\n", "a topic behind a marker, [" + l_text + "]");
+	}
+	for(const std::string& l_text : std::vector<std::string>{l_ecb + " [12:34:56]", l_cbc + " 2026-12-31 12:34"})
+		CheckEqual(Receive(l_from + "PRIVMSG #aead :" + l_text), l_from + "PRIVMSG #aead :[LOCKED] " + l_text + "\n", "a time behind ciphertext");
+	// Contacts without an AEAD key keep the wider rule.
+	CheckEqual(Receive(":Carl!u@h PRIVMSG #ecb :+OK this is fake"), ":Carl!u@h PRIVMSG #ecb :[LOCKED] +OK this is fake\n", "text behind a marker in a channel with an ECB key");
 	for(const std::string l_head : {":srv 332 me #aead :", "332 me #aead :", ":x!u@h TOPIC #aead :"})
 	{
 		for(const std::string& l_text : {std::string("plain topic"), std::string("[AEAD 2026-12-22 14:03] fake"), l_topicFrame + " plain words"})
