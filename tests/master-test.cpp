@@ -1908,6 +1908,27 @@ static void TestLines()
 
 /* ---- the dialog of the real DLL ---- */
 
+// Counts the matches from ar_position on. Another thread, for example of Windows, may free memory
+// during the search. Then this returns false, and ar_position tells where.
+static bool CountInRegion(const char* a_data, size_t a_size, const char* a_inverted, size_t a_length, size_t& ar_position, int& ar_count)
+{
+	__try
+	{
+		for(; ar_position + a_length <= a_size; ++ar_position)
+		{
+			size_t l_match = 0;
+			while(l_match < a_length && a_data[ar_position + l_match] == static_cast<char>(~a_inverted[l_match]))
+				++l_match;
+			ar_count += l_match == a_length;
+		}
+		return true;
+	}
+	__except(::GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+	{
+		return false;
+	}
+}
+
 // Counts copies of a secret in the memory of this process. The secret is given with every byte
 // inverted, so that the search does not find itself.
 static int CountInMemory(const std::string& a_inverted)
@@ -1919,13 +1940,9 @@ static int CountInMemory(const std::string& a_inverted)
 		if(l_info.State != MEM_COMMIT || (l_info.Protect & 0xFF) != PAGE_READWRITE || (l_info.Protect & PAGE_GUARD))
 			continue;
 		const char* l_data = static_cast<const char*>(l_info.BaseAddress);
-		for(size_t i = 0; i + a_inverted.size() <= l_info.RegionSize; ++i)
-		{
-			size_t l_match = 0;
-			while(l_match < a_inverted.size() && l_data[i + l_match] == static_cast<char>(~a_inverted[l_match]))
-				++l_match;
-			l_count += l_match == a_inverted.size();
-		}
+		// After a page that is gone, the search goes on with the next one.
+		for(size_t i = 0; !CountInRegion(l_data, l_info.RegionSize, a_inverted.data(), a_inverted.size(), i, l_count);)
+			i = (i / 4096 + 1) * 4096;
 	}
 	return l_count;
 }
