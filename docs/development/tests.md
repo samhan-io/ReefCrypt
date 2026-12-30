@@ -13,20 +13,27 @@ them on Windows after you [build](building.md) (or at least bootstrap OpenSSL).
 | AEAD | `tests\test-aead.ps1` | The AEAD implementation (deterministic crypto tests) and the AEAD key scope. |
 | AEAD lines | `tests\test-aead-lines.ps1` | AEAD messages, actions, notices and topics as IRC lines, and `aead_show_old`: what is sealed, blocked, marked or passed on unchanged, in every line form that mIRC displays. |
 | AEAD key exchange | `tests\test-aead-keyx.ps1` | Test vectors of both exchanges, state machines, tampering, removed offers, limits and the verified mark. |
-| Master password | `tests\test-master.ps1` | Test vectors, every operation on ANSI, UTF-8 and UTF-16 files, a failure, a damaged copy and a killed process at every step of a rewrite, read-only and busy files, IRC lines and exports while the keys are locked, several processes that write to one `blow.ini` at the same time and in a fixed order, a lost `master=` line, odd target lists, every form of a section header that Windows accepts, random files, WebSocket connections while the keys are locked, 3000 contacts, what stays in memory after locking, and the password dialog of the built `fish_10.dll` (`-FishDir`, default `Release`). With `-OldRelease <folder>`: an older release does not touch the protected keys, and both write the same bytes without a master password. Takes about four minutes. |
+| Master password | `tests\test-master.ps1` | Test vectors, every operation on ANSI, UTF-8 and UTF-16 files, a failure, a damaged copy and a killed process at every step of a rewrite, read-only and busy files, IRC lines and exports while the keys are locked, several processes that write to one `blow.ini` at the same time and in a fixed order, a lost `master=` line, odd target lists, every form of a section header that Windows accepts, random files, WebSocket connections while the keys are locked, 3000 contacts, what stays in memory after locking, and the password dialog of the built `fish_10.dll` (`-FishDir`, default `Release`). With `-OldRelease <folder>`: an older release does not touch the protected keys, and both write the same bytes without a master password. The slow parts run at the same time, which takes two to three minutes on a fast computer. `-Long` tries 500 random files instead of 60. |
 | OpenSSL imports | `tests\test-imports.ps1` | That the built DLLs (`-FishDir`, default `Release`) import no OpenSSL function missing from OpenSSL 3.0. |
 | Cross-version compatibility | `tests\compat\test-compat.ps1` | Old releases against this build, and this build against old releases. |
 | mIRC end-to-end | `tests\mirc\run-mirc-e2e.ps1` | Two real mIRC clients talking through a local IRC server. |
 
-Run a script with `pwsh -File`, for example:
+Run all unit tests (`tests\test-*.ps1`) at the same time, or a single one:
+
+```powershell
+pwsh -File .\tests\run-all.ps1
+```
 
 ```powershell
 pwsh -File .\tests\test-aead.ps1
 ```
 
-The GitHub workflow `win32.yml` runs the legacy scope, legacy line and IRC detection tests, builds the DLLs, runs
-the key list, AEAD, key exchange, master password and import tests and then the cross-version compatibility test, on
-every push and on pull requests to `master`.
+`run-all.ps1` shows the output and the time of every test, and its exit code is 1 if one fails. While
+you work, run the tests that belong to your change. Run all of them on the final commit, and with
+`-Long` before a release.
+
+The GitHub workflow `win32.yml` builds the DLLs, runs all unit tests and then the cross-version
+compatibility test, on pull requests to `master` and on `master`. Start it by hand for other branches.
 
 ## Cross-version compatibility
 
