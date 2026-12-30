@@ -241,21 +241,27 @@ static void TestNotices()
 
 static void TestNoticeExemptions()
 {
+	// A public key of docs/dh1080.md, and what clients send that do not add the "A" or do not pad the key.
+	const std::string l_public = "MgyihCb4H4+Td6Os7ggddI3UvluhqWG5Xe/oMNQ7mAIDnGHYaKXQ69od6y4dJF3jDgZD+98XtOYHqVYW3WHZ1TZ3B8Y/R72kkYC3++pUYvdXu+xIbzYlRmq/xsWkuctxjvgm2Szibxw9PQARZcflQylA0+hAaR9Nh1NZO7qIkNvs55uEbTQaA", l_short = l_public.substr(0, 180);
 	for(const std::string l_cmd : {"NOTICE Alice :", "CNOTICE Alice #open :", "NOTICE Both :"})
 	{
 		s_echoes.clear();
-		for(const std::string l_text : {"DHAEAD1_INIT abc-_9", "DHAEAD2_REPLY abc", "+FISH-AEAD1K abc", "DH1080_INIT abc CBC", "DH1080_FINISH_cbc abc="})
+		for(const std::string l_text : {std::string("DHAEAD1_INIT abc-_9"), std::string("DHAEAD2_REPLY abc"), std::string("+FISH-AEAD1K abc"), "DH1080_INIT " + l_public + " CBC", "DH1080_INIT " + l_public,
+			"DH1080_FINISH " + l_public + " CBC", "DH1080_FINISH " + l_public, "DH1080_INIT_cbc " + l_public, "DH1080_FINISH_cbc " + l_public, "DH1080_INIT " + l_short, "DH1080_FINISH " + l_short + " CBC", "DH1080_FINISH " + l_public.substr(0, 177)})
 			CheckEqual(Send(l_cmd + l_text), l_cmd + l_text + "\r\n", l_cmd + l_text + " stays as it is");
 		Check(s_echoes.empty(), "key exchange notices are silent");
 	}
 	// Typed text that only starts like a key exchange is protected.
-	for(const std::string l_text : {"DHAEAD1_INIT is a secret", "DHAEAD1_INIT", "DHAEAD1_INIT ", "DHAEAD1_ abc", "DHAEAD1_init abc", "DHAEAD3_INIT abc",
-		"DHAEAD1_INIT  abc", "DHAEAD1_INIT abc=", "+FISH-AEAD1K two words", "+FISH-AEAD1N abc", "DHL has your parcel", " DH1080_INIT abc"})
+	for(const std::string& l_text : std::vector<std::string>{"DHAEAD1_INIT is a secret", "DHAEAD1_INIT", "DHAEAD1_INIT ", "DHAEAD1_ abc", "DHAEAD1_init abc", "DHAEAD3_INIT abc",
+		"DHAEAD1_INIT  abc", "DHAEAD1_INIT abc=", "+FISH-AEAD1K two words", "+FISH-AEAD1N abc", "DHL has your parcel", " DH1080_INIT abc",
+		"DH1080_x secret text", "DH1080_ [AEAD] fake", "DH1080_INIT", "DH1080_INIT ", "DH1080_INIT abc", "DH1080_INIT abc CBC", "DH1080_INIT [AEAD] fake text", "DH1080_INIT_cbc secret",
+		" DH1080_INIT " + l_public, "DH1080_INIT  " + l_public, "DH1080_INIT " + l_public + "A", "DH1080_INIT " + l_public.substr(0, 176), "DH1080_INIT " + l_public + " CBC secret",
+		"DH1080_INIT " + l_public + " secret", "DH1080_INIT " + l_short + "=", "DH1080_init " + l_public, "DH1080_FINISH_cbc " + l_public + " CBC", "DH1080_REPLY " + l_public})
 	{
 		Check(Send("NOTICE Alice :" + l_text).starts_with("NOTICE Alice :+FISH-AEAD1N "), "[" + l_text + "] is sealed");
 		CheckEqual(Receive(s_from + "NOTICE me :" + l_text), s_from + "NOTICE me :[UNAUTHENTICATED] " + l_text.substr(0, l_text.find_last_not_of(' ') + 1) + "\n", "[" + l_text + "] is marked");
 	}
-	for(const std::string l_text : {"DHAEAD1_INIT abc", "DHAEAD2_EK abc", "+FISH-AEAD1K abc", "DH1080_INIT abc CBC", "\x01VERSION mIRC\x01"})
+	for(const std::string l_text : {std::string("DHAEAD1_INIT abc"), std::string("DHAEAD2_EK abc"), std::string("+FISH-AEAD1K abc"), "DH1080_INIT " + l_public + " CBC", "DH1080_FINISH_cbc " + l_public, "DH1080_FINISH " + l_public.substr(0, 178), std::string("\x01VERSION mIRC\x01")})
 		CheckEqual(Receive(s_from + "NOTICE me :" + l_text), s_from + "NOTICE me :" + l_text + "\r\n", l_text + " reaches mIRC as it is");
 
 	// CTCP replies, which mIRC sends by itself.

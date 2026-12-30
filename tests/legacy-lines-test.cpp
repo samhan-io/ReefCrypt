@@ -1759,7 +1759,9 @@ static void TestWebSocket()
 		Check(l_irc.Send(l_line).empty(), "WebSocket: not sent: " + l_line);
 	for(const std::string l_line : {"NOTICE Bob :+FISH-AEAD1K abc", "NOTICE #aead :+FISH-AEAD1K abc"})
 		Check(l_irc.Send(l_line).empty(), "WebSocket: a shared key is not sent: " + l_line);
-	for(const std::string l_line : {"TOPIC #ecb", "TOPIC #ecb :", "JOIN #ecb", "MODE #ecb +t", "PING :x", "NOTICE Bob :DH1080_INIT abc CBC", "PRIVMSG", "PRIVMSG #ecb", "PRIVMSG #open,Al :text", "CPRIVMSG Al #open :text"})
+	for(const std::string l_line : {"NOTICE Bob :DH1080_INIT secret", "NOTICE #aead :DH1080_x secret"})
+		Check(l_irc.Send(l_line).empty(), "WebSocket: text that starts like a key exchange is not sent: " + l_line);
+	for(const std::string& l_line : std::vector<std::string>{"TOPIC #ecb", "TOPIC #ecb :", "JOIN #ecb", "MODE #ecb +t", "PING :x", "NOTICE Bob :DH1080_INIT " + std::string(180, 'b') + " CBC", "PRIVMSG", "PRIVMSG #ecb", "PRIVMSG #open,Al :text", "CPRIVMSG Al #open :text"})
 		Check(l_irc.Send(l_line) == l_line + "\r\n", "WebSocket: unchanged: " + l_line);
 
 	// A key of another network and a new nick, until the user allows plain text.

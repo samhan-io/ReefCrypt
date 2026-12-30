@@ -393,12 +393,30 @@ static bool IsKeyExchangeNotice(std::string_view a_text)
 }
 
 
+// "DH1080_INIT <key>" or "DH1080_FINISH <key>", then " CBC" or nothing, and the forms of Mircryption with
+// "_cbc" behind the command, see docs/dh1080.md. A key of 135 bytes has 181 characters, or 180 without the
+// final "A". Clients that do not pad it send up to 4 less, for 3 bytes that are zero.
+static bool IsDh1080Notice(std::string_view a_text)
+{
+	const size_t l_end = std::min(a_text.find(' '), a_text.size());
+	const auto l_command = a_text.substr(0, l_end);
+	const bool l_plain = l_command == "DH1080_INIT" || l_command == "DH1080_FINISH";
+	if((!l_plain && l_command != "DH1080_INIT_cbc" && l_command != "DH1080_FINISH_cbc") || l_end == a_text.size())
+		return false;
+	auto l_key = a_text.substr(l_end + 1);
+	if(l_plain && l_key.ends_with(" CBC"))
+		l_key.remove_suffix(4);
+	return l_key.size() >= 177 && l_key.size() <= 181 && l_key.find_first_not_of(
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") == std::string_view::npos;
+}
+
+
 // The same for a contact with an AEAD key. Only the exact shape of the known exchanges counts, so
 // that typed text never passes for one.
 static bool IsKeyNotice(std::string_view a_text)
 {
 	if(a_text.starts_with("DH1080_"))
-		return IsKeyExchangeNotice(a_text);
+		return IsDh1080Notice(a_text);
 	const std::string_view l_share = fish_aead::KindMarker(fish_aead::Kind::KeyShare);
 	if(!a_text.starts_with(l_share))
 		return fish_aead_kx::IsExchangeNotice(a_text);
