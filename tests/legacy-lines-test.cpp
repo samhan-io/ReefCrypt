@@ -565,8 +565,9 @@ static void TestLineForms()
 	// Servers that end a line at a lone CR see a second command.
 	auto l_wire = l_irc.Send("PRIVMSG #open :text\rPRIVMSG #ecb,#cbc :secret\rJOIN #x");
 	auto l_lines = Lines(l_wire);
-	Check(l_wire.starts_with("PRIVMSG #open :text\rPRIVMSG #ecb :+OK ") && l_lines.size() == 3 && !Contains(l_wire, "secret")
-		&& l_wire.ends_with("\nJOIN #x\r\n"), "a second command after a lone CR");
+	// What follows the text of an encrypted message belongs to the message.
+	Check(l_wire.starts_with("PRIVMSG #open :text\rPRIVMSG #ecb :+OK ") && l_lines.size() == 2 && l_lines[1].starts_with("PRIVMSG #cbc :+OK *") && !Contains(l_wire, "secret")
+		&& !Contains(l_wire, "JOIN"), "a second command after a lone CR");
 	for(const std::string l_line : {"PRIVMSG #open :a\rb", "JOIN #x\rPRIVMSG #open :text", "\r\r", "a\r"})
 		Check(Unchanged(l_irc, l_line), "a CR without a keyed target is unchanged");
 	CheckSent(l_irc, "PRIVMSG #ecb :a\rsecret", "PRIVMSG #ecb :", "ecb-key", false, "asecret"); // Decryption removes the CR.
@@ -828,6 +829,24 @@ static void TestCommandAfterCr()
 			Check(!Contains(l_wire, "#two :secret") && !Contains(l_wire, "#aead :secret"), "a second command after " + l_first + ": " + l_wire);
 		}
 	}
+	// Nothing behind the text of an encrypted or blocked message leaves in plain text, wherever that message is.
+	Check(GetBlowIni()->WriteBlowKey("Other", "#far", std::string("k")), "store a key on another network");
+	for(const std::string l_first : {"", "PRIVMSG alice :hi\r", "JOIN #x\r", "\r\r", "PRIVMSG alice :hi\rNOTICE bob :hi\r", "PRIVMSG #key :+p text\r"})
+	{
+		for(const std::string l_second : {"PRIVMSG #key :secret", "PRIVMSG #aead :secret", "TOPIC #two :secret", "PRIVMSG #open,#key :secret", "PRIVMSG #far :secret", "WALLCHOPS #aead :secret"})
+		{
+			for(const std::string l_third : {"secret2", "a\rsecret2", "PRIVMSG alice :secret2", "\rsecret2"})
+			{
+				s_echoes.clear();
+				const std::string l_wire = l_irc.Send(l_first + l_second + "\r" + l_third);
+				// #open has no key, so it gets the message as it is.
+				Check(Contains(l_second, "#open") ? !Contains(l_wire, "#key :secret") : !Contains(l_wire, "secret"), "text behind a CR: " + l_first + l_second + ": " + l_wire);
+				Check(l_first.empty() || Contains(l_first, "+p") || l_wire.starts_with(l_first), "the commands in front are sent: " + l_wire);
+				Check(s_echoes.size() <= 1, "one error at most");
+			}
+		}
+	}
+	CheckSent(l_irc, "PRIVMSG alice :hi\rPRIVMSG #key :a\rb", "PRIVMSG alice :hi\rPRIVMSG #key :", "k", false, "ab");
 	// In front of the text, the names behind the CR are not recipients of the first command.
 	for(const std::string l_first : {"PRIVMSG a,b", "PRIVMSG a", "NOTICE a,b,", "@x= :me PRIVMSG a,b", "@x= :me PRIVMSG a,#key", "PRIVMSG", "PRIVMSG a,b "})
 	{

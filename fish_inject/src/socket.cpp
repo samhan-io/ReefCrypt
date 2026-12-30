@@ -288,31 +288,12 @@ static std::vector<std::string> SplitRecipients(const std::string& line)
 }
 
 
-// Many servers also end a line at a lone CR, so a second command can follow it. Returns the start of
-// this command, or npos.
-static size_t FindSecondLine(const std::string& line)
+// Returns what to send instead of a command, or the command itself if no engine changes anything.
+std::string CSocketInfo::ProcessOutgoingCommand(const std::string& a_command)
 {
-	const size_t cr = line.find('\r');
-	return cr != std::string::npos && cr + 1 < line.size() && line[cr + 1] != '\n' ? cr + 1 : std::string::npos;
-}
-
-
-// Returns what to send instead of a_line, or a_line itself if no engine changes anything.
-std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
-{
-	// A CR in the text is encrypted with the text. In front of it, the command ends there, and the names
-	// behind it are not recipients of this command.
-	std::string before;
-	std::string rest = a_line;
-	for (size_t second; (second = FindSecondLine(rest)) != std::string::npos
-		&& second <= rest.find(" :", std::min(FindCommand(rest), rest.size())); rest.erase(0, second))
-		before += ProcessOutgoingLine(rest.substr(0, second));
-	if (!before.empty())
-		return before + ProcessOutgoingLine(rest);
-
-	auto recipients = SplitRecipients(a_line);
+	auto recipients = SplitRecipients(a_command);
 	if (recipients.empty())
-		recipients.push_back(a_line);
+		recipients.push_back(a_command);
 
 	std::string result;
 	bool modified = false;
@@ -325,27 +306,48 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 			++m_linesEncrypted;
 			modified = true;
 		}
-		else if (FindSecondLine(recipient) != std::string::npos)
-		{
-			std::string lines;
-			for (size_t start = 0; start < recipient.size();)
-			{
-				size_t end = recipient.find('\r', start);
-				end = end == std::string::npos || recipient[end + 1] == '\n' ? recipient.size() : end + 1;
-				lines += ProcessOutgoingLine(recipient.substr(start, end - start));
-				start = end;
-			}
-			if (lines != recipient)
-			{
-				recipient = lines;
-				modified = true;
-			}
-		}
 		result += recipient;
 	}
 
 	// Keep the original target list when all engines pass it through.
-	return modified ? result : a_line;
+	return modified ? result : a_command;
+}
+
+
+// Many servers also end a line at a lone CR, so other commands can follow it. Each command is read
+// without what follows, because the names behind the CR are not its recipients. But if the message of a
+// command is encrypted or blocked, everything behind it belongs to the message.
+std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
+{
+	std::string result;
+	for (size_t start = 0; start < a_line.size();)
+	{
+		const size_t cr = a_line.find('\r', start);
+		if (cr == std::string::npos || cr + 1 == a_line.size() || a_line[cr + 1] == '\n')
+			return result + ProcessOutgoingCommand(a_line.substr(start));
+
+		const std::string command = a_line.substr(start, cr + 1 - start);
+		start = cr + 1;
+		if (command.find_first_not_of(" \r") == std::string::npos)
+		{
+			result += command;
+			continue;
+		}
+		const std::string processed = ProcessOutgoingCommand(command);
+		if (processed != command && command.find(" :", std::min(FindCommand(command), command.size())) != std::string::npos)
+		{
+			// Blocked: the rest would be blocked too, with the same error once more.
+			if (processed.empty())
+				return result;
+			const std::string rest = command + a_line.substr(start);
+			// The engine leaves a line with the plaintext prefix and a CR as it is.
+			const std::string whole = ProcessOutgoingCommand(rest);
+			if (whole != rest)
+				return result + whole;
+		}
+		result += processed;
+	}
+	return result;
 }
 
 
