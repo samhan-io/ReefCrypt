@@ -682,8 +682,17 @@ void TestNicksAndAnswers()
 	p.alice->Nick("1", "Net", "Bob", "Robert");
 	p.alice.store.Set("Robert", Private);
 	p.alice.store.unverified.insert("Net robert"); // A nick change does not copy the mark.
-	Equal(p.alice->Receive("1", "Net", "Robert", accepted.substr(3)), "accepted #reefcrypt", "accepted under a new nick");
+	Equal(p.alice->Receive("1", "Net", "Robert", accepted.substr(3)), "accepted #reefcrypt Bob", "accepted under a new nick");
 	Equal(p.alice->Unanswered("1"), "none", "answered");
+	// Without a visible nick change too, and for the other answer.
+	p.bob.store.Set("#reefcrypt", std::string(64, 'f'));
+	p.ToBob(p.Offer());
+	const auto declined = p.bob->Decline("2", "Net", "Alice", "#reefcrypt");
+	Equal(p.alice->Receive("1", "Net", "Robert", declined.substr(3)), "declined #reefcrypt Bob", "declined under another nick");
+	for (const char* name : {"Bob", "[b]{o}|^b", "bob/relay", "-b", "1"})
+		Require(ValidNick(name), std::string("a nick: ") + name);
+	for (const char* name : {"", "#c", "&c", "+c", "!c", "@#ops", "@ops", "~#c", "%#c", "a b", "a,b", "a:b", "a*", "$a"})
+		Require(!ValidNick(name), std::string("not a nick: ") + name);
 
 	p.Offer();
 	Advance(631);

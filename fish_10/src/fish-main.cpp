@@ -2349,6 +2349,11 @@ MIRC_DLL_EXPORT(FiSH_AeadVerifyMark)
 	{
 		const auto l_ini = GetBlowIni();
 		const std::string l_network = AeadNetworkName(l_args[0]);
+		// No other thread or mIRC may store a key between the comparison and the two marks.
+		CBlowIni::WriteLock l_write;
+		l_ini->LockForWriting(l_write);
+		if(!l_write || !l_ini->CanStoreKeys())
+			return ReturnKeyExchange(data, l_result);
 		std::string l_key = l_ini->GetAeadKey(l_network, l_args[1]);
 		std::string l_code, l_tag, l_nickTag;
 		if(l_key.empty())
@@ -2426,10 +2431,12 @@ public:
 			const auto l_words = SplitString(l_entry, " ");
 			if(l_words.size() != 5 || l_words[3] == "-")
 				continue;
-			// Another nick on this network may be an earlier or later nick of the same person.
-			const bool l_nick = !_stricmp(l_words[0].c_str(), a_network.c_str()) && l_words[1][0] != '#' && l_words[1][0] != '&';
-			if(l_nick && !_stricmp(l_words[1].c_str(), a_nick.c_str()))
+			const bool l_here = !_stricmp(l_words[0].c_str(), a_network.c_str());
+			if(l_here && !_stricmp(l_words[1].c_str(), a_nick.c_str()))
 				continue;
+			// Another nick on this network may be an earlier or later nick of the same person. Everything
+			// else is a channel, also +chan, !chan and @#chan.
+			const bool l_nick = l_here && fish_aead_share::ValidNick(l_words[1]);
 			const bool l_noNetwork = l_words[0] == "*" || l_words[0] == "?";
 			std::string l_key = l_ini->GetAeadKey(l_noNetwork ? std::string() : l_words[0], l_words[1]);
 			const bool l_same = !_stricmp(l_key.c_str(), a_hex.c_str());

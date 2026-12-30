@@ -58,6 +58,7 @@ on *:UNLOAD:{
   .timerfish10master off
   if ($hget(reefcrypt.fish.kx)) hfree reefcrypt.fish.kx
   if ($hget(reefcrypt.fish.reminded)) hfree reefcrypt.fish.reminded
+  if ($hget(reefcrypt.fish.shown)) hfree reefcrypt.fish.shown
   if ($hget(reefcrypt.fish.runtime)) hfree reefcrypt.fish.runtime
   if ($hget(reefcrypt.fish.pending)) hfree reefcrypt.fish.pending
   if ($window(@FiSH-Key)) window -c @FiSH-Key
@@ -80,6 +81,7 @@ on *:DISCONNECT:{
   if ($hget(reefcrypt.fish.share)) hdel -w reefcrypt.fish.share $+($cid,.*)
   if ($hget(reefcrypt.fish.kx)) hdel -w reefcrypt.fish.kx $+($cid,.*)
   if ($hget(reefcrypt.fish.reminded)) hdel -w reefcrypt.fish.reminded $+($cid,.*)
+  if ($hget(reefcrypt.fish.shown)) hdel -w reefcrypt.fish.shown $+($cid,.*)
   if ($hget(reefcrypt.fish.runtime)) hdel reefcrypt.fish.runtime $+(network.,$cid)
   if ($hget(reefcrypt.fish.pending)) hdel -w reefcrypt.fish.pending $+($cid,:*)
 }
@@ -256,6 +258,7 @@ alias FiSH.lock {
   ; Running key exchanges end here: their keys could not be stored.
   if ($hget(reefcrypt.fish.pending)) hfree reefcrypt.fish.pending
   if ($hget(reefcrypt.fish.kx)) hfree reefcrypt.fish.kx
+  if ($hget(reefcrypt.fish.shown)) hfree reefcrypt.fish.shown
   .timerfish10dh.* off
   .timerfish10aeadkx.* off
   .timerfish10aeadshare.* off
@@ -730,7 +733,12 @@ alias -l fish10.kx.installed {
   echo -a ReefCrypt established an AEAD key with $1 on $network $+ . Private messages with $1 are now protected by AEAD.
   fish10.kx.method $1
   echo -a ReefCrypt verification code for $1 $+ $chr(58) $fish10.kx.code($2)
-  echo -a Compare this code with $1 by voice or another trusted channel. If it matches $+ $chr(44) type /FiSH.aeadverify $1 confirm
+  ; You may be comparing the code of the key before this one. Then "confirm" alone must not count for
+  ; the new key.
+  var %before = $fish10.kx.shown($network,$1)
+  if (%before == $null) fish10.kx.show $network $1-2
+  elseif (%before != $2) fish10.kx.show $network $1 changed
+  echo -a Compare this code with $1 by voice or another trusted channel. If it matches $+ $chr(44) type /FiSH.aeadverify $1 confirm $iif(%before != $null && %before != $2,$2)
   fish10.kx.signal installed $1 $2
 }
 
@@ -881,12 +889,61 @@ alias FiSH.aeadcancel {
   else echo -a No AEAD key exchange with %peer is running.
 }
 
-; /FiSH.aeadverify [target] [confirm]: shows the verification code of the stored AEAD key.
-; With confirm, marks the key as verified. Changing or removing the key clears the mark.
+; The verification code that was last shown for a contact. A key exchange can finish at any moment,
+; so "confirm" counts for this code and not for the key that is stored by then. Items are per connection.
+; $1 network, $2 target, $3 code, or changed after an exchange replaced a key whose code was shown
+alias -l fish10.kx.show {
+  hadd -m reefcrypt.fish.shown $fish10.kx.item($2) $1-3
+}
+
+; $1 network, $2 target
+alias -l fish10.kx.shown {
+  if (!$hget(reefcrypt.fish.shown)) return
+  tokenize 32 $1-2 $hget(reefcrypt.fish.shown,$fish10.kx.item($2))
+  if ($1 == $3) && ($2 == $4) return $5
+}
+
+; Marks the key as verified if it still has this code. The DLL compares and marks in one step.
+; $1 network, $2 target, $3 code. Returns ok, mismatch or failed.
+alias -l fish10.kx.mark {
+  var %network = $1, %target = $2, %code = $3
+  var %result = $dll(%FiSH_dll,FiSH_AeadVerifyMark,%network %target %code)
+  if (%result == ok) {
+    if ($network == %network) hadd -m reefcrypt.fish.reminded $fish10.kx.item(%target) 1
+    echo -a ReefCrypt marked the AEAD key for %target on %network as verified (code $fish10.kx.code(%code) $+ ).
+    fish10.kx.signal verified %target %code
+    return ok
+  }
+  fish10.kx.signal unmarked %target %result
+  if ($istok(mismatch none,%result,32)) return mismatch
+  if (!$fish10.locked.told) echo -a ReefCrypt could not mark the AEAD key for %target as verified. Check that blow.ini is writable.
+  return failed
+}
+
+; /FiSH.aeadverify [target] [confirm [code]]: shows the verification code of the stored AEAD key.
+; With confirm, marks the key with the given code, or with the code that was last shown, as verified.
+; Changing or removing the key clears the mark.
 alias FiSH.aeadverify {
   var %confirm = $iif($1 == confirm || $2 == confirm,1,0)
-  var %target = $fish10.context($iif($1 != confirm,$1))
+  var %target = $fish10.context($iif($1 != confirm || $2 == confirm,$1))
   if (!$fish10.aead.ready(%target,aeadverify)) || ($fish10.locked.told) return
+  if (%confirm) {
+    var %typed = $remove($iif($2 == confirm,$3-,$2-),$chr(32))
+    if (%typed != $null) && (($len(%typed) != 12) || (%typed !isnum)) {
+      echo -a The code has 12 digits.
+      return
+    }
+    var %code = $iif(%typed != $null,%typed,$fish10.kx.shown($network,%target))
+    if (%code != $null) && (%code != changed) {
+      var %marked = $fish10.kx.mark($network,%target,%code)
+      if (%marked != mismatch) return
+      if (%typed != $null) {
+        echo -a ReefCrypt marked nothing: this is not the code of your current AEAD key for %target $+ . Type /FiSH.aeadverify %target to see the code.
+        return
+      }
+      echo -a ReefCrypt marked nothing: the AEAD key for %target has changed since its code was shown.
+    }
+  }
   var %result = $dll(%FiSH_dll,FiSH_AeadVerify,$network %target)
   if (%result == none) {
     echo -a ReefCrypt has no AEAD key for %target on $network $+ .
@@ -897,17 +954,10 @@ alias FiSH.aeadverify {
     echo -a ReefCrypt could not read the AEAD key for %target $+ .
     return
   }
-  if (%confirm) {
-    if ($dll(%FiSH_dll,FiSH_AeadVerifyMark,$network %target %code) == ok) {
-      if ($hget(reefcrypt.fish.reminded)) hadd reefcrypt.fish.reminded $fish10.kx.item(%target) 1
-      echo -a ReefCrypt marked the AEAD key for %target as verified (code $fish10.kx.code(%code) $+ ).
-      fish10.kx.signal verified %target %code
-    }
-    else echo -a ReefCrypt could not mark the AEAD key for %target as verified. Check that blow.ini is writable.
-    return
-  }
+  fish10.kx.show $network %target %code
   echo -a ReefCrypt AEAD verification code for %target on $network $+ $chr(58) $fish10.kx.code(%code)
-  if ($gettok(%result,2,32) == verified) echo -a You have marked this key as verified.
+  if (%confirm) echo -a Nothing was marked yet. Compare this code with %target by voice or another trusted channel. If it matches $+ $chr(44) type /FiSH.aeadverify %target confirm again.
+  elseif ($gettok(%result,2,32) == verified) echo -a You have marked this key as verified.
   else echo -a This key is not verified. Compare the code with %target by voice or another trusted channel. If it matches $+ $chr(44) type /FiSH.aeadverify %target confirm
   fish10.kx.signal code %target %code $gettok(%result,2,32)
 }
@@ -916,12 +966,14 @@ alias FiSH.verify FiSH.aeadverify $1-
 
 alias -l fish10.menu.aeadverify {
   if (!$fish10.aead.ready($1,aeadverify)) || ($fish10.readonly.told) return
-  var %result = $dll(%FiSH_dll,FiSH_AeadVerify,$network $1)
-  if ($len($gettok(%result,1,32)) != 12) {
-    echo -a ReefCrypt has no AEAD key for $1 on $network $+ .
+  var %network = $network, %code = $gettok($dll(%FiSH_dll,FiSH_AeadVerify,%network $1),1,32)
+  if ($len(%code) != 12) {
+    echo -a ReefCrypt has no AEAD key for $1 on %network $+ .
     return
   }
-  if ($input(Does $1 see the verification code $fish10.kx.code($gettok(%result,1,32)) $+ ?,yq,$active,ReefCrypt)) FiSH.aeadverify $1 confirm
+  if (!$input(Does $1 on %network see the verification code $fish10.kx.code(%code) $+ ?,yq,$active,ReefCrypt)) return
+  ; The key may have changed while the question was open.
+  if ($fish10.kx.mark(%network,$1,%code) == mismatch) echo -a ReefCrypt marked nothing: the AEAD key for $1 has changed while the question was open. Compare the new code from /FiSH.aeadverify $1
 }
 
 ; A short reminder, once per contact and session, while the AEAD key is not verified.
@@ -1119,12 +1171,12 @@ alias -l fish10.share.handle {
     fish10.share.signal same $1 $4 $3
   }
   elseif ($2 == accepted) {
-    echo -a ReefCrypt: $1 accepted the AEAD key for $3 on $network $+ .
-    fish10.share.signal accepted $1 $3
+    echo -a ReefCrypt: $1 $iif($4 != $null,(offered to $4 $+ )) accepted the AEAD key for $3 on $network $+ .
+    fish10.share.signal accepted $1 $3-4
   }
   elseif ($2 == declined) {
-    echo -a ReefCrypt: $1 declined the AEAD key for $3 on $network $+ .
-    fish10.share.signal declined $1 $3
+    echo -a ReefCrypt: $1 $iif($4 != $null,(offered to $4 $+ )) declined the AEAD key for $3 on $network $+ .
+    fish10.share.signal declined $1 $3-4
   }
   elseif ($2 == error) {
     if ($3 == locked) fish10.locked.peer $1 a channel key message
@@ -1351,6 +1403,7 @@ alias -l fish10.menu.share.nicks {
 
 alias -l fish10.kx.forget {
   if ($hget(reefcrypt.fish.reminded)) hdel reefcrypt.fish.reminded $fish10.kx.item($1)
+  if ($hget(reefcrypt.fish.shown)) hdel reefcrypt.fish.shown $fish10.kx.item($1)
 }
 
 on *:OPEN:?:*:{

@@ -102,13 +102,6 @@ bool ValidNetwork(const std::string& network)
 		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") == std::string::npos;
 }
 
-bool ValidNick(const std::string& nick)
-{
-	return !nick.empty() && nick.size() <= 255 && nick[0] != '#' && nick[0] != '&'
-		&& std::none_of(nick.begin(), nick.end(), [](unsigned char c) {
-			return c <= ' ' || c == 127 || c == ',' || c == ':' || c == '!' || c == '@'; });
-}
-
 bool SameText(const std::string& a, const std::string& b)
 {
 	return a.size() == b.size() && CRYPTO_memcmp(a.data(), b.data(), a.size()) == 0;
@@ -192,6 +185,7 @@ struct Offered
 struct Sent
 {
 	std::string cid, nick, channel, shareId;
+	std::string offeredTo; // The nick at the time of the offer. nick follows nick changes.
 	Digest contact{};
 	std::uint64_t deadline = 0;
 };
@@ -217,6 +211,12 @@ struct Contact
 	fish_aead::FrameInfo newest; // The newest offer.
 	std::uint64_t newestAt = 0;
 };
+}
+
+bool ValidNick(const std::string& nick)
+{
+	return !nick.empty() && nick.size() <= 255 && std::none_of(nick.begin(), nick.end(), [](unsigned char c) {
+		return c <= ' ' || c == 127 || std::string_view("!@=+%~#&$:,*?").find(static_cast<char>(c)) != std::string_view::npos; });
 }
 
 namespace protocol
@@ -531,7 +531,7 @@ std::string Engine::Offer(const std::string& cid, const std::string& network, co
 	std::erase_if(sent, [&](const Sent& item) { return item.cid == cid && Fold(item.nick) == Fold(nick) && SameChannel(item.channel, channel); });
 	if (std::count_if(sent.begin(), sent.end(), [&](const Sent& item) { return item.cid == cid; }) >= static_cast<std::ptrdiff_t>(MaxSent))
 		return Error("full");
-	Sent entry{ cid, nick, channel, std::string(protocol::ShareIdSize, '\0'), contact.contact, now + AnswerSeconds * 1000ull };
+	Sent entry{ cid, nick, channel, std::string(protocol::ShareIdSize, '\0'), nick, contact.contact, now + AnswerSeconds * 1000ull };
 	const bool marked = ERR_set_mark() == 1;
 	const bool random = RAND_bytes(reinterpret_cast<unsigned char*>(entry.shareId.data()), static_cast<int>(entry.shareId.size())) == 1;
 	if (marked)
@@ -612,12 +612,13 @@ std::string Engine::Receive(const std::string& cid, const std::string& network, 
 	if (entry == sent.end())
 		return "ignore";
 	const std::string channel = entry->channel;
-	const std::string offeredTo = entry->nick;
+	const std::string holder = entry->nick;
+	const std::string offeredTo = Fold(entry->offeredTo) == Fold(nick) ? "" : " " + entry->offeredTo;
 	sent.erase(entry);
 	if (message.type == protocol::AcceptedType)
-		return "accepted " + channel;
-	m_impl->ForgetHolder(network, offeredTo, channel);
-	return "declined " + channel;
+		return "accepted " + channel + offeredTo;
+	m_impl->ForgetHolder(network, holder, channel);
+	return "declined " + channel + offeredTo;
 }
 
 std::string Engine::Pending(const std::string& cid, const std::string& network, const std::string& nick, const std::string& what)

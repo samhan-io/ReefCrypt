@@ -1,5 +1,7 @@
 // AEAD messages, actions, notices and topics as IRC lines, through the engine of fish_10.
 #include "../fish_10/src/fish-main.cpp"
+#include <atomic>
+#include <thread>
 #include <cstdio>
 #include <openssl/provider.h>
 
@@ -745,6 +747,36 @@ static void TestKeyShare()
 	Check(Export(FiSH_DelAeadKey10, "Other Carol") == "ok" && l_ini->SetAeadKey("Net", "#leak[1]", l_private), "store for a channel");
 	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "error reused", "the same key for a channel");
 	Check(Export(FiSH_DelAeadKey10, "Net #leak[1]") == "ok", "remove");
+	for(const std::string l_name : {"+chan", "!chan", "@#ops", "&chan"})
+	{
+		Check(l_ini->SetAeadKey("Net", l_name, l_private), "store for " + l_name);
+		CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "error reused", "the same key for " + l_name);
+		Check(Export(FiSH_DelAeadKey10, "Net " + l_name) == "ok", "remove " + l_name);
+	}
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "ok", "only for nicks again");
+
+	// The code that the user compared, not the key that is stored by now.
+	Check(l_ini->SetAeadKey("Net", "Gina", l_other), "a new key after the question");
+	CheckEqual(Export(FiSH_AeadVerifyMark, "Net Gina " + l_code(l_private)), "mismatch", "the code of the earlier key");
+	Check(l_ini->GetAeadVerified("Net", "Gina").empty() && l_ini->GetAeadVerified("Net", "Gina", true).empty(), "no mark");
+	CheckEqual(Export(FiSH_AeadVerifyMark, "Net nobody " + l_code(l_private)), "none", "no key to mark");
+	// Another thread stores a key at the same time: before the comparison, or after both marks.
+	int l_marked = 0;
+	for(int i = 0; i < 300; ++i)
+	{
+		Check(l_ini->SetAeadKey("Net", "Gina", l_private), "the compared key");
+		std::atomic<bool> l_go = false;
+		std::thread l_exchange([&] { while(!l_go) {} l_ini->SetAeadKey("Net", "Gina", l_other); });
+		l_go = true;
+		const std::string l_result = Export(FiSH_AeadVerifyMark, "Net Gina " + l_code(l_private));
+		l_exchange.join();
+		l_marked += l_result == "ok";
+		Check(l_result == "ok" || l_result == "mismatch", "marked or not: " + l_result);
+		Check(l_ini->GetAeadKey("Net", "Gina") == l_other && l_ini->GetAeadVerified("Net", "Gina").empty()
+			&& l_ini->GetAeadVerified("Net", "Gina", true).empty(), "the new key has no mark");
+	}
+	std::printf("marked before the other thread: %d of 300\n", l_marked);
+	Check(Export(FiSH_DelAeadKey10, "Net Gina") == "ok", "remove");
 
 	// Both sides use this blow.ini: the channel key is replaced before the offer arrives.
 	fish_aead::test::UsePeer(0);

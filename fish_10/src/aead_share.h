@@ -33,6 +33,10 @@ inline constexpr std::size_t MaxFramesPerMinute = 8;
 inline constexpr std::size_t MaxStrangerReportsPerMinute = 4;
 inline constexpr std::size_t MaxReportsPerMinute = 8;
 
+// The names that the script takes for a nick (fish10.dh.peer.valid). Channels and targets such as
+// @#chan are not among them.
+bool ValidNick(const std::string& nick);
+
 // Access to blow.ini and the connections. Calls are made with the engine lock held.
 class Store
 {
@@ -81,7 +85,8 @@ public:
 	std::string Offer(const std::string& cid, const std::string& network, const std::string& nick,
 		const std::string& channel, const std::string& code);
 	// "offered <new|legacy|replace> <first|again|newer> <code> <channel>", "same <code> <channel> <notice text>",
-	// "accepted <channel>", "declined <channel>" or "ignore"
+	// "accepted <channel> [nick]", "declined <channel> [nick]" or "ignore". nick: who got the offer, if
+	// the answer comes from another nick.
 	std::string Receive(const std::string& cid, const std::string& network, const std::string& nick, std::string_view text);
 	// what 0: the number of offers of this nick that wait. From 1: the channel of one of them.
 	// what #channel: "<new|legacy|replace> <code> <channel>". The caller has to show this to the user:
