@@ -77,7 +77,7 @@
   <h2>You type as usual. ReefCrypt does the rest.</h2>
   <p class="sub">It sits between mIRC and the network, so there is no extra window and no command to type for each message.</p>
   <ol class="steps">
-    <li><h3>Share a key</h3><p>In a private chat, one command makes both sides agree on a key. In a channel, everyone enters the same key once.</p></li>
+    <li><h3>Share a key</h3><p>In a private chat, one command makes both sides agree on a key. In a channel, everyone enters the same key once. From version 1.3, you can send it in a private chat.</p></li>
     <li><h3>Send a message</h3><p>ReefCrypt looks up the key for that nick or channel and encrypts the line just before it leaves your computer.</p></li>
     <li><h3>Read the reply</h3><p>Incoming messages are decrypted before mIRC shows them. Without the key, people see only scrambled text.</p></li>
   </ol>
@@ -89,7 +89,7 @@
   <p class="sub">Your existing <code>blow.ini</code>, keys and commands from FiSH 10 keep working.</p>
   <div class="cards">
     <article class="wide"><h3>Authenticated messages</h3><p>The AEAD format uses ChaCha20-Poly1305. A message that was altered, replayed or made with another key is marked or dropped, never shown as genuine. From version 1.3, this also covers <code>/me</code>, notices and topics. The format is public and documented.</p><p><a href="manual/fish-aead-v1/">Read the AEAD specification</a></p></article>
-    <article><h3>Key exchange with a check</h3><p>Two ReefCrypt users get a private AEAD key with one command, then compare a 12-digit code by voice to rule out an eavesdropper. From version 1.3, the exchange also resists quantum computers.</p></article>
+    <article><h3>Key exchange with a check</h3><p>Two ReefCrypt users get a private AEAD key with one command, then compare a 12-digit code by voice to rule out an eavesdropper. From version 1.3, the exchange also resists quantum computers, and you can <a href="manual/usage/sharing-keys/">send a channel key</a> to a contact whose code you compared. A changed nick has to be confirmed again.</p></article>
     <article><h3>FiSH and Mircryption</h3><p>ECB, CBC and the DH1080 key exchange work with other FiSH clients, blowcrypt and Mircryption.</p></article>
     <article><h3>Channel topics</h3><p>Topics can be encrypted with ECB or CBC, one channel at a time. Version 1.3 adds AEAD topics that show when they were set.</p></article>
     <article><h3>Everything in the menu</h3><p>Keys, key exchange, preferences and diagnostics are a right-click away in mIRC. Version 1.3 adds a key list, a simpler menu and an optional master password for the keys in <code>blow.ini</code>.</p></article>
@@ -136,6 +136,8 @@
       <pre data-copy>/FiSH.genaeadkey #channel</pre>
       <p>Pass it on somewhere safer than IRC. Everyone else types this and pastes the key:</p>
       <pre data-copy>/FiSH.setaeadkey #channel</pre>
+      <p>From version 1.3, you can offer the key in a verified private chat instead:</p>
+      <pre data-copy>/FiSH.aeadsharekey #channel nick</pre>
       <p>If some people use older clients, share a CBC key instead:</p>
       <pre data-copy>/FiSH.setkey #channel cbc:a-long-random-secret</pre>
     </div>

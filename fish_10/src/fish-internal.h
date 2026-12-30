@@ -169,14 +169,18 @@ public:
 	bool SetPlainTextServer(const std::string& a_network, const std::string& a_contact, const std::string& a_server) const;
 	std::string GetAeadKey(const std::string& a_network, const std::string& a_contact) const;
 	bool HasAeadKeyForTarget(const std::string& a_contact) const;
-	// Copies the AEAD key of a contact and its verified mark as they are stored, for a nick
+	// False if a key for this contact would be stored under another name, because the file cannot hold
+	// this one.
+	bool KeepsName(const std::string& a_network, const std::string& a_contact) const;
+	// Copies the AEAD key of a contact as it is stored, without its verified mark, for a nick
 	// change while the keys are locked. An existing key is never replaced.
 	AliasWriteResult CopyStoredAeadKey(const std::string& a_network, const std::string& a_target, const std::string& a_source) const;
 	// Writing or removing a key also clears its verified mark.
 	bool SetAeadKey(const std::string& a_network, const std::string& a_contact, const std::string& a_hex) const;
 	// The aead_verified fingerprint of a contact ("" when none). An empty tag removes it.
-	std::string GetAeadVerified(const std::string& a_network, const std::string& a_contact) const;
-	bool SetAeadVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_tag) const;
+	// a_forNick: aead_verified_nick, which shows that the user confirmed the key for exactly this nick.
+	std::string GetAeadVerified(const std::string& a_network, const std::string& a_contact, bool a_forNick = false) const;
+	bool SetAeadVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_tag, bool a_forNick = false) const;
 	// One line per contact that has a key, for display: "<network> <contact> <mode> <aead> <alias>".
 	// network is "*" for a section without one ("?" for an empty one); mode is ECB, CBC, unreadable,
 	// locked, broken (an Alias= without a key) or "-"; aead is verified, unverified, unreadable, locked
@@ -187,6 +191,7 @@ public:
 	bool SetSectionBool(const std::string& a_network, const std::string& a_contact, const wchar_t* a_key, bool a_value) const;
 
 protected:
+	void RemoveMarks(const std::string& a_section) const;
 	AliasWriteResult CopyStoredBlowKey(const std::string& a_network, const std::string& a_target, const std::string& a_source) const;
 	// Needs a WriteLock. a_oldItem is the master item that the file has now.
 	MasterChange RewriteKeys(Rewrite a_kind, const fish_master::Secret& a_dataKey, const std::string& a_oldItem,

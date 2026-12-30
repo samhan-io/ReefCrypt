@@ -135,6 +135,28 @@ int main(int argc, char** argv)
 	CheckList(modernList, true);
 	Check(Has(modernList, "TestNet " + utf8Nick + " ECB - -"), "non-ASCII nick is returned as UTF-8");
 
+	// Windows stores a fullwidth r as a plain one in an ANSI file, which is the key of another channel.
+	const std::string wideName = "#\xef\xbd\x92op";
+	if(GetACP() != CP_UTF8)
+	{
+		Check(modern.SetAeadKey("TestNet", "#rop", AeadHex) && modern.GetAeadKey("TestNet", wideName) == AeadHex, "an ANSI file mixes up two names");
+		Check(!modern.KeepsName("TestNet", wideName) && !modern.KeepsName("TestNet", "#\xe6\x97\xa5"), "names that an ANSI file cannot hold");
+	}
+	Check(modern.KeepsName("TestNet", "#rop") && modern.KeepsName("TestNet", "[b]{o}|^b"), "names that an ANSI file holds");
+	Check(!modern.KeepsName("TestNet", "#a\xff") && !modern.KeepsName("TestNet", "#a:b\xe2\x82"), "names that are not UTF-8");
+	Check(ini.KeepsName("TestNet", wideName) && ini.KeepsName("TestNet", utf8Nick), "without no_legacy, an ANSI file holds the bytes");
+	wchar_t widePath[MAX_PATH];
+	if(!GetFullPathNameW(L"key-list-wide.ini", MAX_PATH, widePath, nullptr))
+		return 1;
+	HANDLE wideFile = CreateFileW(widePath, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, 0, nullptr);
+	DWORD wideWritten = 0;
+	const wchar_t wideText[] = L"\xFEFF[FiSH]\r\nno_legacy=1\r\n";
+	Check(WriteFile(wideFile, wideText, sizeof(wideText) - sizeof(wchar_t), &wideWritten, nullptr) != FALSE, "a UTF-16 file");
+	CloseHandle(wideFile);
+	CBlowIni wide(widePath);
+	Check(wide.NoLegacy() && wide.KeepsName("TestNet", wideName) && wide.SetAeadKey("TestNet", wideName, AeadHex)
+		&& wide.GetAeadKey("TestNet", wideName) == AeadHex && wide.GetAeadKey("TestNet", "#rop").empty(), "a UTF-16 file holds every name");
+
 	// Hundreds of entries, more than one section name buffer.
 	for(int i = 0; i < 600; ++i)
 	{

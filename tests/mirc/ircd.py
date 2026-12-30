@@ -1,7 +1,7 @@
 """Minimal IRC server for ReefCrypt end-to-end tests.
 
 Single network "TestNet" on 127.0.0.1 (default port 6667). Supports enough of RFC 1459 for mIRC:
-registration, PING/PONG, JOIN/PART/QUIT, PRIVMSG/NOTICE to nicks and channels,
+registration, PING/PONG, JOIN/PART/KICK/QUIT, PRIVMSG/NOTICE to nicks and channels,
 NICK changes, TOPIC (cut at TOPICLEN), and stubs for MODE/WHO/USERHOST/ISON.
 Every raw line received or sent is appended to the log file (default wire.log), so
 tests can check what actually travelled over the network.
@@ -232,6 +232,16 @@ class Client(threading.Thread):
                 for m in ch["members"]:
                     clients[m].send(msg)
                 ch["members"].discard(self.nick.lower())
+
+    def c_KICK(self, args):
+        # Everybody may kick.
+        with lock:
+            ch = channels.get(args[0].lower()) if len(args) >= 2 else None
+            if ch and args[1].lower() in ch["members"]:
+                msg = f":{self.prefix()} KICK {ch['name']} {args[1]} :{args[2] if len(args) > 2 else self.nick}"
+                for m in ch["members"]:
+                    clients[m].send(msg)
+                ch["members"].discard(args[1].lower())
 
     def relay(self, cmd, args):
         if len(args) < 2:

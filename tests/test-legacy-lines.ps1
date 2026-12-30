@@ -10,7 +10,7 @@ try {
         "/I$repo\src" "/I$repo\include" "/I$repo\fish_10\src" "/I$repo\fish_inject\src" /Fe:legacy-lines-test.exe `
         "$PSScriptRoot\legacy-lines-test.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\blowini_master.cpp" "$repo\fish_10\src\master.cpp" "$repo\fish_10\src\master_dialog.cpp" "$repo\fish_10\src\util.cpp" `
         "$repo\fish_10\src\blowfish.cpp" "$repo\fish_10\src\blowfish_cbc.cpp" "$repo\fish_10\src\dh1080.cpp" `
-        "$repo\fish_10\src\aead.cpp" "$repo\fish_10\src\aead_keyx.cpp" `
+        "$repo\fish_10\src\aead.cpp" "$repo\fish_10\src\aead_keyx.cpp" "$repo\fish_10\src\aead_share.cpp" `
         "$repo\fish_inject\src\socket.cpp" "$repo\fish_inject\src\inject-engines.cpp" `
         /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib user32.lib ws2_32.lib
     if ($LASTEXITCODE) { throw 'The legacy line test did not compile.' }

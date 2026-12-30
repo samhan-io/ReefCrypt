@@ -24,7 +24,11 @@
 | `/FiSH.aeadaccept [nick]` | Accepts a waiting AEAD key exchange request. |
 | `/FiSH.aeaddecline [nick]` | Declines it. |
 | `/FiSH.aeadcancel [nick]` | Cancels a running AEAD key exchange. |
-| `/FiSH.aeadverify [target] [confirm]` | Shows the verification code of an AEAD key. With `confirm`, marks the key as verified. |
+| `/FiSH.aeadverify [target] [confirm [code]]` | Shows the verification code of an AEAD key. With `confirm`, marks the key as verified if it still has the code that was last shown, or the code that you type. |
+| `/FiSH.aeadsharekey <#channel> <nick> [nick ...]` | Offers the AEAD key of a channel to verified contacts. See [Share a channel key](sharing-keys.md) (1.3 or later). |
+| `/FiSH.aeadacceptkey <nick> <#channel> <code> [replace]` | Saves an offered channel key. The code is in the question. Without a code, shows the question again. |
+| `/FiSH.aeaddeclinekey <nick> <#channel>` | Declines an offered channel key. |
+| `/FiSH.aeadrekey <#channel> <nick> [nick ...]` | Makes a new AEAD key for a channel and offers it to these nicks, after a question. |
 | `/FiSH.verify` | Same as `/FiSH.aeadverify`. |
 | `/FiSH.masterpassword [set\|change\|remove]` | Sets, changes or removes the [master password](master-password.md) (1.3 or later). Never type the password itself here. |
 | `/FiSH.unlock` | Asks for the master password and unlocks the keys. |
@@ -95,6 +99,7 @@ The simple menu has:
 - Start key exchange with an older client, which runs `/keyx`, and Accept or Decline when they apply
 - Verify AEAD key, Mark AEAD key as verified
 - Allow plain text here, when it applies
+- The entries to [share a channel key](sharing-keys.md), when they apply
 - Show the key, Remove the key, and Remove AEAD key when the contact has one
 - List keys
 - Master password, with the entries that apply
@@ -117,6 +122,11 @@ The simple menu has:
 | AEAD > Start / Accept / Decline / Cancel AEAD key exchange | The AEAD key exchange commands. Entries appear only when they apply. |
 | AEAD > Verify AEAD key | `/FiSH.aeadverify` |
 | AEAD > Mark AEAD key as verified | Asks whether the codes match, then marks the key as verified. |
+| AEAD > Answer an offered channel key | Asks about each channel key that this nick offers. |
+| AEAD > Share the AEAD key of this channel | `/FiSH.aeadsharekey` for the selected nicks (nick list only). |
+| AEAD > Share the AEAD key of a channel | Asks for the channel, then offers its key to the contact (queries only). |
+| AEAD > Share this AEAD key | Asks for nicks, then offers them the key of the channel (channels only). |
+| AEAD > New AEAD key for the members | Asks for nicks, then runs `/FiSH.aeadrekey` (channels only). |
 | Start key exchange | `/keyx` (nicks and queries only). |
 | Accept / Decline key exchange | `/FiSH.dhaccept` and `/FiSH.dhdecline`. Appear only while a request waits. |
 | CBC key exchange [On/Off] | Toggles whether you offer CBC when you start a key exchange with this contact. |

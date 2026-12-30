@@ -21,6 +21,9 @@
     <ClCompile Include="src\aead_keyx.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="src\aead_share.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="src\dh1080.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -54,6 +57,9 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\aead_keyx.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="src\aead_share.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="src\fish-internal.h">

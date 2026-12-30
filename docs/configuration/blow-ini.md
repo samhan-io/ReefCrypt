@@ -112,6 +112,7 @@ Prefer the `[network:contact]` form.
 | `cbc` | 0 or 1 | 0 | Use CBC (more secure) by default for messages to this contact. Also used to check the mode of incoming messages when `strict_cipher_mode` is on. |
 | `aead_key` | 64 hexadecimal characters | disabled | The AEAD key. See below. |
 | `aead_verified` | set by ReefCrypt | none | Marks the current AEAD key as verified. Written by `/FiSH.aeadverify <target> confirm`; do not edit. |
+| `aead_verified_nick` | set by ReefCrypt | none | Shows that you confirmed the key for exactly this nick, which is needed to [share channel keys](../usage/sharing-keys.md) (1.3 or later). Older versions ignore it. Do not edit. |
 | `encrypt_topic` | 0 or 1 | 0 | Encrypt topics you set with the Blowfish key. The contact must be a channel. A channel with an `aead_key` always encrypts its topics; with 1 and a Blowfish key, it uses the Blowfish key for them. |
 | `mark_encrypted` | 0 or 1 | 1 if the global `mark_encrypted` is not empty, otherwise 0 | Set to 0 to turn off the crypt mark on incoming messages for this contact. |
 | `dh1080_cbc` | 0 or 1 | 1 | Offer CBC when you start a key exchange with this contact. This option is set by the menu entry *CBC key exchange*. |
@@ -123,7 +124,8 @@ Prefer the `[network:contact]` form.
 
 Set this only in a network-specific section such as `[EFNet:#fish10]`. Do not edit it by hand
 when you can use the commands: `/FiSH.setaeadkey`, `/FiSH.genaeadkey` and
-`/FiSH.removeaeadkey`. New AEAD keys are stored as `+OK ` followed by the wrapped key, or as
+`/FiSH.removeaeadkey`. A [shared channel key](../usage/sharing-keys.md) is written here once you accept
+it. New AEAD keys are stored as `+OK ` followed by the wrapped key, or as
 `+MP1 ` followed by the encrypted key when there is a master password.
 Existing entries with 64 raw hexadecimal characters are still read. All details are in
 [AEAD channels and queries](../usage/aead.md).

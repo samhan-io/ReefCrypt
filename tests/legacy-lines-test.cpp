@@ -1631,6 +1631,8 @@ static void TestWebSocket()
 	Check(l_irc.Send("NOTICE Bob :\x01VERSION x\x01").empty() && s_echoes.empty(), "WebSocket: no second error for an answer to a CTCP request");
 	for(const std::string l_line : {"CPRIVMSG Bob #open :secret", "CNOTICE Al,Bob #open :secret", "WALLCHOPS #open,#ecb :secret", "PRIVMSG :#ecb :secret"})
 		Check(l_irc.Send(l_line).empty(), "WebSocket: not sent: " + l_line);
+	for(const std::string l_line : {"NOTICE Bob :+FISH-AEAD1K abc", "NOTICE #aead :+FISH-AEAD1K abc"})
+		Check(l_irc.Send(l_line).empty(), "WebSocket: a shared key is not sent: " + l_line);
 	for(const std::string l_line : {"TOPIC #ecb", "TOPIC #ecb :", "JOIN #ecb", "MODE #ecb +t", "PING :x", "NOTICE Bob :DH1080_INIT abc CBC", "PRIVMSG", "PRIVMSG #ecb", "PRIVMSG #open,Al :text", "CPRIVMSG Al #open :text"})
 		Check(l_irc.Send(l_line) == l_line + "\r\n", "WebSocket: unchanged: " + l_line);
 
@@ -1650,7 +1652,15 @@ static void TestWebSocket()
 	Check(l_irc.Send("PRIVMSG #aead :secret").empty(), "WebSocket: process_outgoing=0 does not apply to AEAD keys");
 	GetBlowIni()->SetInt(L"process_outgoing", 1);
 
+	const auto l_share = [] {
+		char l_data[900] = "Net Alice", l_parms[16] = {};
+		FiSH_AeadShare_Check(nullptr, nullptr, l_data, l_parms, FALSE, FALSE);
+		return std::string(l_data);
+	};
+	s_engineRegistered = true;
+	Check(l_share() == "error connection", "WebSocket: no key is shared");
 	s_webSocket = nullptr;
+	Check(l_share() == "error none", "other connections share keys");
 	Check(l_irc.Send("PRIVMSG #ecb :secret").starts_with("PRIVMSG #ecb :+OK "), "other connections still encrypt");
 }
 

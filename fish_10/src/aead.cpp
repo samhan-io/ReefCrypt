@@ -184,6 +184,14 @@ std::int64_t HeaderTimestamp(Header header)
 	return ReadTimestamp(header.subspan<SessionSize, TimestampSize>());
 }
 
+std::uint64_t HeaderCounter(Header header)
+{
+	std::uint64_t counter = 0;
+	for (const auto byte : header.last<CounterSize>())
+		counter = (counter << 8) | byte;
+	return counter;
+}
+
 bool Fresh(std::int64_t timestamp, std::int64_t now)
 {
 	return now >= 0 && timestamp >= now - FreshnessWindowSeconds && timestamp <= now + FreshnessWindowSeconds;
@@ -238,9 +246,7 @@ bool AcceptCounter(const Key& key, Header header)
 	Digest digest;
 	if (!KeyDigest(key, digest))
 		return false;
-	std::uint64_t counter = 0;
-	for (const auto byte : header.last<CounterSize>())
-		counter = (counter << 8) | byte;
+	const auto counter = HeaderCounter(header);
 	const auto timestamp = HeaderTimestamp(header);
 	const auto now = Now();
 
@@ -411,9 +417,10 @@ bool ValidText(std::string_view text)
 	return !text.empty() && text.find_first_of(std::string_view("\0\r\n", 3)) == std::string_view::npos;
 }
 
-bool ValidPlaintext(std::string_view text)
+bool ValidPlaintext(Kind kind, std::string_view text)
 {
-	return ValidText(text) && text.size() <= MaxPlaintextLength;
+	// A shared key is binary. Everything else is text of one IRC line.
+	return (kind == Kind::KeyShare ? !text.empty() : ValidText(text)) && text.size() <= MaxPlaintextLength;
 }
 
 bool ValidTopic(std::string_view text)
@@ -480,7 +487,7 @@ std::string_view OpenKind(Kind kind, const Key& key, std::span<unsigned char> wi
 {
 	const auto header = Header(wire.first<HeaderSize>());
 	const auto text = OpenFrame(KindMarker(kind), KindInfo(kind), key, header.first<SessionSize>(), CounterNonce(header), wire, HeaderSize, clear);
-	return ValidPlaintext(text) ? text : std::string_view();
+	return ValidPlaintext(kind, text) ? text : std::string_view();
 }
 
 bool IsOwnSession(Header header)
@@ -590,7 +597,7 @@ bool SplitPlaintext(std::string_view text, std::size_t maxBytes, std::size_t max
 
 bool Seal(Kind kind, const Key& key, std::string_view plaintext, std::string& frame)
 {
-	if (!ValidPlaintext(plaintext) || plaintext.size() > PlaintextCapacity(MaxFrameLength, kind))
+	if (!ValidPlaintext(kind, plaintext) || plaintext.size() > PlaintextCapacity(MaxFrameLength, kind))
 		return false;
 	const ErrorQueueScope errors;
 	std::array<unsigned char, MaxWireSize> wire{};
@@ -600,7 +607,7 @@ bool Seal(Kind kind, const Key& key, std::string_view plaintext, std::string& fr
 	return SealFrame(KindMarker(kind), KindInfo(kind), key, header.first<SessionSize>(), CounterNonce(header), wire, HeaderSize, plaintext, frame);
 }
 
-bool Open(Kind kind, const Key& key, std::string_view frame, std::string& plaintext)
+bool Open(Kind kind, const Key& key, std::string_view frame, std::string& plaintext, FrameInfo* info)
 {
 	std::array<unsigned char, MaxWireSize> wire{};
 	std::size_t wireSize = 0;
@@ -618,6 +625,12 @@ bool Open(Kind kind, const Key& key, std::string_view frame, std::string& plaint
 	if (text.empty() || !AcceptCounter(key, header))
 		return false;
 	plaintext.assign(text);
+	if (info)
+	{
+		std::copy_n(header.begin(), SessionSize, info->session.begin());
+		info->timestamp = HeaderTimestamp(header);
+		info->counter = HeaderCounter(header);
+	}
 	return true;
 }
 

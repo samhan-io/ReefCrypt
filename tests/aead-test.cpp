@@ -384,6 +384,16 @@ void CheckOldFrames(const Key& baseKey)
 	test::UsePeer(ReceiverPeer);
 	test::SetClock(VectorTime + Window + 1);
 	Require(!OpenOld(Kind::KeyShare, key, frame, opened, timestamp), "An old key frame was opened");
+	// A key frame carries bytes, the others text. The marker is part of what is authenticated.
+	const std::string binary("\x01\0\r\n\xff", 5);
+	test::UsePeer(SenderPeer);
+	Require(!Seal(Kind::Message, key, binary, frame) && !Seal(Kind::Notice, key, binary, frame) && !Seal(Kind::KeyShare, key, "", frame)
+		&& !Seal(Kind::KeyShare, key, std::string(MaxPlaintextLength + 1, 'x'), frame) && Seal(Kind::KeyShare, key, binary, frame), "The content of key frames");
+	test::UsePeer(ReceiverPeer);
+	const std::string body = frame.substr(KindMarker(Kind::KeyShare).size());
+	Require(!Open(Kind::Message, key, frame, opened) && !Open(Kind::Message, key, std::string(Marker) + body, opened)
+		&& !Open(Kind::Notice, key, std::string(KindMarker(Kind::Notice)) + body, opened) && opened == "unchanged", "A key frame was opened as text");
+	Require(Open(Kind::KeyShare, key, frame, opened) && opened == binary && !Open(Kind::KeyShare, key, frame, opened), "A key frame opens once");
 	test::SetClock(INT64_MIN);
 }
 

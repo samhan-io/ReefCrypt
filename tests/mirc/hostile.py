@@ -1,4 +1,4 @@
-"""Test server for the recognition of IRC connections (S37 to S39 and S51 of run-mirc-e2e.ps1).
+"""Test server for the recognition of IRC connections (S37 to S39 and S56 of run-mirc-e2e.ps1).
 
 Every --serve NAME:PORT opens a port on 127.0.0.1 whose connections behave as NAME says. NAME is one or
 more words joined by "+":

@@ -33,6 +33,7 @@ original FiSH 10 Blowfish code (the original FiSH 10 binaries are not available)
 | `aead` | AEAD v1 frames to a channel and a query | the frame opens with the `[AEAD]` mark; a replay is rejected |
 | `action`, `anotice` | AEAD `/me` and `NOTICE` frames to a channel (1.3) | 1.3 shows the action or notice with the `[AEAD]` mark; 1.1 and 1.2 show the action as text starting with `* ` and leave the notice encrypted |
 | `atopic` | AEAD `TOPIC` frames of a channel (1.3) | 1.3 shows the topic of a `332` line with the `[AEAD]` mark and its local date; 1.1 and 1.2 leave it encrypted |
+| `keyshare` | the offer of a channel key (1.3) | 1.1 and 1.2 leave the notice encrypted; 1.3 opens it, and refuses it because it was sealed before this process started |
 | `dh` | two DH1080 key pairs and their shared secret | both sides compute the same secret, also with a fresh key pair |
 | `inikey` | keys written with `FiSH_WriteKey10`, `FiSH_WriteAlias10` (also `nick`) and `FiSH_DelKey10`, plus hand-edited legacy entries (plaintext `key=`, `Alias=`) | `FiSH_GetKey10` returns the key, and an outgoing line is encrypted with it |
 | `iniaead` | AEAD keys written with `FiSH_WriteAeadKey10` and a frame sealed with each | the key read from the `blow.ini` opens the frame |

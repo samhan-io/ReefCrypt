@@ -15,6 +15,8 @@ static constexpr wchar_t AEAD_KEY_ITEM[] = L"aead_key";
 // Fingerprint of the AEAD key whose verification code the user confirmed. Older versions
 // ignore it, and it stops matching as soon as the key changes.
 static constexpr wchar_t AEAD_VERIFIED_ITEM[] = L"aead_verified";
+// The same for the key and the nick together. Up to 1.2, a nick change copied aead_verified.
+static constexpr wchar_t AEAD_VERIFIED_NICK_ITEM[] = L"aead_verified_nick";
 static constexpr wchar_t MASTER_ITEM[] = L"master";
 
 template <typename String>
@@ -597,6 +599,45 @@ std::string CBlowIni::GetAeadKey(const std::string& a_network, const std::string
 }
 
 
+void CBlowIni::RemoveMarks(const std::string& a_section) const
+{
+	SetSectionValue(a_section, AEAD_VERIFIED_ITEM, nullptr);
+	SetSectionValue(a_section, AEAD_VERIFIED_NICK_ITEM, nullptr);
+}
+
+
+// Windows changes characters that an ANSI file cannot hold into similar ones, so another name would
+// be read and written.
+bool CBlowIni::KeepsName(const std::string& a_network, const std::string& a_contact) const
+{
+	const UINT l_codePage = m_noLegacy ? CP_UTF8 : CP_ACP;
+	const std::string l_section = AeadSection(a_network, a_contact);
+	const std::wstring l_name = UnicodeFromCp(l_codePage, l_section);
+	if(l_name.empty() || UnicodeToCp(l_codePage, l_name) != l_section)
+		return false;
+
+	unsigned char l_start[2] = {};
+	DWORD l_read = 0;
+	const HANDLE l_file = ::CreateFileW(m_iniPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+	if(l_file != INVALID_HANDLE_VALUE)
+	{
+		if(!::ReadFile(l_file, l_start, sizeof(l_start), &l_read, nullptr))
+			l_read = 0;
+		::CloseHandle(l_file);
+	}
+	if(l_read == 2 && l_start[0] == 0xFF && l_start[1] == 0xFE)
+		return true;
+
+	const bool l_utf8 = ::GetACP() == CP_UTF8; // It holds every character, and allows no flags.
+	BOOL l_changed = FALSE;
+	std::string l_bytes(l_name.size() * 4, '\0');
+	const int l_size = ::WideCharToMultiByte(CP_ACP, l_utf8 ? 0 : WC_NO_BEST_FIT_CHARS, l_name.c_str(), static_cast<int>(l_name.size()),
+		l_bytes.data(), static_cast<int>(l_bytes.size()), nullptr, l_utf8 ? nullptr : &l_changed);
+	l_bytes.resize(l_size > 0 ? l_size : 0);
+	return l_size > 0 && !l_changed && UnicodeFromCp(CP_ACP, l_bytes) == l_name;
+}
+
+
 CBlowIni::AliasWriteResult CBlowIni::CopyStoredAeadKey(const std::string& a_network, const std::string& a_target,
 	const std::string& a_source) const
 {
@@ -612,12 +653,11 @@ CBlowIni::AliasWriteResult CBlowIni::CopyStoredAeadKey(const std::string& a_netw
 	std::wstring l_value = GetSectionValue(l_source, AEAD_KEY_ITEM);
 	if(l_value.empty())
 		return AliasWriteResult::NoKey;
-	const std::wstring l_verified = GetSectionValue(l_source, AEAD_VERIFIED_ITEM);
 	const bool l_success = SetSectionValue(l_target, AEAD_KEY_ITEM, l_value.c_str());
 	WipeString(l_value);
-	// The mark names the key it belongs to, so it is ignored if it does not match.
+	// The user has compared the code with the old nick. The server may have invented the change.
 	if(l_success)
-		SetSectionValue(l_target, AEAD_VERIFIED_ITEM, l_verified.empty() ? nullptr : l_verified.c_str());
+		RemoveMarks(l_target);
 	if(l_success)
 		SetPlainTextServer(a_network, a_target, {});
 	return l_success ? AliasWriteResult::Ok : AliasWriteResult::Error;
@@ -827,7 +867,7 @@ bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_con
 	if(a_hex.empty())
 	{
 		const bool l_removed = SetSectionValue(l_section, AEAD_KEY_ITEM, nullptr);
-		SetSectionValue(l_section, AEAD_VERIFIED_ITEM, nullptr);
+		RemoveMarks(l_section);
 		return l_removed;
 	}
 
@@ -842,28 +882,28 @@ bool CBlowIni::SetAeadKey(const std::string& a_network, const std::string& a_con
 	// permission for plain text.
 	if(l_success)
 	{
-		SetSectionValue(l_section, AEAD_VERIFIED_ITEM, nullptr);
+		RemoveMarks(l_section);
 		SetPlainTextServer(a_network, a_contact, {});
 	}
 	return l_success;
 }
 
 
-std::string CBlowIni::GetAeadVerified(const std::string& a_network, const std::string& a_contact) const
+std::string CBlowIni::GetAeadVerified(const std::string& a_network, const std::string& a_contact, bool a_forNick) const
 {
 	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact))
 		return {};
-	return UnicodeToCp(CP_UTF8, GetSectionValue(AeadSection(a_network, a_contact), AEAD_VERIFIED_ITEM));
+	return UnicodeToCp(CP_UTF8, GetSectionValue(AeadSection(a_network, a_contact), a_forNick ? AEAD_VERIFIED_NICK_ITEM : AEAD_VERIFIED_ITEM));
 }
 
 
-bool CBlowIni::SetAeadVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_tag) const
+bool CBlowIni::SetAeadVerified(const std::string& a_network, const std::string& a_contact, const std::string& a_tag, bool a_forNick) const
 {
 	if(!IsAeadNetwork(a_network) || !IsAeadName(a_contact)
 		|| a_tag.size() > 64 || a_tag.find_first_not_of("0123456789abcdef") != std::string::npos)
 		return false;
 	const std::wstring l_value(a_tag.begin(), a_tag.end());
-	return SetSectionValue(AeadSection(a_network, a_contact), AEAD_VERIFIED_ITEM, a_tag.empty() ? nullptr : l_value.c_str());
+	return SetSectionValue(AeadSection(a_network, a_contact), a_forNick ? AEAD_VERIFIED_NICK_ITEM : AEAD_VERIFIED_ITEM, a_tag.empty() ? nullptr : l_value.c_str());
 }
 
 

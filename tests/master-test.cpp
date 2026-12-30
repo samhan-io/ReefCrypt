@@ -1139,7 +1139,7 @@ static void TestStorage()
 		Check(l_ini.WriteBlowAlias("Net", "#cbc", "Both", true) == Alias::Error && l_ini.WriteBlowAlias("Net", "x", "nobody", true) == Alias::NoKey, "a key is never replaced");
 		Check(l_ini.CopyStoredAeadKey("Net", "nick1", "Both") == Alias::Ok && l_ini.CopyStoredAeadKey("Net", "nick3", "#aead") == Alias::Ok
 			&& l_ini.CopyStoredAeadKey("Net", "nick1", "Both") == Alias::Error && l_ini.CopyStoredAeadKey("Net", "x", "#ecb") == Alias::NoKey, "copy AEAD keys while locked");
-		CheckEqual(l_ini.GetAeadVerified("Net", "nick3"), "0123456789abcdef", "the verified mark is copied");
+		Check(l_ini.GetAeadVerified("Net", "nick3").empty() && l_ini.GetAeadVerified("Net", "#aead") == "0123456789abcdef", "the verified mark is not copied");
 		CheckEqual(l_ini.KeyState("Net", "nick1"), "both", "the new nick is known to have keys");
 		Check(l_ini.UnlockMaster(l_password).result == MasterResult::Ok, "unlock");
 		l_more.keys.insert(l_more.keys.end(), {{"Net", "nick1", "cbc:both secret", true, s_aeadHex}, {"Net", "nick2", "cbc secret", true, ""}, {"Net", "nick3", "", false, s_aeadHex}});
@@ -1226,6 +1226,8 @@ static void TestOrphaned()
 		l_ini->SetInt(L"encrypt_notice", 1);
 		Check(l_ini->GetMasterState() == State::Orphaned && !l_ini->IsLocked() && !l_ini->CanStoreKeys(), "state");
 		CheckEqual(Export(FiSH_Master_Status, ""), "orphaned", "status");
+		CheckEqual(Export(FiSH_AeadShare_Check, "Net openaead"), "error locked", "no key is shared");
+		CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #new none 1"), "error locked", "no channel key is made");
 
 		CheckKeys(*l_ini, {"", "", {{"Net", "open", "open secret", false, ""}, {"Net", "#open", "cbc secret", true, ""}, {"Net", "openaead", "", false, s_aeadHex}, {"Net", "openlink", "open secret", false, ""}, {"Other", "#ecb", "open secret", false, ""}}}, "open keys");
 		for(const std::string l_target : {"open", "#open", "openlink"})
@@ -1575,12 +1577,22 @@ static void TestHeaders()
 }
 
 
+static std::string Environment(const char* a_name)
+{
+	char l_value[1024];
+	const DWORD l_size = ::GetEnvironmentVariableA(a_name, l_value, sizeof(l_value));
+	return std::string(l_value, l_size < sizeof(l_value) ? l_size : 0);
+}
+
+
 // Odd files: headers, items, values, line ends and encodings in random forms.
 static void TestRandomFiles()
 {
 	std::map<int, int> l_results;
-	constexpr int Rounds = 60;
-	for(int l_round = 0; l_round < Rounds; ++l_round)
+	// The files number First to First + Rounds - 1. Every number always gives the same file.
+	const int First = std::atoi(Environment("FISH_MASTER_FIRST").c_str());
+	const int Rounds = Environment("FISH_MASTER_ROUNDS").empty() ? 60 : std::atoi(Environment("FISH_MASTER_ROUNDS").c_str());
+	for(int l_round = First; l_round < First + Rounds; ++l_round)
 	{
 		std::mt19937 l_random(1000 + l_round);
 		s_context = "random file " + std::to_string(l_round);
@@ -1629,7 +1641,7 @@ static void TestRandomFiles()
 	for(const auto& [l_result, l_count] : l_results)
 		l_summary += (l_summary.empty() ? "" : ", ") + std::to_string(l_count) + (l_result ? " with result " + std::to_string(l_result) : " protected");
 	std::printf("%d random files: %s.\n", Rounds, l_summary.c_str());
-	Check(l_results[0] == Rounds, "all of them can be protected");
+	Check(Rounds > 0 && l_results[0] == Rounds, "all of them can be protected");
 }
 
 
@@ -1875,6 +1887,11 @@ static void TestLines()
 	CheckEqual(Export(FiSH_AeadKx_Accept, "1 Bob"), "error locked", "accept an exchange");
 	const std::string l_init = "DHAEAD1_INIT AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 	CheckEqual(Export(FiSH_AeadKx_Receive, "1 Net Net Bob " + l_init), "locked -", "receive an exchange");
+	CheckEqual(Export(FiSH_AeadShare_Offer, "1 Net Both #aead 000000000000"), "error locked", "offer a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Receive, "1 Net Both +FISH-AEAD1K abc"), "error locked", "receive a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Accept, "1 Net Both #aead 000000000000 1"), "error locked", "accept a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #aead 000000000000 1"), "error locked", "rekey a channel");
+	CheckEqual(Receive(":Both!u@h NOTICE me :+FISH-AEAD1K abc"), ":Both!u@h NOTICE me :+FISH-AEAD1K abc\r\n", "the script gets the offer and explains the problem");
 	Check(ReadAll(l_path) == l_bytes, "the file is untouched");
 	CheckEqual(Export(FiSH_CopyAeadKey10, "Net newnick Both"), "ok", "nick change");
 	CheckEqual(Export(FiSH_KeyKinds10, "Net newnick"), "aead", "the new nick is protected");
@@ -1902,6 +1919,27 @@ static void TestLines()
 
 /* ---- the dialog of the real DLL ---- */
 
+// Counts the matches from ar_position on. Another thread, for example of Windows, may free memory
+// during the search. Then this returns false, and ar_position tells where.
+static bool CountInRegion(const char* a_data, size_t a_size, const char* a_inverted, size_t a_length, size_t& ar_position, int& ar_count)
+{
+	__try
+	{
+		for(; ar_position + a_length <= a_size; ++ar_position)
+		{
+			size_t l_match = 0;
+			while(l_match < a_length && a_data[ar_position + l_match] == static_cast<char>(~a_inverted[l_match]))
+				++l_match;
+			ar_count += l_match == a_length;
+		}
+		return true;
+	}
+	__except(::GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH)
+	{
+		return false;
+	}
+}
+
 // Counts copies of a secret in the memory of this process. The secret is given with every byte
 // inverted, so that the search does not find itself.
 static int CountInMemory(const std::string& a_inverted)
@@ -1913,13 +1951,9 @@ static int CountInMemory(const std::string& a_inverted)
 		if(l_info.State != MEM_COMMIT || (l_info.Protect & 0xFF) != PAGE_READWRITE || (l_info.Protect & PAGE_GUARD))
 			continue;
 		const char* l_data = static_cast<const char*>(l_info.BaseAddress);
-		for(size_t i = 0; i + a_inverted.size() <= l_info.RegionSize; ++i)
-		{
-			size_t l_match = 0;
-			while(l_match < a_inverted.size() && l_data[i + l_match] == static_cast<char>(~a_inverted[l_match]))
-				++l_match;
-			l_count += l_match == a_inverted.size();
-		}
+		// After a page that is gone, the search goes on with the next one.
+		for(size_t i = 0; !CountInRegion(l_data, l_info.RegionSize, a_inverted.data(), a_inverted.size(), i, l_count);)
+			i = (i / 4096 + 1) * 4096;
 	}
 	return l_count;
 }
@@ -2327,6 +2361,22 @@ static int PrepareOld(wchar_t** argv)
 }
 
 
+// test-master.ps1 runs the slow tests in processes of their own: FISH_MASTER_ONLY names the one to
+// run, and FISH_MASTER_EXCEPT those that run elsewhere. Without them everything runs here.
+static int s_testsRun = 0;
+static void Timed(const std::string& a_name, const std::function<void()>& a_test)
+{
+	static const std::string Only = Environment("FISH_MASTER_ONLY"), Except = " " + Environment("FISH_MASTER_EXCEPT") + " ";
+	if(Only.empty() ? Except.find(" " + a_name + " ") != Except.npos : Only != a_name)
+		return;
+	++s_testsRun;
+	const DWORD l_start = ::GetTickCount();
+	a_test();
+	if(const DWORD l_time = ::GetTickCount() - l_start; l_time >= 1000)
+		std::printf("%s: %.1f s\n", a_name.c_str(), l_time / 1000.0);
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	const bool l_crash = argc == 7 && !wcscmp(argv[1], L"crash"), l_race = argc == 7 && !wcscmp(argv[1], L"race"), l_memory = argc == 5 && !wcscmp(argv[1], L"memory");
@@ -2358,32 +2408,33 @@ int wmain(int argc, wchar_t** argv)
 	if(!s_mircWindow)
 		return 1;
 
-	TestVectors();
-	TestDataKeyWiped();
-	TestLifeCycle();
-	TestStorage();
-	TestDamagedFiles();
-	TestOrphaned();
-	TestCopies();
-	TestInjectedFailures();
-	TestCrashes(argv[1]);
-	TestForcedOrder();
-	TestSpellings();
-	TestRaces(argv[1]);
-	TestLargeFile();
-	TestRealFailures();
-	TestTargets();
-	TestHeaders();
-	TestRandomFiles();
-	TestLockedWebSocket();
-	TestDeletion();
-	TestLines();
+	Timed("TestVectors", [&] { TestVectors(); });
+	Timed("TestDataKeyWiped", [&] { TestDataKeyWiped(); });
+	Timed("TestLifeCycle", [&] { TestLifeCycle(); });
+	Timed("TestStorage", [&] { TestStorage(); });
+	Timed("TestDamagedFiles", [&] { TestDamagedFiles(); });
+	Timed("TestOrphaned", [&] { TestOrphaned(); });
+	Timed("TestCopies", [&] { TestCopies(); });
+	Timed("TestInjectedFailures", [&] { TestInjectedFailures(); });
+	Timed("TestCrashes", [&] { TestCrashes(argv[1]); });
+	Timed("TestForcedOrder", [&] { TestForcedOrder(); });
+	Timed("TestSpellings", [&] { TestSpellings(); });
+	Timed("TestRaces", [&] { TestRaces(argv[1]); });
+	Timed("TestLargeFile", [&] { TestLargeFile(); });
+	Timed("TestRealFailures", [&] { TestRealFailures(); });
+	Timed("TestTargets", [&] { TestTargets(); });
+	Timed("TestHeaders", [&] { TestHeaders(); });
+	Timed("TestRandomFiles", [&] { TestRandomFiles(); });
+	Timed("TestLockedWebSocket", [&] { TestLockedWebSocket(); });
+	Timed("TestDeletion", [&] { TestDeletion(); });
+	Timed("TestLines", [&] { TestLines(); });
 	if(argc > 2)
 	{
-		TestMemory(argv[1], argv[2]);
-		TestDialog(argv[2]);
+		Timed("TestMemory", [&] { TestMemory(argv[1], argv[2]); });
+		Timed("TestDialog", [&] { TestDialog(argv[2]); });
 	}
 
+	Check(s_testsRun > 0, "a test of this name exists");
 	if(s_failures)
 		std::printf("%d of %d checks failed.\n", s_failures, s_checks);
 	else

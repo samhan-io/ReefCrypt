@@ -1,5 +1,7 @@
 // AEAD messages, actions, notices and topics as IRC lines, through the engine of fish_10.
 #include "../fish_10/src/fish-main.cpp"
+#include <atomic>
+#include <thread>
 #include <cstdio>
 #include <openssl/provider.h>
 
@@ -691,6 +693,124 @@ static void TestOldMessages()
 }
 
 
+static std::string Export(int (__stdcall *a_function)(HWND, HWND, char*, char*, BOOL, BOOL), const std::string& a_data)
+{
+	char l_data[4096] = {}, l_parms[16] = {};
+	strcpy_s(l_data, a_data.c_str());
+	a_function(nullptr, nullptr, l_data, l_parms, FALSE, FALSE);
+	return l_data;
+}
+
+
+// The exports for sharing a key, with blow.ini and the connections.
+static void TestKeyShare()
+{
+	const auto l_ini = GetBlowIni();
+	const auto l_code = [](const std::string& a_key) { std::string l_result; fish_aead_kx::VerificationCode(a_key, l_result); return l_result; };
+	const auto l_verify = [&](const std::string& a_network, const std::string& a_nick, const std::string& a_key) {
+		std::string l_tag;
+		Check(l_ini->SetAeadKey(a_network, a_nick, a_key) && fish_aead_kx::VerifiedTag(a_key, l_tag) && l_ini->SetAeadVerified(a_network, a_nick, l_tag), "store a verified key");
+			CheckEqual(Export(FiSH_AeadVerifyMark, a_network + " " + a_nick + " " + l_code(a_key)), s_engineRegistered ? "ok" : "error", "confirm");
+	};
+	const std::string l_private(64, 'a'), l_channel(64, 'b'), l_other(64, 'c');
+	l_verify("Net", "Carol", l_private);
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "error connection", "without the hooks");
+	s_engineRegistered = true;
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "error unconfirmed", "a mark of an older version");
+	l_verify("Net", "Carol", l_private);
+	Check(l_ini->SetAeadKey("Net", "#share", l_channel), "store a channel key");
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "ok", "check");
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Alice"), "error unverified Both", "not verified, with the key of another nick");
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net nobody"), "error none", "no key");
+	CheckEqual(Export(FiSH_AeadShare_Check, "Elsewhere Carol"), "error connection", "a network without a connection");
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net"), "error invalid", "a missing word");
+
+	// The private key must belong to this contact only.
+	l_verify("Net", "Carol_away", l_private);
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "ok", "the same key for another nick on the network");
+	// A nick change copies the key, never the mark, and does not touch an existing entry.
+	CheckEqual(Export(FiSH_CopyAeadKey10, "Net Dora Carol"), "ok", "copy the key");
+	Check(l_ini->GetAeadKey("Net", "Dora") == l_private && l_ini->GetAeadVerified("Net", "Dora").empty() && l_ini->GetAeadVerified("Net", "Dora", true).empty(), "the key without a mark");
+	Check(Export(FiSH_AeadShare_Check, "Net Dora").starts_with("error unverified Carol"), "the refusal names the other nick");
+	std::string l_tag;
+	Check(fish_aead_kx::VerifiedTag(l_private, l_tag) && l_ini->SetAeadVerified("Net", "Dora", l_tag), "the copied mark of an older version");
+	Check(Export(FiSH_AeadShare_Check, "Net Dora").starts_with("error unconfirmed Carol"), "it does not count for sharing");
+	Check(l_ini->SetAeadVerified("Net", "Dora", l_ini->GetAeadVerified("Net", "Carol", true), true), "the mark of the other nick");
+	Check(Export(FiSH_AeadShare_Check, "Net Dora").starts_with("error unconfirmed Carol"), "it belongs to one nick");
+	Check(Export(FiSH_AeadVerifyMark, "Net Dora " + l_code(l_private)) == "ok" && Export(FiSH_AeadShare_Check, "Net Dora") == "ok"
+		&& Export(FiSH_AeadShare_Check, "Net Carol") == "ok", "confirmed for both nicks");
+	CheckEqual(Export(FiSH_CopyAeadKey10, "Net Dora Carol"), "error", "an existing key stays");
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Dora"), "ok", "and its own mark too");
+	Check(Export(FiSH_DelAeadKey10, "Net Dora") == "ok" && l_ini->GetAeadVerified("Net", "Dora", true).empty(), "removed with its marks");
+	Check(l_ini->SetAeadKey("Other", "Carol", std::string(64, 'A')), "store on another network");
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "error reused", "the same key on another network");
+	Check(Export(FiSH_DelAeadKey10, "Other Carol") == "ok" && l_ini->SetAeadKey("Net", "#leak[1]", l_private), "store for a channel");
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "error reused", "the same key for a channel");
+	Check(Export(FiSH_DelAeadKey10, "Net #leak[1]") == "ok", "remove");
+	for(const std::string l_name : {"+chan", "!chan", "@#ops", "&chan"})
+	{
+		Check(l_ini->SetAeadKey("Net", l_name, l_private), "store for " + l_name);
+		CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "error reused", "the same key for " + l_name);
+		Check(Export(FiSH_DelAeadKey10, "Net " + l_name) == "ok", "remove " + l_name);
+	}
+	CheckEqual(Export(FiSH_AeadShare_Check, "Net Carol"), "ok", "only for nicks again");
+
+	// The code that the user compared, not the key that is stored by now.
+	Check(l_ini->SetAeadKey("Net", "Gina", l_other), "a new key after the question");
+	CheckEqual(Export(FiSH_AeadVerifyMark, "Net Gina " + l_code(l_private)), "mismatch", "the code of the earlier key");
+	Check(l_ini->GetAeadVerified("Net", "Gina").empty() && l_ini->GetAeadVerified("Net", "Gina", true).empty(), "no mark");
+	CheckEqual(Export(FiSH_AeadVerifyMark, "Net nobody " + l_code(l_private)), "none", "no key to mark");
+	// Another thread stores a key at the same time: before the comparison, or after both marks.
+	int l_marked = 0;
+	for(int i = 0; i < 300; ++i)
+	{
+		Check(l_ini->SetAeadKey("Net", "Gina", l_private), "the compared key");
+		std::atomic<bool> l_go = false;
+		std::thread l_exchange([&] { while(!l_go) {} l_ini->SetAeadKey("Net", "Gina", l_other); });
+		l_go = true;
+		const std::string l_result = Export(FiSH_AeadVerifyMark, "Net Gina " + l_code(l_private));
+		l_exchange.join();
+		l_marked += l_result == "ok";
+		Check(l_result == "ok" || l_result == "mismatch", "marked or not: " + l_result);
+		Check(l_ini->GetAeadKey("Net", "Gina") == l_other && l_ini->GetAeadVerified("Net", "Gina").empty()
+			&& l_ini->GetAeadVerified("Net", "Gina", true).empty(), "the new key has no mark");
+	}
+	std::printf("marked before the other thread: %d of 300\n", l_marked);
+	Check(Export(FiSH_DelAeadKey10, "Net Gina") == "ok", "remove");
+
+	// Both sides use this blow.ini: the channel key is replaced before the offer arrives.
+	fish_aead::test::UsePeer(0);
+	CheckEqual(Export(FiSH_AeadShare_Offer, "1 Net Carol #share " + l_code(l_other)), "error changed", "another key than shown");
+	const std::string l_offer = Export(FiSH_AeadShare_Offer, "1 Net Carol #share " + l_code(l_channel));
+	Check(l_offer.starts_with("offer +FISH-AEAD1K ") && !Contains(l_offer, l_channel), "an offer");
+	const std::string l_text = l_offer.substr(6);
+	CheckEqual(Send("NOTICE Carol :" + l_text), "NOTICE Carol :" + l_text + "\r\n", "the offer is sent as it is");
+	CheckEqual(Receive(":Carol!u@h NOTICE me :" + l_text), ":Carol!u@h NOTICE me :" + l_text + "\r\n", "the offer reaches the script");
+	Check(l_ini->SetAeadKey("Net", "#share", l_other), "store another key");
+	CheckEqual(Export(FiSH_AeadShare_Receive, "1 Net Carol " + l_text), "offered replace first " + l_code(l_channel) + " #share", "receive");
+	CheckEqual(l_ini->GetAeadKey("Net", "#share"), l_other, "nothing is stored yet");
+	CheckEqual(Export(FiSH_AeadShare_Pending, "1 Net Carol 0"), "1", "pending");
+	CheckEqual(Export(FiSH_AeadShare_Accept, "1 Net Carol #share " + l_code(l_channel) + " 0"), "error exists", "without replace");
+	::SetFileAttributesW(L"aead-lines.ini", FILE_ATTRIBUTE_READONLY);
+	CheckEqual(Export(FiSH_AeadShare_Accept, "1 Net Carol #share " + l_code(l_channel) + " 1"), "error store", "a read-only file");
+	::SetFileAttributesW(L"aead-lines.ini", FILE_ATTRIBUTE_NORMAL);
+	Check(Export(FiSH_AeadShare_Accept, "1 Net Carol #share " + l_code(l_channel) + " 1").starts_with("ok +FISH-AEAD1K "), "accept");
+	CheckEqual(l_ini->GetAeadKey("Net", "#share"), l_channel, "the key is stored");
+
+	// Rekey, and a new key only replaces the one that was shown.
+	CheckEqual(Export(FiSH_AeadShare_Rekey, "1 Net #share " + l_code(l_other) + " 1"), "error changed", "rekey");
+	const std::string l_rekeyed = Export(FiSH_AeadShare_Rekey, "1 Net #share " + l_code(l_channel) + " 1");
+	CheckEqual(l_rekeyed, "ok " + l_code(l_ini->GetAeadKey("Net", "#share")), "the new code");
+	CheckEqual(Export(FiSH_AeadShare_Left, "Net Carol #share"), "0", "the old key does not count");
+	CheckEqual(Export(FiSH_AeadShare_Unanswered, "1"), "none", "nobody can answer the offer of the old key any more");
+	CheckEqual(Export(FiSH_AeadShare_Room, "1 Net #share 2"), "ok", "room");
+	CheckEqual(Export(FiSH_AeadShare_Room, "1 Net #share x"), "error full", "no number");
+	CheckEqual(Export(FiSH_AeadShare_Nick, "1 Net Carol Caro"), "ok", "nick");
+	CheckEqual(Export(FiSH_AeadShare_Reset, "1"), "ok", "reset");
+	CheckEqual(Export(FiSH_AeadShare_Unanswered, "1"), "none", "after a reset");
+}
+
+
 int main(int argc, char** argv)
 {
 	wchar_t l_path[MAX_PATH];
@@ -733,6 +853,7 @@ int main(int argc, char** argv)
 	TestTopicMarks();
 	TestLegacyTopics();
 	TestOldMessages();
+	TestKeyShare();
 
 	if(!s_failures)
 		std::puts("AEAD line tests passed.");

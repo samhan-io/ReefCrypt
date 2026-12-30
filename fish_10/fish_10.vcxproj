@@ -17,6 +17,7 @@
   <ItemGroup>
     <ClCompile Include="src\aead.cpp" />
     <ClCompile Include="src\aead_keyx.cpp" />
+    <ClCompile Include="src\aead_share.cpp" />
     <ClCompile Include="src\blowfish.cpp" />
     <ClCompile Include="src\blowfish_cbc.cpp" />
     <ClCompile Include="src\blowini.cpp" />
@@ -30,6 +31,7 @@
   <ItemGroup>
     <ClInclude Include="src\aead.h" />
     <ClInclude Include="src\aead_keyx.h" />
+    <ClInclude Include="src\aead_share.h" />
     <ClInclude Include="src\fish-internal.h" />
     <ClInclude Include="src\master.h" />
     <ClInclude Include="src\master_dialog.h" />
