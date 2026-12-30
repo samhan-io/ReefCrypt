@@ -500,7 +500,7 @@ function New-AeadKey($Inst, [string]$Target) {
 }
 # Marks the key that $Inst has for a contact as verified, as after comparing the code.
 function Set-Verified($Inst, [string]$Target) {
-    [void](Invoke-Mc $Inst "/FiSH.aeadverify $Target confirm")
+    [void](Invoke-Mc $Inst "/FiSH.aeadverify $Target confirm $((-split (Get-Code $Inst $Target))[0])")
     if ((Get-Code $Inst $Target) -notmatch ' verified$') { throw "$($Inst.Nick) did not mark the key for $Target as verified" }
 }
 # Runs a command and waits for an event of the key sharing.
@@ -584,6 +584,8 @@ function New-Instance([string]$Name, [string]$BuildDir, [string]$Nick) {
     $mrcText = $mrcText.Replace('https://api.github.com/repos/samhan-io/ReefCrypt/releases/latest', $script:UpdateUrl)
     $mrcText = $mrcText.Replace('var %installed = $dll(%FiSH_dll,FiSH_GetReleaseVersion,$null)', 'var %installed = %e2e.version')
     # S50 opens the question of the menu, which is a local alias.
+    # S51 opens the question about the code.
+    $mrcText += "`r`nalias e2e.menuverify fish10.menu.aeadverify `$1`r`n"
     if ($mrcText.Contains('alias -l fish10.menu.share.answer')) { $mrcText += "`r`nalias e2e.answer fish10.menu.share.answer `$1`r`n" }
     [IO.File]::WriteAllText($mrcFile, $mrcText, [Text.Encoding]::Latin1)
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'testhook.mrc') -Destination $dir -Force
@@ -1909,7 +1911,8 @@ try {
         [void](Join-Chan $chan)
         $oldNick = $B.Nick; $odd = '#x$me|{%y}[1]$read(blow.ini)'; $oddNick = '[b]{o}|^b'
         [void](Send-Expect 'a nick with brackets' $B "/nick $oddNick" $A "NICK $peer $([regex]::Escape($oddNick))"); $B.Nick = $oddNick
-        [void](Invoke-Mc $A "/FiSH.aeadverify $oddNick confirm") # A new nick is not verified.
+        # A new nick is not verified. The first command shows the code, the second one confirms it.
+        foreach ($i in 1, 2) { [void](Invoke-Mc $A "/FiSH.aeadverify $oddNick confirm") }
         [void](Invoke-Mc $A "/FiSH.genaeadkey $odd")
         [void](Expect-Share 'an offer with odd names' $A "/FiSH.aeadsharekey $odd $oddNick" $B "offer Alice new first \d{12} $([regex]::Escape($odd))")
         $oddCode = [regex]::Match(@(Get-Events $B | Where-Object { $_ -match 'AEADSHARE offer ' })[-1], ' (\d{12}) ').Groups[1].Value
@@ -1974,7 +1977,8 @@ try {
         $hex, $code = -split (New-AeadKey $A $chan)
         [void](Expect-Share 'an offer before a nick change' $A "/FiSH.aeadsharekey $chan $peer" $B "offer Alice replace first $code $chan")
         [void](Send-Expect 'bob becomes Robbie' $B '/nick Robbie' $A "NICK $peer Robbie"); $B.Nick = 'Robbie'
-        [void](Expect-Share 'his answer counts' $B "/FiSH.aeadacceptkey Alice $chan $code replace" $A "accepted Robbie $chan")
+        [void](Expect-Share 'his answer counts' $B "/FiSH.aeadacceptkey Alice $chan $code replace" $A "accepted Robbie $chan $peer")
+        if (Test-Shown $A "*Robbie (offered to $peer) accepted*") { Report PASS 'the line tells who got the offer' } else { Report FAIL 'the line does not tell who got the offer' }
         [void](Send-Expect 'the nick is back again' $B "/nick $peer" $A "NICK Robbie $peer"); $B.Nick = $peer
         [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Robbie" + ')') -Eval)
         [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_DelAeadKey10,' + "$Net Carol" + ')') -Eval)
@@ -2058,6 +2062,80 @@ try {
             [void](Invoke-Mc $A "//.dll %FiSH_dll FiSH_DelAeadKey10 $Net $name")
         }
         Test-NoKeyLeak
+        [void](Clear-QueryKeys)
+    }
+
+    # ---- 51
+    Scenario 'S51 confirming a code marks only the key that was compared' {
+        if (-not ($kxBoth -and $aliceShares)) { Report SKIP 'needs the AEAD key exchange, and a build from 1.3'; return }
+        $peer = $B.Nick
+        function New-Keys { [void](Clear-QueryKeys); if (-not (Share-AeadKey $peer 'Alice')) { throw 'could not install the AEAD key of the query' }; (-split (Get-Code $A $peer))[0] }
+        function Test-Mark([string]$Label, [string]$Want) {
+            if ((Get-Code $A $peer) -match " $Want$") { Report PASS $Label } else { Report FAIL "$Label (it is '$(Get-Code $A $peer)')" }
+        }
+        # A key exchange started by alice, which waits until bob accepts it.
+        function Start-Exchange {
+            $from = @(Get-Events $B).Count
+            [void](Invoke-Mc $A "/FiSH.aeadkeyx $peer")
+            if (-not (Wait-Event $B $from 'AEADKX ask Alice aead')) { throw 'bob was not asked' }
+        }
+        function Complete-Exchange {
+            $from = @(Get-Events $A).Count
+            [void](Invoke-Mc $B '/FiSH.aeadaccept Alice')
+            $e = Wait-Event $A $from "AEADKX installed $peer \d{12}"
+            if (-not $e) { throw 'the exchange did not complete' }
+            return ($e -split ' ')[-1]
+        }
+        # The menu. The exchange completes while its question is open.
+        $old = New-Keys
+        Start-Exchange
+        [E2EWin]::Seen.Clear(); [E2EWin]::Hold = $true; $from = @(Get-Events $A).Count
+        try {
+            [void](Invoke-Mc $A "/.timer 1 0 e2e.menuverify $peer"); Start-Sleep -Seconds 2
+            $new = Complete-Exchange
+        }
+        finally { [E2EWin]::Hold = $false }
+        $e = Wait-Event $A $from "AEADKX (un)?marked $peer mismatch|AEADKX verified $peer"
+        $asked = @([E2EWin]::Seen) -join ' '
+        if ($new -ne $old -and $e -match 'unmarked' -and ($asked -replace ' ') -match $old) { Report PASS 'the answer counts for the code in the question' } else { Report FAIL "old $old, new $new, asked '$asked', event '$e'" }
+        Test-Mark 'the new key is not verified' 'unverified'
+        if (Test-Shown $A "*marked nothing*key for $peer has changed while the question was open*") { Report PASS 'the user is told that nothing was marked' } else { Report FAIL 'the user is not told that nothing was marked' }
+        [void](Invoke-Mc $A "/.timer 1 0 e2e.menuverify $peer")
+        [void](Wait-Until { (Get-Code $A $peer) -match ' verified$' } 8)
+        Test-Mark 'the menu marks an unchanged key' 'verified'
+
+        # The typed form.
+        $code = New-Keys
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm"); Test-Mark 'a code that was never shown is not confirmed' 'unverified'
+        if (Test-Shown $A "*Nothing was marked yet*$peer confirm again*") { Report PASS 'the code is shown first' } else { Report FAIL 'no request to compare the code first' }
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm"); Test-Mark 'confirmed after it was shown' 'verified'
+        $code = New-Keys
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm $(($code -replace '^.', { [string](([int]"$_" + 1) % 10) }))"); Test-Mark 'another code is refused' 'unverified'
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm 123"); Test-Mark 'half a code is refused' 'unverified'
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm $($code -replace '(...)(?=.)', '$1 ')"); Test-Mark 'the code as it is shown, with spaces' 'verified'
+
+        # The exchange completes after the old code was shown, before the user types confirm.
+        [void](New-Keys)
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer")
+        Start-Exchange; $new = Complete-Exchange
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm"); Test-Mark 'confirm does not count for a key that came meanwhile' 'unverified'
+        [void](New-Keys)
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer")
+        Start-Exchange; [void](Complete-Exchange); Start-Exchange; $new = Complete-Exchange
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm"); Test-Mark 'nor after two exchanges' 'unverified'
+        # The text after that exchange gives the command with the new code.
+        if (Test-Shown $A "*type /FiSH.aeadverify $peer confirm $new*") { Report PASS 'the text after the exchange has the code in the command' } else { Report FAIL 'the text after the exchange lacks the code' }
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm $new"); Test-Mark 'the command with the new code' 'verified'
+
+        # A key stored by another mIRC, and a new connection.
+        [void](New-Keys)
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer")
+        [void](New-AeadKey $A $peer)
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm"); Test-Mark 'a key that was replaced behind the script is not marked' 'unverified'
+        if (Test-Shown $A "*marked nothing*key for $peer has changed since its code was shown*") { Report PASS 'the user is told about the new key' } else { Report FAIL 'the user is not told about the new key' }
+        [void](Invoke-Mc $A '/disconnect'); Start-Sleep -Seconds 1
+        Connect-Inst $A
+        [void](Invoke-Mc $A "/FiSH.aeadverify $peer confirm"); Test-Mark 'a new connection forgets the code' 'unverified'
         [void](Clear-QueryKeys)
     }
 
@@ -2350,7 +2428,9 @@ on ^*:LOGON:*:{
         $status = Submit-Password $A $d $password ''
         if ($status -eq '' -and (Test-Shown $A '*changed the master password*')) { Report PASS 'the password is changed' } else { Report FAIL "change: dialog '$status'"; return }
 
+        if ($aliceShares) { [void](Invoke-Mc $A ('$dll(%FiSH_dll,FiSH_GenAeadKey10,' + "$Net Shown" + ')') -Eval); [void](Invoke-Mc $A '/FiSH.aeadverify Shown'); $shown = Invoke-Mc $A '$hget(reefcrypt.fish.shown,0).item' -Eval }
         [void](Invoke-Mc $A '/FiSH.lock')
+        if ($aliceShares) { if ($shown -ge 1 -and (Invoke-Mc $A '$hget(reefcrypt.fish.shown,0).item' -Eval) -notmatch '[1-9]') { Report PASS 'locking forgets the codes that were shown' } else { Report FAIL "locking does not forget the codes that were shown (before: '$shown')" } }
         if ((Get-MasterStatus $A) -eq 'locked') { Report PASS '/FiSH.lock locks the keys' } else { Report FAIL '/FiSH.lock did not lock the keys' }
         [void](Invoke-Mc $A "/msg $($MasterChans[0]) $(New-Marker 'lock')")
         [void](Invoke-Mc $A '/FiSH.unlock something')

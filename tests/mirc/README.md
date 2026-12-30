@@ -101,6 +101,7 @@ interoperate.
 | S48 | A nick change copies the AEAD key but not the verified mark: messages stay encrypted, no channel key is shared with or taken from the new nick until its code is confirmed, and a mark of an older version is not enough. |
 | S49 | `/FiSH.aeadrekey` keeps the old key while other offers fill the queue or when the connection ends during the question, and drops offers of the old key. |
 | S50 | Channel names in offers: a warning for letters that are not ASCII, the same lines in the window of the menu, and invisible characters are refused. |
+| S51 | Confirming a code marks only the key that was compared: a key exchange that finishes while the question of the menu is open or before `confirm` is typed, a code that was never shown, a wrong code, the code with spaces, a key replaced by another mIRC, and a new connection. |
 
 S10 to S16 run with `aead_keyx_hybrid=off`, so they keep covering the exchange of 1.2. S30 to S32
 turn the hybrid exchange on, and are skipped when a build does not have it. With the same build on
