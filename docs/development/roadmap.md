@@ -36,8 +36,8 @@ not ready or not safe. Finished work is on the
 - An optional simple menu.
 - A review of messages replayed by bouncers (ZNC, psyBNC).
 
-Version 1.3 is published as a release candidate first, and tested on a public network before the
-final version.
+All of this is in the [release candidates](../getting-started/upgrading.md#test-a-release-candidate) of
+version 1.3. They are tested on a public network before the final version.
 
 ## Version 1.4
 

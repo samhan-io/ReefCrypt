@@ -1,7 +1,8 @@
 # ReefCrypt Manual
 
 !!! note
-    This manual covers ReefCrypt **1.2**. Features that need a later version say so.
+    This manual covers ReefCrypt **1.2** and the release candidates of **1.3**. Features that need 1.3 say
+    so. To help test 1.3, see [Test a release candidate](getting-started/upgrading.md#test-a-release-candidate).
 
 !!! danger "Update to 1.2.1"
     In older versions, a server could make ReefCrypt send your messages in plain text. See

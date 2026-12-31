@@ -71,6 +71,20 @@ If you use a [master password](../usage/master-password.md), first remove it wit
 send messages in plain text after a nick change. See
 [Older versions](../usage/master-password.md#older-versions).
 
+## Test a release candidate
+
+A release candidate, such as `1.3.0-rc1`, is a version for testing. It is marked **Pre-release** on the
+[releases page](https://github.com/samhan-io/ReefCrypt/releases). Use the version marked **Latest** if you only want to chat.
+
+1. Close mIRC and copy `blow.ini` to a safe place.
+2. Install the release candidate over your version, as for any update.
+3. Read [From 1.2 to 1.3](#from-12-to-13).
+4. Report problems in `#reefcrypt` on EFnet or as an
+   [issue](https://github.com/samhan-io/ReefCrypt/issues). Report security problems
+   [in private](../security/reporting.md).
+
+To go back, follow [Going back to an older version](#going-back-to-an-older-version).
+
 ## Verify your download
 
 Every release includes a `SHA256SUMS.txt` file. Compare the SHA-256 hash of your download
