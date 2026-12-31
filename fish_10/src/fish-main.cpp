@@ -1789,6 +1789,15 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 	if(!a_ini.GetBool(L"aead_notice", true) || ((l_plainNotice || l_cnotice) && l_text.front() == 0x01))
 	{
 		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+		if(l_text.find('\r') != std::string_view::npos)
+		{
+			// The injector asks once more for the part in front of the CR, unless this line is changed.
+			const std::string l_line = std::string(a_line) + "\r\n";
+			char* const l_legacy = OnOutgoingLegacy(a_socket, l_line.data(), l_line.size());
+			if(l_legacy)
+				EchoToMirc(LegacyWarning);
+			return l_legacy;
+		}
 		EchoToMirc(LegacyWarning);
 		return nullptr;
 	}
