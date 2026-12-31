@@ -1,12 +1,20 @@
 # ReefCrypt
 
-ReefCrypt is a Blowfish encryption plug-in for mIRC 7 based on
+ReefCrypt is an encryption plug-in for mIRC 7 based on
 [FiSH 10](https://github.com/flakes/mirc_fish_10) by flakes. It interoperates with
 FiSH clients, the original *blowcrypt/bloW* script, and *Mircryption*. Existing
 installations use the same DLL filenames, mIRC commands, and blow.ini profiles.
-It supports private chat, channel, topic encryption and comes with a secure key exchange
-system (DH1080). In addition to the regular ECB Blowfish mode, it also supports the more
-secure CBC mode.
+It encrypts private chats, channels, actions, notices and topics in three formats:
+
+| Format | Works with | Key exchange |
+| --- | --- | --- |
+| AEAD (ChaCha20-Poly1305), recommended | ReefCrypt 1.1 or later | `/FiSH.aeadkeyx`, 1.2 or later |
+| Blowfish CBC | FiSH 10, Mircryption and other CBC clients | `/keyx` (DH1080) |
+| Blowfish ECB | All FiSH clients | `/keyx` (DH1080) |
+
+**[Website](https://samhan-io.github.io/ReefCrypt/)** ·
+**[Manual](https://samhan-io.github.io/ReefCrypt/manual/)** ·
+**[Roadmap](https://samhan-io.github.io/ReefCrypt/manual/development/roadmap/)**
 
 The official ReefCrypt channel is **#reefcrypt on EFnet**, for questions, help and
 release news.
@@ -118,6 +126,65 @@ mIRC 7.83 using OpenSSL 3.6.0 and with mIRC 7.85 using OpenSSL 3.5.9.
 
 ## FEATURES
 
+### AEAD
+
+AEAD messages cannot be changed, replayed or forged without the key. ReefCrypt shows them with
+the `[AEAD]` mark, and marks anything else in the same conversation as `[UNAUTHENTICATED]`.
+The format is public: [docs/fish-aead-v1.md](docs/fish-aead-v1.md).
+
+* Private chat: run `/FiSH.aeadkeyx nick`, then compare the 12-digit code by voice and confirm it
+  with `/FiSH.aeadverify nick confirm`.
+* Channel: one person runs `/FiSH.genaeadkey #channel` and passes the key on through a safe
+  channel. The others enter it with `/FiSH.setaeadkey #channel`. From version 1.3, the key can be
+  sent in a private chat, see below.
+
+New in version 1.3:
+
+* `/me`, notices and channel topics are encrypted with AEAD too. Notices and topics need 1.3 on
+  both sides. `aead_notice=0` restores the notices of version 1.2.
+* The key exchange combines X25519 with ML-KEM-768 when both sides have version 1.3, so that it
+  also resists quantum computers. With 1.2 clients, it works as before.
+  See [docs/fish-aead-keyx-v2.md](docs/fish-aead-keyx-v2.md).
+* `/FiSH.aeadsharekey #channel nick` offers the AEAD key of a channel to a contact, encrypted in the
+  private chat. Both sides need 1.3 and a verified key for the private chat. The contact sees who
+  offers which key and accepts with `/FiSH.aeadacceptkey` or declines with `/FiSH.aeaddeclinekey`.
+  `/FiSH.aeadrekey #channel nick nick` makes a new key when somebody has left.
+  See [Share a channel key](docs/usage/sharing-keys.md).
+* After a nick change, the new nick gets the AEAD key but is no longer marked as verified, because a
+  server can invent nick changes. Compare the code again and type `/FiSH.aeadverify nick confirm`.
+* `aead_show_old=1` shows the messages that a bouncer plays back, with their date.
+* On a server with a WebSocket address (`ws:` or `wss:`), which ReefCrypt does not support,
+  messages for a contact with a key are not sent, instead of being sent in plain text.
+
+See [AEAD channels and queries](docs/usage/aead.md) for details and limits.
+
+### MASTER PASSWORD
+
+Version 1.3 can encrypt the keys in blow.ini with a password of your choice, so that a copy of the
+file is useless without it. It is optional and off by default. Run `/FiSH.masterpassword` to set,
+change or remove it, `/FiSH.unlock` after starting mIRC, and `/FiSH.lock` to lock the keys again.
+While they are locked, nothing is sent to contacts that have a key, and encrypted messages stay
+encrypted.
+
+* **A forgotten password cannot be recovered.** The keys are then lost.
+* Keep a backup of blow.ini. If its `master=` line gets lost, no password opens the protected keys.
+  ReefCrypt then names the affected contacts and sends nothing to them.
+* Several mIRC on one computer can share a blow.ini: only one of them writes to it at a time. This
+  does not work between computers that share it over the network.
+* Remove the password before you go back to an older version. Older versions keep the protected
+  keys in the file, but cannot use them. They encrypt Blowfish messages with a wrong key, so that
+  nobody can read them. Versions 1.1 and 1.2 block AEAD messages. After a nick change, versions 1.1.0
+  to 1.2.0 can send messages to the new nick in plain text; 1.2.1 does not send them. Versions before
+  1.1 and FiSH 10 ignore AEAD keys.
+
+See [Master password](docs/usage/master-password.md).
+
+### KEY LIST, SIMPLE MENU AND UPDATE CHECK
+
+Version 1.3 adds `/FiSH.listkeys`, which lists the contacts that have a key without showing the
+keys, and an optional simple right-click menu. `/FiSH.checkupdate` (1.2.1 or later) looks for a
+newer version when you ask for it. See [Commands and menus](docs/usage/commands.md).
+
 ### MULTI-NETWORK SUPPORT
 
 The old FiSH never supported using different keys for #chan on NetworkOne and #chan
@@ -131,7 +198,11 @@ ReefCrypt implements Mircryption's CBC mode, as defined here:
 www.donationcoder.com/Software/Mouser/mircryption/extra_cbcinfo.php
 
 ReefCrypt retains FiSH 10’s DH1080 negotiation for CBC. CBC is enabled
-automatically when both clients support this negotiation.
+automatically when both clients support this negotiation. ReefCrypt also answers Mircryption's
+own `DH1080_INIT_cbc`. The protocol is described in [docs/dh1080.md](docs/dh1080.md).
+
+Messages that are too long for one IRC line after encryption are sent as several complete
+messages. Set `split_long_messages=0` in blow.ini to turn this off.
 
 There are however at least three broken DH1080 implementations that take the remainder of
 the string in `DH1080_(INIT|FINISH)` instead of splitting at space characters:
@@ -208,17 +279,19 @@ If a contact only has a key on another network, messages to it are not sent. Set
 network, or allow plain text there with `/FiSH.allowplain <target>`. The same applies to the new nick of a
 contact if its key could not be copied.
 
-Servers with a WebSocket address (`ws:` or `wss:`) are not supported. Messages there are sent in plain
-text, also to contacts with a key.
+Servers with a WebSocket address (`ws:` or `wss:`) are not supported. Messages for a contact with a key
+are not sent there. Before version 1.3, they were sent in plain text.
 
 FiSH 10 documented an incompatibility with AdMuncher because both integrate with mIRC.
 If you encounter this conflict, whitelist mirc.exe in AdMuncher.
 
-If you continue to use your old blow.ini file, and have been using a non-ANSI-compatible crypt
-mark (such as the default middot "·"), using any right click menu from within mIRC will convert
-your blow.ini file from ANSI to UTF-8 which will effectively destroy ReefCrypt's ability to
-properly read the crypt mark.
-The suggested workaround is using $chr(183) instead of "·".
+Before version 1.3, some entries of the right click menu converted an ANSI blow.ini file to UTF-8,
+which broke a crypt mark such as the middot "·" and the keys of contacts with accented names.
+ReefCrypt 1.3 keeps the encoding. If your file was already converted, set the mark again from the
+menu, and set the keys of contacts with accented names again.
+
+On servers without `STATUSMSG`, mIRC sends `/omsg` as private messages to the operators. They are
+encrypted only for operators whose nick has a key.
 
 When using psyBNC's multi-network feature (network prefixes), it's VITAL that you define one of
 your networks as "main network". Otherwise, psyBNC won't send a NETWORK name when connecting
@@ -230,8 +303,4 @@ and no global key is used instead). mIRC shows "*** ReefCrypt: message to <targe
 
 ## THE FUTURE
 
-* Clean up/fix/improve .mrc file
-* A feature that tries to avoid sending truncated fish messages and splits the message into
-	several lines automatically (with an option to turn it off).
-* Add support for Micryption's DH1080_INIT_cbc and DH1080_FINISH_cbc method.
-* Make a DH1080 specs document
+See the [roadmap](docs/development/roadmap.md).

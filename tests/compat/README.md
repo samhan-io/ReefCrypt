@@ -31,6 +31,9 @@ original FiSH 10 Blowfish code (the original FiSH 10 binaries are not available)
 | `cbc` | `FiSH_EncryptMsg10` ciphertext (random IV) | decrypts with every prefix; re-encryption has the same shape |
 | `line` | outgoing `PRIVMSG` (channel and query), `ACTION`, `NOTICE`, `TOPIC` with the key in `blow.ini` | the peer's incoming line (also `332` and `mcps `) shows the plaintext; ECB lines are re-sent byte-identically |
 | `aead` | AEAD v1 frames to a channel and a query | the frame opens with the `[AEAD]` mark; a replay is rejected |
+| `action`, `anotice` | AEAD `/me` and `NOTICE` frames to a channel (1.3) | 1.3 shows the action or notice with the `[AEAD]` mark; 1.1 and 1.2 show the action as text starting with `* ` and leave the notice encrypted |
+| `atopic` | AEAD `TOPIC` frames of a channel (1.3) | 1.3 shows the topic of a `332` line with the `[AEAD]` mark and its local date; 1.1 and 1.2 leave it encrypted |
+| `keyshare` | the offer of a channel key (1.3) | 1.1 and 1.2 leave the notice encrypted; 1.3 opens it, and refuses it because it was sealed before this process started |
 | `dh` | two DH1080 key pairs and their shared secret | both sides compute the same secret, also with a fresh key pair |
 | `inikey` | keys written with `FiSH_WriteKey10`, `FiSH_WriteAlias10` (also `nick`) and `FiSH_DelKey10`, plus hand-edited legacy entries (plaintext `key=`, `Alias=`) | `FiSH_GetKey10` returns the key, and an outgoing line is encrypted with it |
 | `iniaead` | AEAD keys written with `FiSH_WriteAeadKey10` and a frame sealed with each | the key read from the `blow.ini` opens the frame |
@@ -41,6 +44,10 @@ of 1, 7, 8, 9, 16 and 17 bytes, a single space, padded text, the FiSH Base64 alp
 UTF-8, Latin-1, mIRC control codes, text that looks like `+OK`/`mcps`/AEAD prefixes, and
 lines of 255 to 1000 bytes. The `blow.ini` part covers per-network sections, the global
 fallback for other networks, CBC flags, `[nick]` contacts, aliases and deleted keys.
+
+The scratch `blow.ini` sets `split_long_messages=0`, so that every message is one line as in the
+releases before 1.3 and can be compared byte for byte. `check` also sends each long message with the
+default setting and verifies that the lines, decrypted one by one, give the whole text.
 
 Releases without AEAD (1.0.0) report the AEAD records as not applicable.
 
@@ -80,6 +87,7 @@ script this way after the Release build. The script exits non-zero if any step f
 | `fixtures/reefcrypt-1.1.2.*` | [v1.1.2](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.2) `ReefCrypt-1.1.2-win32.zip` | `e81b2a524785a06886543cd35782c3e15305d707a770a65ade882e363b5ba864` | `14c59a29c5c0d12f61e521dc3a52b347cb46e8f7754130afe551fb6697f6ec3f` |
 | `fixtures/reefcrypt-1.1.3.*` | [v1.1.3](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.1.3) `ReefCrypt-1.1.3-win32.zip` | `832851beaf6b379e6b9988a60b82c0e0adbb0defae5d0d2079dbda8cf2fae8eb` | `8d558a63b14be542553352d3cb1852bcde6b05b28d5038c1e757662c83d1d360` |
 | `fixtures/reefcrypt-1.2.0.*` | [v1.2.0](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.2.0) `ReefCrypt-1.2.0-win32.zip` | `c9aa5d3f6ae37a8bb8bf92e62b1d1e01c955118202188da531c239aed2a330f7` | `f7c2026a83ef2ac959d28dd0573abb131bed3e1daa8502e050918e0ee5b4101d` |
+| `fixtures/reefcrypt-1.2.1.*` | [v1.2.1](https://github.com/samhan-io/ReefCrypt/releases/tag/v1.2.1) `ReefCrypt-1.2.1-win32.zip` | `6d4b078018c6c98cd7f0ec7d263d02c70e32f3472711ce04bff43d32c4d2dba1` | `7a40eadce884ced35cb061150cdb76138414229381b39e00f7de4e2d8c597e87` |
 
 The ZIP hashes match the `SHA256SUMS.txt` published with each release. Fixtures are
 generated once and never regenerated: a fixture that no longer passes is a regression,

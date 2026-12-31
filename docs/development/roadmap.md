@@ -23,10 +23,11 @@ not ready or not safe. Finished work is on the
 
 **Gaps inherited from FiSH 10**
 
-- Notices sent to several targets are encrypted for each target.
 - Long ECB and CBC messages are split instead of truncated by the server.
 - A warning when a contact set to CBC sends ECB.
 - The encryption mark survives changes made from the mIRC menu.
+- Messages for a contact with a key are not sent on WebSocket connections (`ws:` and `wss:`), instead
+  of being sent in plain text.
 - A DH1080 specification. Mircryption's `DH1080_INIT_cbc` variant, if its format can be confirmed.
 
 **Everyday use**

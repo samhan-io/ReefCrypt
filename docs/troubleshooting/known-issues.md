@@ -66,22 +66,33 @@ without your knowledge, agree on a new one and compare it with your contact.
 
 ## AEAD: lines without a mark
 
-In an AEAD conversation, `[UNAUTHENTICATED]` marks messages and actions. ReefCrypt does not mark, and
-does not encrypt with the AEAD key:
-
-- notices, also those to the channel;
-- topics;
-- CTCP requests other than `/me` and `/sound`, CTCP replies, and DCC chats;
-- lines that arrive before the registration, see [below](#lines-before-the-registration);
-- all other lines of the server, such as errors, `MOTD`, away texts and quit messages.
-
-An `[AEAD]` mark in one of these is not authentic, whoever sends it. ReefCrypt shows the real mark only
-at the start of a message in a channel or a query.
+In an AEAD conversation, `[UNAUTHENTICATED]` marks messages, actions, notices and topics. ReefCrypt does
+not mark other lines, see [what you see](../usage/aead.md#what-you-see). An `[AEAD]` mark in one of these
+is not authentic, whoever sends it. ReefCrypt shows the real mark only at the start of a message, action
+or notice, or of a topic.
 
 ## WebSocket servers
 
-ReefCrypt does not support servers with a WebSocket address (`ws:` or `wss:`). All messages there are
-sent in plain text, also to contacts with a key. Use the normal address of the server, with TLS.
+mIRC 7.85 and later can also connect to a server with a WebSocket address (`ws:` or `wss:`). ReefCrypt
+does not encrypt or decrypt anything on such a connection. Use the normal address of the server, with
+TLS.
+
+- From version 1.3, messages, actions, notices and topics for a target with a key are **not sent**, and
+  ReefCrypt shows an error. This includes texts that are normally sent in plain text: those with the
+  plaintext prefix, notices with `encrypt_notice=0`, topics with `encrypt_topic=0`, and CTCP requests and
+  replies (at most one error a minute for replies). In a message to several targets, one key is enough to
+  stop it for all of them.
+- With `process_outgoing=0`, only AEAD keys stop a message, because ECB and CBC are turned off.
+- This also applies if the key belongs to [another network](../usage/multi-network.md#the-same-name-on-two-networks),
+  or if a contact with a key [changed nick](../usage/nick-changes.md#if-the-key-was-not-copied), until you
+  allow plain text there.
+- Everything for targets without a key is sent as usual, and so are key exchanges.
+- What you receive is shown as it arrives: encrypted messages stay encrypted, and no message has an
+  authentic `[AEAD]` mark.
+- ReefCrypt cannot [hide a nick change](../usage/nick-changes.md#nick-changes-that-are-not-shown) there. It
+  ends the connection instead.
+- **Before version 1.3**, everything on such a connection is sent in plain text, also to contacts with a
+  key.
 
 ## Lines before the registration
 
@@ -123,11 +134,20 @@ run into this conflict, whitelist `mirc.exe` in AdMuncher.
 
 ## Crypt mark and `blow.ini` encoding
 
-If you keep using an old `blow.ini` and a non-ANSI crypt mark (such as the default middot
-`·`), then using any right-click menu inside mIRC converts your `blow.ini` from ANSI to UTF-8.
-That destroys ReefCrypt's ability to read the crypt mark.
+Before version 1.3, changing the plaintext prefix, the encryption marker or the marker position
+from the menu converted an ANSI `blow.ini` to UTF-8. A mark such as the middot `·` was then shown
+wrong, and keys of contacts with accented names were no longer found. ReefCrypt 1.3 keeps the
+encoding of the file.
 
-Workaround: use `$chr(183)` instead of `·` in `mark_encrypted`.
+A file that was already converted is not repaired. Set the mark again with *Set encryption marker*,
+and set the keys of contacts with accented names again. mIRC's own `/writeini` still converts the
+file, so do not use it on `blow.ini`.
+
+## A contact called `fish`
+
+Without `no_legacy=1`, the key of a contact with this name is stored in `[FiSH]`, the section of the
+settings. Before version 1.3, removing this key also removed all settings, unless a master password
+was set. ReefCrypt 1.3 removes only the key.
 
 ## psyBNC multi-network
 
@@ -141,6 +161,18 @@ Some clients read the rest of the string in `DH1080_INIT` and `DH1080_FINISH` in
 splitting at spaces: "[G]Script (OrbitIRC)", "Trillian Astra" and "[FiSH-irssi]". Turn off the
 CBC key exchange for those contacts. See [DH1080 key exchange](../usage/key-exchange.md).
 
+About 1 in 250 exchanges with some other clients gives two different keys. See the
+[DH1080 specification](../dh1080.md#known-interoperability-problems). Run the exchange again.
+
+## Messages that are still sent in plain text
+
+- `/omsg` and `/vmsg` on a server without `STATUSMSG` for `@` and `+`. mIRC then sends a private message
+  to each operator or voiced user, and ReefCrypt can only use the keys of those nicks. `/onotice` uses
+  `@#channel` if the server announces `STATUSMSG` or `WALLCHOPS`.
+- Channel names with brackets in another spelling. Many servers treat `#a[b]` and `#a{b}` as the
+  same channel, but a Blowfish key for one is not used for the other. Use the name that you set the
+  key for.
+
 ## Outgoing messages fail closed
 
 This is not a bug. If a key is configured for a network and contact but cannot be read, the line
@@ -148,11 +180,4 @@ is not sent at all. See [Common problems](common-problems.md).
 
 ## Planned improvements
 
-From the project README ("The future"):
-
-- Clean up, fix and improve the `.mrc` file.
-- Avoid sending truncated Blowfish messages by splitting long messages into several lines
-  automatically, as AEAD does
-  (with an option to turn it off).
-- Support Mircryption's `DH1080_INIT_cbc` and `DH1080_FINISH_cbc` methods.
-- A DH1080 specification document.
+See the [roadmap](../development/roadmap.md).

@@ -1,14 +1,20 @@
 """Minimal IRC server for ReefCrypt end-to-end tests.
 
 Single network "TestNet" on 127.0.0.1 (default port 6667). Supports enough of RFC 1459 for mIRC:
-registration, PING/PONG, JOIN/PART/QUIT, PRIVMSG/NOTICE to nicks and channels,
-NICK changes, TOPIC, and stubs for MODE/WHO/USERHOST/ISON.
+registration, PING/PONG, JOIN/PART/KICK/QUIT, PRIVMSG/NOTICE to nicks and channels,
+NICK changes, TOPIC (cut at TOPICLEN), and stubs for MODE/WHO/USERHOST/ISON.
 Every raw line received or sent is appended to the log file (default wire.log), so
 tests can check what actually travelled over the network.
 
 An optional filter file (<logfile>.filter), read for every message to a nick, plays a hostile
-server. Each line is "<drop|tamper|delay> <text prefix>": drop loses the message, tamper
-changes one character near its end, delay delivers it 3 seconds late.
+server. Each line is "<drop|tamper|delay|downgrade> <text prefix> [n]": drop loses the message,
+tamper changes one character near its end, delay delivers it 3 seconds late, downgrade turns a
+DHAEAD2_ message into its DHAEAD1_ form. With n, only the n-th matching message is concerned,
+counted since the file was written.
+
+A play file (<logfile>.play) makes the server send lines of its own, like a bouncer that plays
+back old messages. Each line is "<nick> <raw line>". The file is deleted once it is read, so write
+it under another name and rename it.
 
 A play file (<logfile>.play) makes the server send lines of its own. Each line is
 "<nick> <raw line>". The file is deleted once it is read, so write it under another name and
@@ -17,6 +23,7 @@ rename it.
 Usage: python ircd.py [logfile] [--port N]
 """
 import argparse
+import base64
 import os
 import socket
 import threading
@@ -28,6 +35,7 @@ _ap.add_argument("--port", type=int, default=6667)
 _args = _ap.parse_args()
 
 HOST, PORT, NET, SRV = "127.0.0.1", _args.port, "TestNet", "irc.test"
+TOPICLEN = 307
 LOG = _args.log
 lock = threading.RLock()
 clients = {}      # nick.lower() -> Client
@@ -39,13 +47,33 @@ def log(direction, who, line):
         f.write(f"{time.strftime('%H:%M:%S')} {direction} {who}: {line}\n")
 
 
+filter_counts = {}
+
+
 def filter_action(text):
     try:
+        stamp = os.stat(LOG + ".filter").st_mtime_ns
         with open(LOG + ".filter", encoding="ascii") as f:
             rules = [line.split() for line in f]
     except OSError:
         return None
-    return next((r[0] for r in rules if len(r) == 2 and text.startswith(r[1])), None)
+    for r in rules:
+        if len(r) not in (2, 3) or not text.startswith(r[1]):
+            continue
+        if len(r) == 3:
+            key = (stamp, *r)
+            filter_counts[key] = filter_counts.get(key, 0) + 1
+            if filter_counts[key] != int(r[2]):
+                continue
+        return r[0]
+    return None
+
+
+def downgrade(msg):
+    """DHAEAD2_X <body> -> DHAEAD1_X <body with version 1>."""
+    head, payload = msg.replace(":DHAEAD2_", ":DHAEAD1_", 1).rsplit(" ", 1)
+    body = base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4))
+    return head + " " + base64.urlsafe_b64encode(b"\x01" + body[1:]).decode().rstrip("=")
 
 
 def play():
@@ -167,6 +195,7 @@ class Client(threading.Thread):
         self.num("004", SRV, "test", "io", "ntk")
         self.num("005", f"NETWORK={NET}", "CHANTYPES=#&", "PREFIX=(ov)@+", "STATUSMSG=@+", "CASEMAPPING=ascii",
                  ":are supported by this server")
+        self.num("005", f"TOPICLEN={TOPICLEN}", ":are supported by this server")
         self.num("422", ":MOTD File is missing")
 
     def c_PING(self, args):
@@ -204,6 +233,16 @@ class Client(threading.Thread):
                     clients[m].send(msg)
                 ch["members"].discard(self.nick.lower())
 
+    def c_KICK(self, args):
+        # Everybody may kick.
+        with lock:
+            ch = channels.get(args[0].lower()) if len(args) >= 2 else None
+            if ch and args[1].lower() in ch["members"]:
+                msg = f":{self.prefix()} KICK {ch['name']} {args[1]} :{args[2] if len(args) > 2 else self.nick}"
+                for m in ch["members"]:
+                    clients[m].send(msg)
+                ch["members"].discard(args[1].lower())
+
     def relay(self, cmd, args):
         if len(args) < 2:
             return
@@ -221,6 +260,8 @@ class Client(threading.Thread):
                     peer, action = clients[target.lower()], filter_action(args[1])
                     if action == "drop":
                         log("--", "filter", "dropped " + msg)
+                    elif action == "downgrade":
+                        peer.send(downgrade(msg))
                     elif action == "delay":
                         threading.Timer(3, peer.send, [msg]).start()
                     elif action == "tamper":
@@ -239,12 +280,17 @@ class Client(threading.Thread):
 
     def c_TOPIC(self, args):
         if len(args) < 2:
+            ch = channels.get(args[0].lower()) if args else None
+            if ch and ch["topic"]:
+                self.num("332", ch["name"], ":" + ch["topic"])
+            elif ch:
+                self.num("331", ch["name"], ":No topic is set")
             return
         with lock:
             ch = channels.get(args[0].lower())
             if ch:
-                ch["topic"] = args[1]
-                msg = f":{self.prefix()} TOPIC {ch['name']} :{args[1]}"
+                ch["topic"] = args[1].encode("utf-8", "surrogateescape")[:TOPICLEN].decode("utf-8", "surrogateescape")
+                msg = f":{self.prefix()} TOPIC {ch['name']} :{ch['topic']}"
                 for m in ch["members"]:
                     clients[m].send(msg)
 
@@ -290,6 +336,24 @@ class Client(threading.Thread):
             self.sock.close()
         except OSError:
             pass
+
+
+def play():
+    """Sends the lines of the play file, once."""
+    while True:
+        time.sleep(0.1)
+        try:
+            with open(LOG + ".play", encoding="utf-8", errors="surrogateescape", newline="\n") as f:
+                lines = f.read().split("\n")
+            os.remove(LOG + ".play")
+        except OSError:
+            continue
+        for line in lines:
+            nick, _, raw = line.rstrip("\r").partition(" ")
+            with lock:
+                peer = clients.get(nick.lower())
+            if peer and raw:
+                peer.send(raw)
 
 
 def main():

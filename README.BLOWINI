@@ -28,12 +28,24 @@ This file explains all settings and their implications in blow.ini.
 	* Name: encrypt_action
 		Value: 0 or 1
 		Default: 0
-		Whether to encrypt actions you send (e.g. /me says hi!).
+		Whether to encrypt actions you send (e.g. /me says hi!). Contacts with an aead_key always
+		get encrypted actions.
 
 	* Name: encrypt_notice
 		Value: 0 or 1
 		Default: 0
 		Whether to encrypt notices you send (e.g. /notice MyFriend check this: www.example.org/secret).
+		Key exchange notices are never encrypted: one word that starts with DH and contains "_",
+		such as DH1080_INIT, then a space and data.
+		For contacts with an aead_key, see aead_notice.
+
+	* Name: split_long_messages
+		Value: 0 or 1
+		Default: 1
+		IRC servers cut lines at 512 bytes. With 1, a message, action or notice that is too long
+		for one line after ECB or CBC encryption is sent as several complete messages, cut at a
+		space when possible. Any FiSH client can read them. With 0, it is sent as one line and
+		the recipients lose the end, like in older versions. Topics are never split.
 
 	* Name: mark_encrypted
 		Value: Crypt mark string
@@ -54,13 +66,15 @@ This file explains all settings and their implications in blow.ini.
 		authenticated and decrypted with an aead_key. It cannot be disabled; an empty value uses
 		the default. You can use $chr(N) and $+ (mIRC syntax) here. Choose something that is easy
 		to recognize. mark_encrypted and mark_position do not apply to AEAD messages.
+		In a topic, the mark also contains the date when it was set: [AEAD 2026-12-22 14:03].
 
 	* Name: aead_unauthenticated_mark
 		Value: Mark string for unauthenticated messages in AEAD conversations
 		Default: [UNAUTHENTICATED]
 		In a conversation with an aead_key, also if the key belongs to another network, FiSH puts this mark and a space
-		in front of every incoming PRIVMSG or action that is not an authenticated AEAD message:
-		ordinary plaintext, legacy ECB/CBC ciphertext (left encrypted), and AEAD frames that fail
+		in front of every incoming message, action, notice or topic that is not an authenticated AEAD one:
+		ordinary plaintext, legacy ECB/CBC ciphertext (left encrypted, except in a notice or
+		topic, which is decrypted and marked), and AEAD frames that fail
 		authentication, freshness or replay checks (left encrypted). Anyone on IRC can send such
 		text. An empty value uses the default.
 
@@ -74,20 +88,45 @@ This file explains all settings and their implications in blow.ini.
 		Value: 30 to 600
 		Default: 180
 		Seconds before an AEAD key exchange expires.
+		A post-quantum exchange always gets at least 90 seconds.
+
+	* Name: aead_keyx_hybrid
+		Value: auto, require or off
+		Default: auto
+		Post-quantum AEAD key exchange (X25519 + ML-KEM-768). auto uses it when both clients
+		can, require stops the exchange instead of using X25519 only, off never uses it.
+		Any other value counts as require.
 
 	* Name: aead_drop_plaintext
 		Value: 0 or 1
 		Default: 0
 		Set to 1 to drop, instead of marking, the incoming messages described for
-		aead_unauthenticated_mark. Other CTCP requests, NOTICE and TOPIC are not affected.
-		Messages are only marked, not dropped, if the AEAD key belongs to another network.
+		aead_unauthenticated_mark. Notices and topics are always marked, never dropped. Other
+		CTCP requests are not affected. Messages are only marked, not dropped, if the AEAD key belongs
+		to another network.
+
+	* Name: aead_show_old
+		Value: 0 or 1
+		Default: 0
+		Set to 1 to show authenticated messages, actions and notices that are more than 600 seconds
+		old, for example those that a bouncer plays back. They are marked with the date they were
+		sent: [AEAD OLD 2026-12-21 23:14]. With 0, they stay encrypted. The server can then show
+		any recorded message again, as often as it likes, so check the date.
+
+	* Name: aead_notice
+		Value: 0 or 1
+		Default: 1
+		Whether to encrypt notices to contacts with an aead_key. They need ReefCrypt 1.3 or later
+		to read them: older versions show unreadable text. If the contact also has a blowfish key
+		and encrypt_notice is 1, that key is used instead, with a local warning. With 0, notices
+		follow encrypt_notice only, as in version 1.2. They are then not protected by AEAD.
 
 	* Name: MyIP_service
 		Value: a URL
 		Default: (no default)
 		Add a website URL or host name like one of these here:
 			checkip.dyndns.org / iplookup.flashfxp.com / ip4.me / www.ipchicken.com / ifconfig.me
-		Used by FiSH's "Local IP" menu to determine your external IP address (e.g. for DCC).
+		Used by the "Show public IP" menu entry and /FiSH.showmyip to determine your external IP address (e.g. for DCC).
 
 	* Name: no_legacy
 		Value: 0 or 1
@@ -117,7 +156,20 @@ This file explains all settings and their implications in blow.ini.
 		Default: 0
 		Set to 1 to leave an incoming message encrypted when its CBC or ECB mode
 		differs from the mode configured for the contact. With 0, FiSH uses the
-		mode indicated by the incoming message.
+		mode indicated by the incoming message, and shows a local warning, once per contact
+		and connection, when a contact configured for CBC sends an ECB message.
+
+	* Name: master
+		Value: written by ReefCrypt
+		Default: (no master password)
+		Set by /FiSH.masterpassword. It holds the random key that protects all other keys, encrypted
+		with your password. NEVER edit or delete this line: without it, no key can be opened, not
+		even with the password. If it is damaged or lost, restore it from a backup. Without the
+		line, contacts with a protected key get no messages, and no new key can be saved.
+		A forgotten password CANNOT be recovered. To start again, delete this line and all lines
+		that start with key=+MP1 or aead_key=+MP1, then set up new keys.
+		Remove the master password (/FiSH.masterpassword remove) before you go back to a version
+		before 1.3: older versions cannot read the protected keys.
 
 == Contact sections, e.g. [#chan], [EFNet:#fish10] or [duude] ==
 
@@ -125,7 +177,8 @@ This file explains all settings and their implications in blow.ini.
 		Value: (the blowfish key)
 		Default: (no default)
 		If the value of this setting starts with +OK, the rest of the message will be decrypted using the hardcoded
-		blow.ini blowfish key. If it doesn't, it will be assumed that the key is deposited in plain text.
+		blow.ini blowfish key. If it starts with +MP1, it is protected with the master password.
+		Otherwise, it will be assumed that the key is deposited in plain text.
 
 	* Name: Alias
 		Value: a contact name on the same network (for example, #copyfrom)
@@ -152,27 +205,41 @@ This file explains all settings and their implications in blow.ini.
 		All holders of a shared key can read and create messages for that conversation. Use a new
 		key when the set of trusted participants changes or when a key may have been exposed.
 		FiSH looks up this setting directly. Aliases, legacy sections and DH1080 do not provision
-		it. NickTracker copies it to a contact's new nickname unless that nickname already has one. FiSH blocks outgoing messages for the configured contact if a nonempty key
+		it. NickTracker copies it to a contact's new nickname unless that nickname already has one. From ReefCrypt 1.3, the new nickname is not marked as verified. FiSH blocks outgoing messages for the configured contact if a nonempty key
 		is invalid. FiSH decrypts only authenticated AEAD messages for a configured contact and
 		marks them with aead_mark. Legacy ciphertext stays encrypted. Incoming plaintext, legacy
 		ciphertext and rejected frames are marked with aead_unauthenticated_mark, or dropped if
 		aead_drop_plaintext is 1. Senders and receivers need clocks within about 10 minutes of
 		each other, as older or newer messages are rejected.
-		AEAD v1 applies to regular PRIVMSG text. CTCP, CPRIVMSG and WALLCHOPS to AEAD contacts are blocked.
-		NOTICE and TOPIC retain their existing settings.
+		AEAD applies to messages, actions (/me) and, unless aead_notice is 0, notices. CTCP
+		requests, CPRIVMSG, CNOTICE and WALLCHOPS to AEAD contacts are blocked. Topics you set are encrypted too,
+		or refused if they are too long for the server. ReefCrypt before 1.3 cannot read them.
 		Use a native IRC TCP or TLS connection with FiSH loaded. If a configured target cannot be
 		matched to its network or spelling, FiSH blocks the send. See docs/fish-aead-v1.md.
 		In mIRC, select Set AEAD key in the FiSH menu or enter /FiSH.setaeadkey <contact> to open
 		a masked prompt. Generate AEAD key or /FiSH.genaeadkey <contact> creates a new random key,
 		stores it and shows it once in the active window (not logged) so you can share it.
+		From ReefCrypt 1.3, /FiSH.aeadsharekey <#channel> <nick> offers the key of a channel to a
+		contact in an encrypted private notice, and /FiSH.aeadrekey makes a new one. A key that
+		somebody offers is only written here after you accept it with /FiSH.aeadacceptkey.
 		Remove AEAD key or /FiSH.removeaeadkey <contact> removes only the AEAD key.
-		An all-zero key is rejected. Sending a NOTICE to an AEAD contact shows a warning, as
-		NOTICE is not AEAD-protected.
+		An all-zero key is rejected.
 		FiSH stores new AEAD keys as "+OK " followed by the key wrapped with the blow.ini key, the
 		same way it stores legacy keys. Existing entries with 64 raw hexadecimal characters are still
 		read. Unless the blow.ini key built into the DLL has been customized, this wrapping is only
 		obfuscation, so restrict file and backup access to your account and anyone you explicitly
 		trust to manage the key.
+
+	* Name: aead_verified
+		Value: written by ReefCrypt
+		Default: (not verified)
+		Marks the current aead_key as verified. Set by /FiSH.aeadverify <contact> confirm. Do not edit.
+
+	* Name: aead_verified_nick
+		Value: written by ReefCrypt
+		Default: (not set)
+		Shows that you confirmed the code for exactly this nick, which is needed to share channel keys.
+		From ReefCrypt 1.3. Older versions ignore it. Do not edit.
 
 	* Name: cbc
 		Value: 0 or 1
@@ -186,10 +253,18 @@ This file explains all settings and their implications in blow.ini.
 		Default: 1 if global mark_encrypted is non-empty, 0 otherwise
 		You can use mark_encrypted = 0 to turn off the crypt mark on incoming messages for this contact.
 
+	* Name: dh1080_cbc
+		Value: 0 or 1
+		Default: 1
+		Whether to offer CBC when you start a DH1080 key exchange with this contact. Set by the menu
+		entry "CBC key exchange".
+
 	* Name: encrypt_topic
 		Value: 0 or 1
 		Default: 0
 		Defines whether topics you set for this contact (which has to be a channel) will be encrypted or not.
+		This is for the blowfish key. A channel with an aead_key always encrypts its topics. If it
+		also has a blowfish key and this setting is 1, that key is used, with a local warning.
 
 	* Name: date
 		Value: DD/MM/YYYY

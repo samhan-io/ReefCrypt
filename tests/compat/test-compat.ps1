@@ -80,6 +80,7 @@ try {
     if ($OldReleases) {
         $current = Join-Path $temp.FullName 'current.txt'
         Invoke-Compat 'current generates a fixture' @('gen', $fish, $FishDir, $current)
+        Invoke-Compat 'current reads the current fixture' @('check', $fish, $FishDir, $current)
         foreach ($old in $OldReleases) {
             $old = (Resolve-Path -LiteralPath $old).Path
             $oldFish = Join-Path $old 'fish_10.dll'

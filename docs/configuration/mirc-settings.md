@@ -27,10 +27,12 @@ These variables are set by the script or by the ReefCrypt menu. They hold either
 | `%autoset_localip` | Set local IP after connecting | After connecting, set mIRC's local IP to your public IP. |
 | `%mark_outgoing` | Outgoing marker | Show a marker on your own messages in your window. |
 | `%mark_style` | Outgoing marker > After / Before / Bold nickname | 1 = after the message, 2 = before it, 3 = bold nickname. |
+| `%simple_menu` | Simple menu | Show the short [menu](../usage/commands.md#simple-menu). Off when not set. |
 | `%blow_ini` | (script) | Path to the `blow.ini` that ReefCrypt uses. Print it with `//echo %blow_ini`. |
 | `%FiSH_dll` | (script) | Quoted path to `fish_10.dll`. |
 
-Change the first four with the menu: *ReefCrypt > Preferences*.
+Change these, except `%blow_ini` and `%FiSH_dll`, with the menu: *ReefCrypt > Preferences*. The
+[simple menu](../usage/commands.md#simple-menu) only offers `%simple_menu`.
 
 ## Connections
 

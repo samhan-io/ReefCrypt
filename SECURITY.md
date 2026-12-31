@@ -33,7 +33,8 @@ targets and some other unusual lines did not use the key either.
 key for a name, or if a contact changed nick and its key could not be copied, ReefCrypt now blocks the message until you
 set a key or allow plain text there with `/FiSH.allowplain`.
 
-ReefCrypt still does not work on WebSocket connections (`ws:` and `wss:`). Everything there is sent in plain text.
+ReefCrypt does not encrypt on WebSocket connections (`ws:` and `wss:`). Since 1.3, it does not send messages for a
+contact with a key there. Before 1.3, everything there is sent in plain text.
 
 ### Keys Replaced by a Key Exchange (Before 1.2.1)
 

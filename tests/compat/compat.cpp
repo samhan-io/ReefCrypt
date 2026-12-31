@@ -28,6 +28,7 @@
 #include <cstring>
 #include <fstream>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 #include "fish-inject-engine.h"
@@ -338,12 +339,13 @@ long long FrameTimestamp(const std::string& a_frame)
 {
 	// 40 Base64url characters of header: 16-byte session, 6-byte big-endian timestamp, 8-byte counter.
 	static const std::string alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-	const size_t start = a_frame.find("+FISH-AEAD1 ");
-	if(start == std::string::npos || a_frame.size() < start + 12 + 40)
+	const size_t start = a_frame.find("+FISH-AEAD1");
+	const size_t encoded = start == std::string::npos ? start : a_frame.find(' ', start);
+	if(encoded == std::string::npos || a_frame.size() < encoded + 1 + 40)
 		return 0;
 	std::string header;
 	unsigned bits = 0, count = 0;
-	for(char c : a_frame.substr(start + 12, 40))
+	for(char c : a_frame.substr(encoded + 1, 40))
 	{
 		const size_t value = alphabet.find(c);
 		if(value == std::string::npos)
@@ -515,6 +517,8 @@ std::string PrepareMessageIni()
 	IniWrite(ini, "FiSH", "encrypt_notice", "1");
 	IniWrite(ini, "FiSH", "encrypt_action", "1");
 	IniWrite(ini, "FiSH", "enforce_max_key_length", "0");
+	// One line per message, as before 1.3, so that lines can be compared byte for byte.
+	IniWrite(ini, "FiSH", "split_long_messages", "0");
 	IniWrite(ini, "FiSH", "plain_prefix", "+p ");
 	IniWrite(ini, "#compat", "encrypt_topic", "1");
 	IniWrite(ini, (std::string(Network) + ":#compat").c_str(), "encrypt_topic", "1");
@@ -575,6 +579,29 @@ struct Writer
 		std::printf("SELF-CHECK FAIL %s: %s\n", a_what.c_str(), a_detail.c_str());
 	}
 };
+
+// Whether this fish_10.dll has AEAD notices and actions (1.3). Needs the AEAD key of #aead.
+bool SealsNotices()
+{
+	Returned("FiSH_WriteAeadKey10", std::string(Network) + " #aead " + s_aeadKeys[0]);
+	return EngineLine(true, Socket(Network), "NOTICE #aead :probe\r\n").find("+FISH-AEAD1N ") != std::string::npos;
+}
+
+// Whether this fish_10.dll has AEAD topics (1.3). Needs the AEAD key of #aead.
+bool SealsTopics()
+{
+	Returned("FiSH_WriteAeadKey10", std::string(Network) + " #aead " + s_aeadKeys[0]);
+	return EngineLine(true, Socket(Network), "TOPIC #aead :probe\r\n").find("+FISH-AEAD1T ") != std::string::npos;
+}
+
+// The AEAD key of the conversation with "Peer", marked as verified where the release can do that.
+void VerifiedPeer()
+{
+	const std::string contact = std::string(Network) + " Peer";
+	Returned("FiSH_WriteAeadKey10", contact + " " + s_aeadKeys[1]);
+	if(HasExport("FiSH_AeadVerifyMark"))
+		Returned("FiSH_AeadVerifyMark", contact + " " + Split(Returned("FiSH_AeadVerify", contact), ' ')[0]);
+}
 
 void GenerateMessages(Writer& a_writer)
 {
@@ -653,6 +680,54 @@ void GenerateMessages(Writer& a_writer)
 				a_writer.Record({"aead", id, kind, target.first, target.second, Hex(text.bytes), Hex(out), std::to_string(FrameTimestamp(out))});
 			}
 		}
+	}
+
+	// AEAD actions and notices (releases that have them).
+	if(SealsNotices())
+	{
+		for(const auto& text : texts)
+		{
+			if(!text.engine)
+				continue;
+			for(const std::string type : {"action", "anotice"})
+			{
+				const std::string out = EngineLine(true, Socket(Network), OutgoingLine(type == "action" ? "action" : "notice", "#aead", text.bytes));
+				const std::string id = "aead/" + type + "/#aead/" + text.id;
+				if(out.find(type == "action" ? "+FISH-AEAD1 " : "+FISH-AEAD1N ") == std::string::npos)
+					a_writer.Self(false, id, "no frame produced: " + Printable(out));
+				else if(out.find('\n') == out.size() - 1) // Longer texts are sent as several frames.
+					a_writer.Record({type, id, "#aead", s_aeadKeys[0], Hex(text.bytes), Hex(out), std::to_string(FrameTimestamp(out))});
+			}
+		}
+	}
+
+	// AEAD topics (releases that have them). A topic that does not fit in one line is refused.
+	if(SealsTopics())
+	{
+		for(const auto& text : texts)
+		{
+			if(!text.engine)
+				continue;
+			const std::string out = EngineLine(true, Socket(Network), OutgoingLine("topic", "#aead", text.bytes));
+			const std::string id = "aead/atopic/#aead/" + text.id;
+			if(out.find("+FISH-AEAD1T ") == std::string::npos)
+				a_writer.Self(text.bytes.size() > 200 && out.find(text.bytes) == std::string::npos, id, "no frame produced: " + Printable(out));
+			else
+				a_writer.Record({"atopic", id, "#aead", s_aeadKeys[0], Hex(text.bytes), Hex(out), std::to_string(FrameTimestamp(out))});
+		}
+	}
+
+	// The offer of a channel key (releases that have it), from "me" to the nick "Peer".
+	if(HasExport("FiSH_AeadShare_Offer"))
+	{
+		SealsNotices(); // Stores the key of #aead.
+		VerifiedPeer();
+		const std::string code = Split(Returned("FiSH_AeadVerify", std::string(Network) + " #aead"), ' ')[0];
+		const std::string offer = Returned("FiSH_AeadShare_Offer", "1 " + std::string(Network) + " Peer #aead " + code);
+		if(offer.compare(0, 19, "offer +FISH-AEAD1K ") != 0)
+			a_writer.Self(false, "aead/keyshare", "no offer produced: " + Printable(offer));
+		else
+			a_writer.Record({"keyshare", "aead/keyshare", code, Hex(offer.substr(6)), std::to_string(FrameTimestamp(offer))});
 	}
 
 	// DH1080: key pairs and the shared secret both sides must compute.
@@ -745,6 +820,11 @@ void GenerateIni(Writer& a_writer, const std::string& a_ini)
 		{
 			a_writer.Self(Returned("FiSH_WriteAeadKey10", std::string(entry.network) + " " + entry.contact + " " + entry.value) == "ok",
 				entry.contact, "FiSH_WriteAeadKey10 failed");
+			// Marked as verified, so that every release reads a key next to the marks of a later one.
+			const std::string target = std::string(entry.network) + " " + entry.contact;
+			if(HasExport("FiSH_AeadVerifyMark"))
+				a_writer.Self(Returned("FiSH_AeadVerifyMark", target + " " + Split(Returned("FiSH_AeadVerify", target), ' ')[0]) == "ok",
+					entry.contact, "FiSH_AeadVerifyMark failed");
 			// A frame sealed by this DLL under the stored key. A checker opens it with the key it
 			// reads from this blow.ini (a process never accepts frames of its own sessions).
 			const std::string out = EngineLine(true, Socket(entry.network), std::string("PRIVMSG ") + entry.contact + " :" + IniCheckText + "\r\n");
@@ -806,6 +886,29 @@ void CheckExport(const std::vector<std::string>& a_fields)
 	}
 }
 
+// With the default settings a long message may take several lines. Each must be a complete message
+// for a client that knows nothing about splitting, and together they must give the whole text.
+void CheckSplit(const Checker& a_checker, const std::string& a_id, const std::string& a_line, const std::string& a_key,
+	bool a_cbc, const std::string& a_text)
+{
+	IniWrite(a_checker.messageIni, "FiSH", "split_long_messages", "1");
+	std::istringstream sent(EngineLine(true, Socket(Network), a_line));
+	IniWrite(a_checker.messageIni, "FiSH", "split_long_messages", "0");
+	std::string joined, line;
+	while(std::getline(sent, line))
+	{
+		std::string payload = Payload(line);
+		const size_t start = payload.find("+OK ");
+		if(start == std::string::npos)
+			return Result(false, a_id + " send split", Printable(line));
+		payload.erase(0, start);
+		if(payload.back() == 0x01)
+			payload.pop_back();
+		joined += ExportDecrypt(a_key, a_cbc, payload);
+	}
+	Expect(a_id + " send split", joined, a_text);
+}
+
 void CheckLine(Checker& a_checker, const std::vector<std::string>& a_fields)
 {
 	const std::string& id = a_fields[1];
@@ -836,6 +939,8 @@ void CheckLine(Checker& a_checker, const std::vector<std::string>& a_fields)
 		const bool shaped = again.size() == out.size() && again.find("+OK *") != std::string::npos;
 		Result(shaped, id + " send shape", shaped ? std::string() : "got [" + Printable(again) + "]");
 	}
+	if(text.size() > 200)
+		CheckSplit(a_checker, id, OutgoingLine(kind, target, text), key, cbc, text);
 }
 
 // Open a recorded AEAD frame as the peer receives it. Frames older than a few minutes are
@@ -899,6 +1004,82 @@ void OpenParts(const std::string& a_what, const std::string& a_network, const st
 		Expect(a_what, text, a_text);
 	else
 		Result(false, a_what, "a part was not authenticated: " + Printable(text));
+}
+
+// Releases before 1.3 show an action as text with "* " in front, and a notice as ciphertext.
+void CheckActionOrNotice(Checker& a_checker, const std::vector<std::string>& a_fields)
+{
+	const std::string& id = a_fields[1];
+	if(!a_checker.hasAead)
+	{
+		NotApplicable(id, "this fish_10.dll has no AEAD support");
+		return;
+	}
+	SetIni(a_checker.referenceIni);
+	const bool current = SealsNotices();
+	const std::string text = Unhex(a_fields[4]), frame = Unhex(a_fields[5]), from = ":Peer!user@compat.test ";
+	const long long sealed = std::stoll(a_fields[6]);
+	if(std::llabs(static_cast<long long>(time(nullptr)) - sealed) > 300)
+		s_pinnedTime = sealed;
+	std::string expected;
+	if(a_fields[0] == "action")
+		expected = from + "PRIVMSG #aead :" + (current ? "\x01" "ACTION " + std::string(AeadMark) + text + "\x01\n" : AeadMark + ("\x02\x02* " + text) + "\n");
+	else
+		expected = current ? from + "NOTICE #aead :" + AeadMark + text + "\n" : "<unchanged>";
+	Expect(id + (current ? " open" : " on a release before 1.3"), EngineLine(false, Socket(Network), from + frame), expected);
+	s_pinnedTime = 0;
+}
+
+// A topic can be read at any time, so this needs no pinned clock: 1.3 shows it with its local date.
+// Older releases leave it as ciphertext.
+void CheckTopic(Checker& a_checker, const std::vector<std::string>& a_fields)
+{
+	const std::string& id = a_fields[1];
+	if(!a_checker.hasAead)
+	{
+		NotApplicable(id, "this fish_10.dll has no AEAD support");
+		return;
+	}
+	SetIni(a_checker.referenceIni);
+	const bool current = SealsTopics();
+	const std::string text = Unhex(a_fields[4]), frame = Unhex(a_fields[5]);
+	const time_t sealed = static_cast<time_t>(std::stoll(a_fields[6]));
+	tm local = {};
+	char date[32] = "";
+	localtime_s(&local, &sealed);
+	strftime(date, sizeof(date), "%Y-%m-%d %H:%M", &local);
+	const std::string payload = frame.substr(frame.find(" :") + 2), head = ":irc.compat.test 332 me #aead :";
+	Expect(id + (current ? " open" : " on a release before 1.3"), EngineLine(false, Socket(Network), head + payload),
+		current ? head + "[AEAD " + date + "] " + text + "\n" : "<unchanged>");
+	if(!current)
+		Expect(id + " as a change on a release before 1.3", EngineLine(false, Socket(Network), ":Peer!user@compat.test " + frame), "<unchanged>");
+}
+
+// A channel key that was offered must never look like text, and releases without the feature leave it
+// as ciphertext. 1.3 opens it but refuses it here, because it was sealed before this process started.
+void CheckKeyShare(Checker& a_checker, const std::vector<std::string>& a_fields)
+{
+	const std::string& id = a_fields[1];
+	if(!a_checker.hasAead)
+	{
+		NotApplicable(id, "this fish_10.dll has no AEAD support");
+		return;
+	}
+	SetIni(a_checker.referenceIni);
+	VerifiedPeer();
+	const long long sealed = std::stoll(a_fields[4]);
+	if(std::llabs(static_cast<long long>(time(nullptr)) - sealed) > 300)
+		s_pinnedTime = sealed;
+	const std::string text = Unhex(a_fields[3]);
+	for(const std::string target : {"NOTICE me :", "NOTICE #aead :"})
+		Expect(id + " " + target + " is left alone", EngineLine(false, Socket(Network), ":Peer!user@compat.test " + target + text), "<unchanged>");
+	if(HasExport("FiSH_AeadShare_Receive"))
+	{
+		Returned("FiSH_DelAeadKey10", std::string(Network) + " #aead");
+		const std::string answer = Returned("FiSH_AeadShare_Receive", "1 " + std::string(Network) + " Peer " + text);
+		Result(answer == "error old" || answer == "offered new first " + a_fields[2] + " #aead", id + " is authentic", Printable(answer));
+	}
+	s_pinnedTime = 0;
 }
 
 void CheckAead(Checker& a_checker, const std::vector<std::string>& a_fields, std::map<std::string, std::pair<std::string, long long>>& a_firstFrames)
@@ -1039,7 +1220,7 @@ void Check(const std::string& a_fixture)
 		const auto fields = Split(line, '\t');
 		const std::string& type = fields[0];
 		static const std::map<std::string, size_t> arity = {{"format", 2}, {"version", 2}, {"ecb", 5}, {"cbc", 5}, {"line", 8},
-			{"aead", 8}, {"dh", 7}, {"inikey", 5}, {"iniaead", 7}};
+			{"aead", 8}, {"action", 7}, {"anotice", 7}, {"atopic", 7}, {"keyshare", 5}, {"dh", 7}, {"inikey", 5}, {"iniaead", 7}};
 		const auto expected = arity.find(type);
 		if(expected == arity.end() || fields.size() != expected->second)
 		{
@@ -1060,6 +1241,12 @@ void Check(const std::string& a_fixture)
 			CheckLine(checker, fields);
 		else if(type == "aead")
 			CheckAead(checker, fields, firstFrames);
+		else if(type == "action" || type == "anotice")
+			CheckActionOrNotice(checker, fields);
+		else if(type == "atopic")
+			CheckTopic(checker, fields);
+		else if(type == "keyshare")
+			CheckKeyShare(checker, fields);
 		else if(type == "dh")
 			CheckDh(fields);
 		else if(!haveIni)

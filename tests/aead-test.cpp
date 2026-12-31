@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <set>
 #include <thread>
 #include <vector>
@@ -22,6 +23,7 @@ void SetSender(const Key& key, const std::array<unsigned char, 16>& session, std
 void UsePeer(std::size_t peer);
 void SetClock(std::int64_t now);
 std::size_t EpochCount(const Key& key);
+void SetTopicSalt(const std::optional<std::array<unsigned char, 16>>& salt);
 }
 
 namespace
@@ -139,6 +141,259 @@ void CheckGolden(const Key& key)
 	Require(!Open(key, nonCanonical, plaintext), "Noncanonical base64url accepted");
 	Require(!Open(key, canonical + "=", plaintext), "Padded base64url accepted");
 	Require(Open(key, canonical, plaintext) && plaintext == "OK!", "Canonical frame rejected after malformed equivalents");
+	test::SetClock(INT64_MIN);
+}
+
+std::array<unsigned char, 30> DecodeHeader(std::string_view frame, Kind kind = Kind::Message)
+{
+	std::string encoded(frame.substr(KindMarker(kind).size(), 40));
+	std::replace(encoded.begin(), encoded.end(), '-', '+');
+	std::replace(encoded.begin(), encoded.end(), '_', '/');
+	std::array<unsigned char, 30> header{};
+	Require(EVP_DecodeBlock(header.data(), reinterpret_cast<const unsigned char*>(encoded.data()), 40) == 30,
+		"Could not decode the test frame header");
+	return header;
+}
+
+// The vectors for actions and notices, computed independently of this implementation.
+void CheckKinds(const Key& key)
+{
+	test::SetClock(VectorTime);
+	const auto session = DecodeHex<16>("000102030405060708090a0b0c0d0e0f");
+	const std::string action = "+FISH-AEAD1 AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqZnTqLcJxsZ-1Q39ROqr_aYypboMoAz74IA";
+	const std::string notice = "+FISH-AEAD1N AAECAwQFBgcICQoLDA0ODwAAaVW5AAAAAAAAAAAqtJVX4CW1lTYzNjOTHsQFXwPnb8fl_hhNz2VqOw";
+	Key other = key;
+	other[9] ^= 0x20; // Counter 42 of this session was already used under the vector key.
+	std::string frame;
+	std::string opened;
+	SetPeerSender(key, session, 42);
+	Require(SealFromPeer(key, std::string(ActionPrefix) + "waves", frame) && frame == action, "The action vector differs");
+	SetPeerSender(key, session, 42);
+	test::UsePeer(SenderPeer);
+	Require(Seal(Kind::Notice, key, "FiSH AEAD v1", frame) && frame == notice, "The notice vector differs");
+	test::UsePeer(ReceiverPeer);
+	Require(!Open(key, action, opened) && !Open(Kind::Notice, key, notice, opened),
+		"Messages and notices do not share the replay window");
+
+	// Every kind opens only as itself. A rejected attempt does not use up the counter.
+	const Kind kinds[] = { Kind::Message, Kind::Notice, Kind::KeyShare };
+	for (const auto sealed : kinds)
+	{
+		test::UsePeer(SenderPeer);
+		Require(Seal(sealed, other, "kind", frame) && frame.starts_with(KindMarker(sealed)), "Could not seal a frame of each kind");
+		test::UsePeer(ReceiverPeer);
+		const auto payload = frame.substr(KindMarker(sealed).size());
+		for (const auto wrong : kinds)
+		{
+			if (wrong != sealed)
+				Require(!Open(wrong, other, frame, opened) && !Open(wrong, other, std::string(KindMarker(wrong)) + payload, opened),
+					"A frame opened as another kind");
+		}
+		Require(Open(sealed, other, frame, opened) && opened == "kind", "A frame did not open as its own kind");
+		Require(!Open(sealed, other, frame, opened), "A replayed frame of a kind was accepted");
+	}
+
+	// One session and one counter for all kinds.
+	std::array<std::string, 3> frames;
+	test::UsePeer(SenderPeer);
+	for (std::size_t i = 0; i < frames.size(); ++i)
+		Require(Seal(kinds[i], other, "shared", frames[i]), "Could not seal the counter fixtures");
+	test::UsePeer(ReceiverPeer);
+	const auto first = DecodeHeader(frames[0], kinds[0]);
+	for (std::size_t i = 1; i < frames.size(); ++i)
+	{
+		const auto header = DecodeHeader(frames[i], kinds[i]);
+		Require(std::equal(first.begin(), first.begin() + 22, header.begin()) && header.back() == first.back() + i,
+			"The kinds do not share one session and counter");
+	}
+
+	const std::size_t capacity = PlaintextCapacity(MaxFrameLength, Kind::Notice);
+	test::UsePeer(SenderPeer);
+	Require(Seal(Kind::Notice, other, std::string(capacity, 'x'), frame) && frame.size() <= MaxFrameLength, "The longest notice was rejected");
+	Require(!Seal(Kind::Notice, other, std::string(capacity + 1, 'x'), frame), "An oversized notice was sealed");
+	test::UsePeer(ReceiverPeer);
+	Require(Open(Kind::Notice, other, frame, opened) && opened.size() == capacity, "The longest notice did not open");
+	test::SetClock(INT64_MIN);
+}
+
+void CheckActionText()
+{
+	using namespace std::string_view_literals;
+	Require(ActionText("\x02\x02* waves"sv) == "waves"sv && ActionText("\x02\x02*  "sv) == " "sv, "An action was not recognised");
+	for (const auto text : { ""sv, "\x02"sv, "\x02\x02*"sv, "\x02\x02* "sv, "\x02\x02*waves"sv, "* waves"sv, "\x02* waves"sv,
+		" \x02\x02* waves"sv, "\x02\x02* wa\x01ves"sv, "\x02\x02* waves\x01"sv })
+		Require(ActionText(text).empty(), "An ordinary message was taken for an action");
+}
+
+// Changes one character of the payload that carries at least one used bit.
+std::string Altered(std::string frame, std::size_t position)
+{
+	frame[position] = frame[position] == 'A' ? 'B' : 'A';
+	return frame;
+}
+
+void CheckTopics(const Key& key)
+{
+	test::SetClock(VectorTime);
+	// Computed independently of this implementation.
+	const std::string vector = "+FISH-AEAD1T AAECAwQFBgcICQoLDA0ODwAAaVW5AMYz2rVPnsQgYx7Z5NgZXzpuQKVo1NFPa9phw0w";
+	std::string frame;
+	Topic topic;
+	test::SetTopicSalt(DecodeHex<16>("000102030405060708090a0b0c0d0e0f"));
+	Require(SealTopic(key, "FiSH AEAD v1", frame) && frame == vector, "The topic vector differs");
+	test::SetTopicSalt({});
+	// The server sends it back to the person who set it, and again to everybody who joins.
+	for (int i = 0; i < 2; ++i)
+		Require(OpenTopic(key, vector, i == 0, topic) && topic.text == "FiSH AEAD v1" && topic.timestamp == VectorTime
+			&& topic.date == TopicDate::Current, "The topic vector did not open");
+
+	std::string again;
+	Require(SealTopic(key, "FiSH AEAD v1", frame) && SealTopic(key, "FiSH AEAD v1", again) && frame != again
+		&& frame.substr(TopicMarker.size(), 21) != again.substr(TopicMarker.size(), 21), "Two topics share a salt");
+
+	Key wrongKey = key;
+	wrongKey[31] ^= 1;
+	topic = { "unchanged", 5, TopicDate::Old };
+	for (std::size_t i = TopicMarker.size(); i < vector.size() - 1; ++i)
+		Require(!OpenTopic(key, Altered(vector, i), false, topic), "A changed topic was accepted");
+	for (const auto& bad : { vector.substr(0, vector.size() - 4), vector + "AAAA", vector + " ", " " + vector, vector + "=",
+		std::string(TopicMarker), vector.substr(0, TopicMarker.size() + 51) })
+		Require(!OpenTopic(key, bad, false, topic), "A malformed topic was accepted");
+	Require(!OpenTopic(wrongKey, vector, false, topic) && topic.text == "unchanged" && topic.timestamp == 5 && topic.date == TopicDate::Old,
+		"A rejected topic changed the output");
+	Require(ERR_peek_error() == 0, "A rejected topic polluted the OpenSSL error queue");
+
+	// Topics and the other kinds never open as each other, not even with the other marker.
+	std::string opened;
+	std::int64_t timestamp = 0;
+	test::UsePeer(SenderPeer);
+	std::array<std::string, 3> frames;
+	const Kind kinds[] = { Kind::Message, Kind::Notice, Kind::KeyShare };
+	for (std::size_t i = 0; i < frames.size(); ++i)
+		Require(Seal(kinds[i], key, "FiSH AEAD v1", frames[i]), "Could not seal the kinds");
+	test::UsePeer(ReceiverPeer);
+	for (std::size_t i = 0; i < frames.size(); ++i)
+	{
+		const auto marker = KindMarker(kinds[i]);
+		const auto disguised = std::string(marker) + vector.substr(TopicMarker.size());
+		Require(!OpenTopic(key, frames[i], false, topic) && !OpenTopic(key, std::string(TopicMarker) + frames[i].substr(marker.size()), false, topic),
+			"Another kind opened as a topic");
+		Require(!Open(kinds[i], key, vector, opened) && !Open(kinds[i], key, disguised, opened), "A topic opened as another kind");
+		test::SetClock(VectorTime + 10000);
+		Require(!OpenOld(kinds[i], key, vector, opened, timestamp) && !OpenOld(kinds[i], key, disguised, opened, timestamp), "An old topic opened as another kind");
+		test::SetClock(VectorTime);
+	}
+
+	// Dates. Every case uses its own key, because the newest topic is remembered per key.
+	constexpr std::int64_t Window = FreshnessWindowSeconds;
+	Key dated = key;
+	const auto open = [&](std::int64_t sealed, bool live) {
+		test::SetClock(sealed);
+		Require(SealTopic(dated, "dated", frame), "Could not seal a dated topic");
+		test::SetClock(VectorTime);
+		Require(OpenTopic(dated, frame, live, topic) && topic.text == "dated" && topic.timestamp == sealed, "A dated topic did not open");
+		return topic.date;
+	};
+	const auto fresh = [&] { ++dated[0]; };
+	fresh();
+	Require(open(VectorTime - Window - 1, false) == TopicDate::Current, "An old topic is normal on join");
+	Require(open(VectorTime - Window - 1, true) == TopicDate::Old, "A stale live topic was not reported");
+	Require(open(VectorTime - Window, true) == TopicDate::Current, "The old edge of the window was refused");
+	Require(open(VectorTime + Window + 1, false) == TopicDate::Wrong, "A topic from the future was not reported");
+	Require(open(VectorTime + Window + 1, true) == TopicDate::Wrong, "A live topic from the future was not reported");
+	Require(open(VectorTime - Window, false) == TopicDate::Current, "A topic from the future counts as the newest");
+	Require(open(VectorTime + Window, true) == TopicDate::Current, "The new edge of the window was refused");
+	Require(open(VectorTime, false) == TopicDate::Old && open(VectorTime, true) == TopicDate::Old, "An older topic was not reported");
+	Require(open(VectorTime + Window, false) == TopicDate::Current, "The newest topic is not old");
+	fresh();
+	Require(open(VectorTime - 5, false) == TopicDate::Current, "The newest topic is remembered for another key");
+	test::UsePeer(SenderPeer);
+	Require(open(VectorTime - 9, false) == TopicDate::Current, "The newest topic is remembered in another process");
+	test::UsePeer(ReceiverPeer);
+	test::SetClock(-1);
+	Require(!SealTopic(dated, "no clock", again) && OpenTopic(dated, frame, false, topic) && topic.date == TopicDate::Wrong, "A topic was trusted without a usable clock");
+	test::SetClock(VectorTime);
+
+	// Limits. The table of the specification.
+	static_assert(TopicCapacity(160) == 72 && TopicCapacity(200) == 102 && TopicCapacity(300) == 177 && TopicCapacity(307) == 182
+		&& TopicCapacity(390) == 244 && TopicCapacity(0) == 0 && TopicCapacity(13) == 0 && TopicCapacity(63) == 0);
+	for (std::size_t limit = 65; limit <= MaxFrameLength; ++limit)
+	{
+		const std::size_t size = TopicCapacity(limit);
+		Require(size > 0 && SealTopic(key, std::string(size, 'x'), frame) && frame.size() <= limit, "The topic capacity exceeds the limit");
+		Require(OpenTopic(key, frame, false, topic) && topic.text == std::string(size, 'x'), "A topic at the limit did not open");
+		if (limit < MaxFrameLength)
+			Require(SealTopic(key, std::string(size + 1, 'x'), frame) && frame.size() > limit, "The topic capacity wastes space");
+	}
+	frame = "unchanged";
+	for (const auto& bad : { std::string(TopicCapacity(MaxFrameLength) + 1, 'x'), std::string(), std::string("a\0b", 3), std::string("a\rb"),
+		std::string("a\nb"), std::string("a\x01" "b") })
+		Require(!SealTopic(key, bad, frame) && frame == "unchanged", "An invalid topic was sealed");
+	test::SetClock(INT64_MIN);
+}
+
+void CheckOldFrames(const Key& baseKey)
+{
+	constexpr std::int64_t Window = FreshnessWindowSeconds;
+	Key key = baseKey;
+	key[7] ^= 0x44;
+	std::string frame;
+	std::string opened = "unchanged";
+	std::int64_t timestamp = 5;
+	for (const auto kind : { Kind::Message, Kind::Notice })
+	{
+		test::SetClock(VectorTime);
+		test::UsePeer(SenderPeer);
+		Require(Seal(kind, key, "played back", frame), "Could not seal an old frame");
+		test::UsePeer(ReceiverPeer);
+		const auto epochs = test::EpochCount(key);
+
+		// Fresh frames only open through Open, once. Neither do frames from the future.
+		for (const auto offset : { std::int64_t{0}, Window, -Window, -Window - 1, std::int64_t{-100000} })
+		{
+			test::SetClock(VectorTime + offset);
+			Require(!OpenOld(kind, key, frame, opened, timestamp), "A frame that is not old was opened as an old one");
+		}
+		test::SetClock(-1);
+		Require(!OpenOld(kind, key, frame, opened, timestamp) && opened == "unchanged" && timestamp == 5, "An old frame was opened without a usable clock");
+
+		test::SetClock(VectorTime + Window + 1);
+		for (int i = 0; i < 3; ++i)
+			Require(!Open(kind, key, frame, opened) && OpenOld(kind, key, frame, opened, timestamp) && opened == "played back" && timestamp == VectorTime,
+				"An old frame did not open again and again");
+		Require(test::EpochCount(key) == epochs, "An old frame changed the replay state");
+		opened = "unchanged";
+		timestamp = 5;
+		const auto other = kind == Kind::Message ? Kind::Notice : Kind::Message;
+		const auto payload = frame.substr(KindMarker(kind).size());
+		Require(!OpenOld(other, key, frame, opened, timestamp) && !OpenOld(other, key, std::string(KindMarker(other)) + payload, opened, timestamp),
+			"An old frame opened as another kind");
+		Require(!OpenOld(kind, key, Altered(frame, frame.size() - 8), opened, timestamp) && !OpenOld(kind, baseKey, frame, opened, timestamp), "An old frame that is not authentic was opened");
+		test::UsePeer(SenderPeer);
+		Require(!OpenOld(kind, key, frame, opened, timestamp) && opened == "unchanged" && timestamp == 5, "Our own old frame was opened as one from a peer");
+		test::UsePeer(ReceiverPeer);
+
+		// The counter was not used up: with the clock back, the frame opens exactly once.
+		test::SetClock(VectorTime);
+		Require(Open(kind, key, frame, opened) && !Open(kind, key, frame, opened) && !OpenOld(kind, key, frame, opened, timestamp), "An old frame affected the replay window");
+		opened = "unchanged";
+		timestamp = 5;
+	}
+	test::UsePeer(SenderPeer);
+	Require(Seal(Kind::KeyShare, key, "key", frame), "Could not seal a key frame");
+	test::UsePeer(ReceiverPeer);
+	test::SetClock(VectorTime + Window + 1);
+	Require(!OpenOld(Kind::KeyShare, key, frame, opened, timestamp), "An old key frame was opened");
+	// A key frame carries bytes, the others text. The marker is part of what is authenticated.
+	const std::string binary("\x01\0\r\n\xff", 5);
+	test::UsePeer(SenderPeer);
+	Require(!Seal(Kind::Message, key, binary, frame) && !Seal(Kind::Notice, key, binary, frame) && !Seal(Kind::KeyShare, key, "", frame)
+		&& !Seal(Kind::KeyShare, key, std::string(MaxPlaintextLength + 1, 'x'), frame) && Seal(Kind::KeyShare, key, binary, frame), "The content of key frames");
+	test::UsePeer(ReceiverPeer);
+	const std::string body = frame.substr(KindMarker(Kind::KeyShare).size());
+	Require(!Open(Kind::Message, key, frame, opened) && !Open(Kind::Message, key, std::string(Marker) + body, opened)
+		&& !Open(Kind::Notice, key, std::string(KindMarker(Kind::Notice)) + body, opened) && opened == "unchanged", "A key frame was opened as text");
+	Require(Open(Kind::KeyShare, key, frame, opened) && opened == binary && !Open(Kind::KeyShare, key, frame, opened), "A key frame opens once");
 	test::SetClock(INT64_MIN);
 }
 
@@ -311,17 +566,6 @@ void CheckConcurrent(const Key& key)
 	Require(accepted == 1, "Concurrent replay was accepted more or less than once");
 }
 
-std::array<unsigned char, 30> DecodeHeader(std::string_view frame)
-{
-	std::string encoded(frame.substr(Marker.size(), 40));
-	std::replace(encoded.begin(), encoded.end(), '-', '+');
-	std::replace(encoded.begin(), encoded.end(), '_', '/');
-	std::array<unsigned char, 30> header{};
-	Require(EVP_DecodeBlock(header.data(), reinterpret_cast<const unsigned char*>(encoded.data()), 40) == 30,
-		"Could not decode the test frame header");
-	return header;
-}
-
 std::array<unsigned char, 16> NumberedSession(unsigned char tag, std::uint32_t i)
 {
 	std::array<unsigned char, 16> session{};
@@ -432,6 +676,7 @@ void CheckUnavailableProvider(const Key& key)
 		provider(OSSL_PROVIDER_load(nullptr, "null"), OSSL_PROVIDER_unload);
 	Require(provider != nullptr, "Could not initialize the null provider in the isolated test process");
 	std::string frame = "unchanged";
+	Require(!SealTopic(key, "fail closed", frame) && frame == "unchanged", "A topic was sealed when the RNG was unavailable");
 	Require(!SealFromPeer(key, "fail closed", frame) && frame == "unchanged", "Seal returned output when the RNG was unavailable");
 	Require(ERR_peek_error() == 0, "RNG failure polluted an empty OpenSSL error queue");
 	ERR_raise(ERR_LIB_USER, 19);
@@ -478,6 +723,10 @@ int main(int argc, char** argv)
 	Require(GenerateKeyHex(generated) && generated.size() == 64 && ParseKey(generated, parsed)
 		&& GenerateKeyHex(generatedAgain) && generated != generatedAgain, "Generated keys are invalid or repeated");
 	CheckGolden(key);
+	CheckKinds(key);
+	CheckActionText();
+	CheckTopics(key);
+	CheckOldFrames(key);
 	CheckLimits(key);
 	CheckSplit(key);
 	CheckFreshness(key);

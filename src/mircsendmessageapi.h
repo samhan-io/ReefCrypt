@@ -42,7 +42,7 @@ public:
 
 			if (m_mappingHandle && ::GetLastError() == ERROR_ALREADY_EXISTS)
 			{
-				// already used by someone else, try next one
+				// already used by someone else, try next one. An open handle would keep the name in use:
 				::CloseHandle(m_mappingHandle);
 				m_mappingHandle = INVALID_HANDLE_VALUE;
 			}

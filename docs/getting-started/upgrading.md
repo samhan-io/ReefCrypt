@@ -52,6 +52,25 @@ Keep your `blow.ini`. See [Manual installation](manual-installation.md).
   [DH1080 key exchange](../usage/key-exchange.md#when-you-already-have-a-key).
 - Run `/fishdebug` to confirm that everything loaded.
 
+### From 1.2 to 1.3
+
+- Before you can share a channel key with a contact that you verified with 1.2, or accept one, compare
+  the code once more and type `/FiSH.aeadverify <nick> confirm`. The contact has to do the same for
+  you. Messages keep working without it. See [Share a channel key](../usage/sharing-keys.md).
+- After a nick change, the new nick gets the AEAD key, but is not marked as verified.
+- Notices to contacts with an AEAD key are encrypted, and AEAD channels encrypt their topics. Versions
+  1.1 and 1.2 cannot read them. For notices, [`aead_notice=0`](../configuration/blow-ini.md) keeps the
+  old behavior.
+- On WebSocket connections, messages for a contact with a key are not sent. See
+  [Known issues](../troubleshooting/known-issues.md).
+
+### Going back to an older version
+
+If you use a [master password](../usage/master-password.md), first remove it with
+`/FiSH.masterpassword remove`. Older versions cannot use protected keys, and versions 1.1.0 to 1.2.0 can then
+send messages in plain text after a nick change. See
+[Older versions](../usage/master-password.md#older-versions).
+
 ## Verify your download
 
 Every release includes a `SHA256SUMS.txt` file. Compare the SHA-256 hash of your download

@@ -53,7 +53,8 @@ to. If you connect with another address, you have to allow it again. Another ser
 network name cannot use it. If you reach several networks through one bouncer address, the bouncer can.
 If two connections begin within ten seconds, with the same nick and the same server name in the welcome
 message, ReefCrypt cannot tell them apart. The permission then does not work there until you connect
-again. Another server could cause this on purpose. Setting a key ends the permission. It is not possible
+again. Another server could cause this on purpose. Setting a key ends the permission. Setting, changing
+or removing the [master password](master-password.md) keeps it. It is not possible
 for a name that has an [AEAD key](aead.md) on any network. A permission for `@#chan` or `bob@server` is
 the one for `#chan` or `bob`.
 

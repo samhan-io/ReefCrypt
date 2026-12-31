@@ -71,5 +71,44 @@ int main(int argc, char** argv)
 		std::fputs("An ECB key longer than 56 bytes was accepted.\n", stderr);
 		return 1;
 	}
+
+	// A contact called "fish" can share the section [FiSH] with the settings, which must survive.
+	for(const wchar_t* noLegacy : {L"0", L"1"})
+	{
+		const std::pair<const wchar_t*, const wchar_t*> settings[] = {{L"no_legacy", noLegacy}, {L"mark_position", L"2"}, {L"plain_prefix", L"\"+q \""}, {L"encrypt_notice", L"1"}};
+		for(const auto& [name, value] : settings)
+			WritePrivateProfileStringW(L"FiSH", name, value, path);
+		CBlowIni options(path);
+		const auto intact = [&](const char* step, const std::string& contact) {
+			for(const auto& [name, value] : settings)
+			{
+				wchar_t stored[20] = {};
+				GetPrivateProfileStringW(L"FiSH", name, L"", stored, 20, path);
+				if(std::wstring(stored) != (value[0] == L'"' ? L"+q " : value))
+				{
+					std::fprintf(stderr, "%s [%s] changed the setting %ls.\n", step, contact.c_str(), name);
+					return false;
+				}
+			}
+			return true;
+		};
+		for(const std::string contact : {"fish", "FiSH", "FISH", "fish ", " fish"})
+		{
+			for(const std::string key : {"key", "cbc:key"})
+			{
+				if(!options.WriteBlowKey("network", contact, key) || options.GetBlowKey("network", contact, cbc) != "key" || !intact("Setting the key of", contact)
+					|| !options.DeleteBlowKey("network", contact) || !options.GetBlowKey("network", contact, cbc).empty() || !intact("Removing the key of", contact)
+					|| !options.DeleteBlowKey("network", contact) || !intact("Removing no key of", contact))
+				{
+					std::fprintf(stderr, "The contact [%s] with no_legacy=%ls.\n", contact.c_str(), noLegacy);
+					return 1;
+				}
+			}
+		}
+		// Nick changes copy a key to the new nick.
+		if(!options.WriteBlowKey("network", "before", std::string("key")) || options.WriteBlowAlias("network", "fish", "before", true) != CBlowIni::AliasWriteResult::Ok
+			|| !intact("Copying a key to", "fish") || !options.DeleteBlowKey("network", "fish") || !intact("Removing the copied key of", "fish"))
+			return 1;
+	}
 	return 0;
 }

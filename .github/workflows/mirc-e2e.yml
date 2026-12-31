@@ -6,6 +6,10 @@ name: mIRC end-to-end
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: Run only these scenarios, for example S16,S19
+        default: ''
   pull_request:
     paths:
       - .github/workflows/mirc-e2e.yml
@@ -54,10 +58,17 @@ jobs:
         shell: pwsh
         run: |
           $setup = Join-Path $env:RUNNER_TEMP 'mirc-setup.exe'
-          Invoke-WebRequest 'https://www.mirc.com/get.php' -OutFile $setup -MaximumRetryCount 3 -RetryIntervalSec 5
-          $sig = Get-AuthenticodeSignature $setup
-          "$($sig.Status) $($sig.SignerCertificate.Subject)"
-          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'mIRC') { throw 'The mIRC installer is not signed by mIRC.' }
+          # The site sometimes answers with something else than the installer.
+          $signed = $false
+          for ($try = 1; $try -le 3 -and -not $signed; $try++) {
+            if ($try -gt 1) { Start-Sleep -Seconds 15 }
+            Remove-Item $setup -ErrorAction Ignore
+            try { Invoke-WebRequest 'https://www.mirc.com/get.php' -OutFile $setup } catch { "Download ${try}: $_"; continue }
+            $sig = Get-AuthenticodeSignature $setup
+            "Download ${try}: $($sig.Status) $($sig.SignerCertificate.Subject)"
+            $signed = $sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'mIRC'
+          }
+          if (-not $signed) { throw 'The mIRC installer is not signed by mIRC.' }
           $p = Start-Process $setup -ArgumentList '/S', '/D=C:\mirc-e2e' -PassThru
           if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'The mIRC installer did not finish.' }
           "installer exit $($p.ExitCode), mIRC $((Get-Item C:\mirc-e2e\mirc.exe).VersionInfo.ProductVersion)"
@@ -80,8 +91,11 @@ jobs:
 
       - name: Run the scenarios
         shell: pwsh
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           $extra = if ($env:PEER_BUILD) { @{ PeerBuild = $env:PEER_BUILD } } else { @{} }
+          if ($env:ONLY) { $extra.Only = $env:ONLY -split ',' }
           ./tests/mirc/run-mirc-e2e.ps1 -Mirc C:\mirc-e2e -Build .\Release -Work (Join-Path $env:RUNNER_TEMP 'e2e') @extra
           exit $LASTEXITCODE
 

@@ -14,6 +14,7 @@ FISH_INJECT_EXTERN_C {
 #define FISH_INJECT_ENGINE_DLLNAME "fish_inject.dll"
 #define FISH_INJECT_ENGINE_REGISTER_FUNCTION "RegisterEngine"
 #define FISH_INJECT_ENGINE_UNREGISTER_FUNCTION "UnregisterEngine"
+#define FISH_INJECT_WEBSOCKET_FUNCTION "IsWebSocketConnection"
 
 typedef struct {
 	size_t version;
@@ -33,6 +34,8 @@ typedef struct {
 typedef const fish_inject_engine_t* (*Get_FiSH_Inject_Engine_Function)();
 typedef int (*Register_FiSH_Inject_Engine_Function)(const fish_inject_engine_t*);
 typedef int (*Unregister_FiSH_Inject_Engine_Function)(const fish_inject_engine_t*);
+/* Nonzero if the connection is IRC over WebSocket. A line that the engine changes is not sent there. */
+typedef int (*Is_WebSocket_Connection_Function)(HANDLE socket);
 
 #define FISH_INJECT_ENGINE_VERSION 2
 

@@ -5,6 +5,8 @@ repo_url: https://github.com/samhan-io/ReefCrypt
 repo_name: samhan-io/ReefCrypt
 edit_uri: edit/master/docs/
 docs_dir: docs
+exclude_docs: |
+  design/
 copyright: ReefCrypt, based on FiSH 10 by flakes
 
 theme:
@@ -79,10 +81,12 @@ nav:
       - Keys and modes: usage/keys-and-modes.md
       - DH1080 key exchange: usage/key-exchange.md
       - AEAD channels and queries: usage/aead.md
+      - Share a channel key: usage/sharing-keys.md
       - Topic encryption: usage/topics.md
       - Plaintext prefix: usage/plaintext-prefix.md
       - Multi-network keys: usage/multi-network.md
       - Nick changes: usage/nick-changes.md
+      - Master password: usage/master-password.md
       - Commands and menus: usage/commands.md
   - Configuration:
       - blow.ini reference: configuration/blow-ini.md
@@ -95,8 +99,10 @@ nav:
       - Getting help: troubleshooting/getting-help.md
   - Security:
       - Security model: security/model.md
+      - DH1080 specification: dh1080.md
       - AEAD v1 specification: fish-aead-v1.md
       - AEAD key exchange specification: fish-aead-keyx-v1.md
+      - Hybrid AEAD key exchange specification: fish-aead-keyx-v2.md
       - Reporting a vulnerability: security/reporting.md
   - Development:
       - Building from source: development/building.md

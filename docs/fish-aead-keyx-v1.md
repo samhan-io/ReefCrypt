@@ -18,7 +18,7 @@ These facts about ReefCrypt 1.1.3 (`master` at f7bdc00) constrain the wire forma
 - DH1080 runs entirely in the mIRC script over `NOTICE`. `/keyx` is an alias of `FiSH.DH1080_INIT` (`fish_10.mrc:261`). The initiator sends `DH1080_INIT <pub>` with an optional ` CBC` suffix (`fish_10.mrc:284`). The private key is kept in the script hash table `reefcrypt.fish.pending` for 120 seconds (`fish_10.mrc:281-283`) and handed back to the DLL as text (`fish_10.mrc:312,321`, `fish-main.cpp:972-1008`).
 - The incoming handler is `on ^*:NOTICE:DH1080_*:?:` (`fish_10.mrc:288`). It returns early unless the first word is exactly `DH1080_INIT` or `DH1080_FINISH` (`fish_10.mrc:289`) and checks the full line against `^DH1080_(?:INIT|FINISH) [A-Za-z0-9+\/]+(?: CBC)?\z` (`fish_10.mrc:291`). Any other notice falls through to mIRC's default display. A responder writes the derived key over any existing legacy key without asking (`fish_10.mrc:321-330`). Simultaneous initiation is resolved by sorted nick order (`fish_10.mrc:316`).
 - The DLL's incoming hook returns an unchanged line unless it contains `+OK `, `mcps `, `+FISH-AEAD1 ` or ` PRIVMSG ` (`fish-main.cpp:201-205`). A `NOTICE` without a legacy or AEAD marker is returned to mIRC untouched (`fish-main.cpp:276-278`).
-- Outgoing: a `NOTICE` is Blowfish-encrypted only when `encrypt_notice` is on (`fish-main.cpp:815-817`) and a legacy key exists. A `NOTICE` whose text starts with `DH` is never encrypted (`fish-main.cpp:875-877`). This prefix was shortened from `DH1080_` to `DH` in the 2023-07-08 FiSH 10 release precisely so that other `DH` handshakes pass (`NEWS:6`). Before the legacy path, `OnOutgoingAead` prints a warning for every `NOTICE` to an AEAD target, and then lets it through unchanged (`fish-main.cpp:651-670`).
+- Outgoing: a `NOTICE` is Blowfish-encrypted only when `encrypt_notice` is on (`fish-main.cpp:815-817`) and a legacy key exists. A `NOTICE` whose text starts with `DH` is never encrypted (`fish-main.cpp:875-877`; since 1.2.1 only if the first word also contains `_` and data follows, as in every message of this protocol). This prefix was shortened from `DH1080_` to `DH` in the 2023-07-08 FiSH 10 release precisely so that other `DH` handshakes pass (`NEWS:6`). Before the legacy path, `OnOutgoingAead` prints a warning for every `NOTICE` to an AEAD target, and then lets it through unchanged (`fish-main.cpp:651-670`).
 - AEAD keys are stored with `CBlowIni::SetAeadKey` in the `network:contact` section, or a hex-encoded `:aead:` section for targets containing `[`, `]` or `~` (`blowini.cpp:56-70`). They are wrapped with the blow.ini key (`blowini.cpp:512-522`). Malformed and all-zero keys are rejected (`blowini.cpp:505-507`). The network name passes through `AeadNetworkName` (`fish-main.cpp:47-58`). The script uses `$network` for AEAD commands (`fish_10.mrc:158-174`), not the raw `NETWORK` token used for legacy keys (`fish_10.mrc:55-68`).
 - NickTracker copies a contact's AEAD key to the new nick unless the new nick already has one (`fish_10.mrc:351`, `fish-main.cpp:1090-1113`).
 
@@ -240,7 +240,8 @@ New messages, as seen by each kind of receiver:
 /FiSH.aeadaccept [nick]              accept a pending request (a key already exists, or the policy is ask)
 /FiSH.aeaddecline [nick]             decline it, sends ABORT declined
 /FiSH.aeadcancel [nick]              cancel a running exchange
-/FiSH.aeadverify [target] [confirm]  show the verification code of the stored AEAD key, or mark it verified
+/FiSH.aeadverify [target] [confirm [code]]
+                                     show the verification code of the stored AEAD key, or mark it verified
 /FiSH.verify                         alias of /FiSH.aeadverify
 ```
 
@@ -248,7 +249,9 @@ The same actions are in the menu under *ReefCrypt > AEAD*.
 
 ### Verified mark
 
-A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> confirm` stores `aead_verified` in the section of the contact: the first 8 bytes, in lowercase hexadecimal, of HKDF-SHA-256 with IKM equal to the key, an empty salt and info equal to `"FiSH-AEAD1 verified"`. The mark counts only while it matches the stored key, so replacing the key invalidates it even when an older version did the replacing. Writing or removing the key also removes the mark. A nick change copies it together with the key. While the key of a private contact is unverified, the script shows one reminder per contact and connection.
+A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> confirm` stores `aead_verified` in the section of the contact: the first 8 bytes, in lowercase hexadecimal, of HKDF-SHA-256 with IKM equal to the key, an empty salt and info equal to `"FiSH-AEAD1 verified"`. The mark counts only while it matches the stored key, so replacing the key invalidates it even when an older version did the replacing. Writing or removing the key also removes the mark. Up to version 1.2, a nick change copied it together with the key. Since 1.3 it does not, because a server can invent a nick change. The key can change between the comparison and the confirmation, and a server can choose that moment. The confirmation therefore names a code: the one in the question of the menu, the one that the user types, or the one that was last shown for this contact on this connection. An implementation MUST mark nothing if the stored key has another code, and MUST compare and write the marks without letting another writer in between. After an exchange that replaces a key whose code was shown, `confirm` without a code does not count until the user has asked for the new code. Changing or removing the key, a disconnect and locking the keys forget the shown code. While the key of a private contact is unverified, the script shows one reminder per contact and connection.
+
+Since 1.3, `confirm` also stores `aead_verified_nick`: the same calculation with info equal to `"FiSH-AEAD1 verified nick "` followed by the nick, with the letters A to Z in lowercase. Sharing a channel key needs this item, because an `aead_verified` of an older version may be a copy. Older versions ignore it and never copy it. Example: the key `e189247eb15d06a5fa25b7179c0f9a182d7737f0675e54147b50adc00d7e0965` and the nick `Bob[` give `6166a0df5d1eef85`.
 
 `blow.ini` options in `[FiSH]`:
 
@@ -257,7 +260,7 @@ A new key, exchanged or set by hand, is unverified. `/FiSH.aeadverify <target> c
 | `aead_keyx_accept` | `auto`, `ask`, `off` | `auto` | Responder policy, see [Accept policy](#accept-policy). |
 | `aead_keyx_timeout` | 30 to 600 | 180 | Seconds before a running exchange expires. Mainly for tests. |
 
-The only per-contact item is `aead_verified`.
+The only per-contact items are `aead_verified` and, since 1.3, `aead_verified_nick`.
 
 ## Test vectors
 

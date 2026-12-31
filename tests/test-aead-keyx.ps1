@@ -15,7 +15,7 @@ try {
     # The key exchange engine with its test hooks, and the blow.ini code for the verified mark.
     & cl.exe /nologo /EHsc /std:c++20 /W4 /DUNICODE /D_UNICODE /DFISH_AEAD_KX_TEST /Fe:aead-keyx-test.exe `
         "/I$repo\include" "/I$repo\fish_10\src" "/I$repo\src" `
-        "$PSScriptRoot\aead-keyx-test.cpp" "$repo\fish_10\src\aead_keyx.cpp" "$repo\fish_10\src\blowini.cpp" `
+        "$PSScriptRoot\aead-keyx-test.cpp" "$repo\fish_10\src\aead_keyx.cpp" "$repo\fish_10\src\blowini.cpp" "$repo\fish_10\src\blowini_master.cpp" "$repo\fish_10\src\master.cpp" `
         "$repo\fish_10\src\util.cpp" "$repo\fish_10\src\blowfish.cpp" /link "/LIBPATH:$repo\lib" libcrypto.lib wininet.lib
     if ($LASTEXITCODE -ne 0) {
         throw 'The key exchange test did not compile.'
