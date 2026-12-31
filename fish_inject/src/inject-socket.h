@@ -57,6 +57,8 @@ protected:
 	bool m_registering; // the last lines were an IRC registration
 	bool m_socks5; // the SOCKS5 greeting was sent, the last request was not
 	bool m_midLine; // mIRC received the start of a line that is not complete
+	bool m_skipLine; // the current line from the server is too long and is not passed on
+	bool m_skipReported;
 	size_t m_unknownLines; // lines so far that are not commands
 	std::string m_undecided; // the incomplete line or proxy request
 

@@ -743,9 +743,10 @@ static bool IsExactCiphertext(std::string_view a_text)
 
 
 // While the keys are locked, ciphertext from a contact that has one is shown as it is, with a mark.
-// Everything else follows the usual rules, which treat stored keys as unreadable then.
+// Everything else follows the usual rules, which treat stored keys as unreadable then. a_aead: this counts
+// as an AEAD conversation, whatever keys the contacts have.
 static char* OnIncomingLocked(const CBlowIni& a_ini, const std::string& a_network, const std::vector<std::string>& a_contacts,
-	const std::string& a_head, std::string_view a_message)
+	const std::string& a_head, std::string_view a_message, bool a_aead = false)
 {
 	constexpr std::string_view ActionStart = "\x01""ACTION ";
 	// mIRC also shows "action".
@@ -756,8 +757,11 @@ static char* OnIncomingLocked(const CBlowIni& a_ini, const std::string& a_networ
 		|| std::none_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
 			return !l_contact.empty() && a_ini.IsKeyLocked(a_network, l_contact); }))
 		return nullptr;
-	if(!IsExactCiphertext(l_text) && std::any_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
-			return !l_contact.empty() && a_ini.HasAeadKeyForTarget(l_contact); }))
+	// 0x01 can only be the end of an action. mIRC also shows what follows it.
+	const auto l_behind = a_message.substr(l_text.size());
+	const bool l_exact = IsExactCiphertext(l_text) && (l_behind.empty() || (!l_action.empty() && l_behind == "\x01"));
+	if(!l_exact && (a_aead || std::any_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
+			return !l_contact.empty() && a_ini.HasAeadKeyForTarget(l_contact); })))
 		return nullptr;
 	return CopyIrcLine(a_head + std::string(l_action) + "[LOCKED] " + std::string(a_message) + "\n");
 }
@@ -1314,7 +1318,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 	// The script explains why it cannot take an offered key now.
 	const bool l_keyNotice = l_cmd_type == CMD_NOTICE && IsKeyNotice(l_message);
 	if(char* l_locked = l_keyNotice ? nullptr : OnIncomingLocked(*l_ini, l_networkName, {l_ircTarget, l_contact, l_aeadContact},
-		l_tag + l_line.substr(0, l_msgPos) + l_leading, l_message))
+		l_tag + l_line.substr(0, l_msgPos) + l_leading, l_message, l_tooManyTargets))
 	{
 		ar_result = Incoming::Marked;
 		return l_locked;
@@ -1789,6 +1793,15 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 	if(!a_ini.GetBool(L"aead_notice", true) || ((l_plainNotice || l_cnotice) && l_text.front() == 0x01))
 	{
 		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
+		if(l_text.find('\r') != std::string_view::npos)
+		{
+			// The injector asks once more for the part in front of the CR, unless this line is changed.
+			const std::string l_line = std::string(a_line) + "\r\n";
+			char* const l_legacy = OnOutgoingLegacy(a_socket, l_line.data(), l_line.size());
+			if(l_legacy)
+				EchoToMirc(LegacyWarning);
+			return l_legacy;
+		}
 		EchoToMirc(LegacyWarning);
 		return nullptr;
 	}

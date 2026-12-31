@@ -1,6 +1,7 @@
 #include "inject-main.h"
 #include "inject-socket.h"
 #include <algorithm>
+#include <set>
 #include <vector>
 
 
@@ -9,7 +10,7 @@ CSocketInfo::CSocketInfo(SOCKET s, const PInjectEngines& engines) :
 	m_engines(engines),
 	m_state(MSCK_INITIALIZING),
 	m_ssl(false), m_usedSTARTTLS(false),
-	m_firstLine(true), m_longLine(false), m_registering(false), m_socks5(false), m_midLine(false), m_unknownLines(0),
+	m_firstLine(true), m_longLine(false), m_registering(false), m_socks5(false), m_midLine(false), m_skipLine(false), m_skipReported(false), m_unknownLines(0),
 	m_webSocketOpen(false), m_webSocketBroken(false),
 	m_linesSent(0), m_linesReceived(0),
 	m_linesEncrypted(0), m_linesDecrypted(0)
@@ -314,28 +315,63 @@ std::string CSocketInfo::ProcessOutgoingCommand(const std::string& a_command)
 }
 
 
-// Whether a command has a text behind its target, with or without a colon.
-static bool HasText(const std::string& line)
+// Where the text of a command starts: ":" or the first word behind the target. Without a text, npos.
+// ar_head is everything in front of the text, without spaces at its end, or empty if there is no target.
+static size_t FindText(const std::string& line, std::string& ar_head)
 {
+	ar_head.clear();
 	const size_t command = FindCommand(line);
 	if (command == std::string::npos)
-		return false;
-	if (line.find(" :", command) != std::string::npos)
-		return true;
-	size_t word = command;
-	for (int i = 0; i < 2 && word != std::string::npos; ++i)
-		word = line.find_first_not_of(" \r\n", line.find(' ', word));
-	return word != std::string::npos;
+		return std::string::npos;
+	const auto next = [&line](size_t word) { return line.find_first_not_of(" \r\n", line.find(' ', word)); };
+	const size_t target = next(command);
+	if (target == std::string::npos)
+		return target;
+	size_t text = next(target);
+	// The C commands name a channel between the nick and the text.
+	if (text != std::string::npos && line[text] != ':' && (_strnicmp(line.c_str() + command, "CPRIVMSG ", 9) == 0 || _strnicmp(line.c_str() + command, "CNOTICE ", 8) == 0))
+		text = next(text);
+	ar_head = line.substr(0, text);
+	ar_head.erase(ar_head.find_last_not_of(" \r\n") + 1);
+	return text;
 }
 
 
-// Many servers also end a line at a lone CR, so other commands can follow it. Each command is read
-// without what follows, because the names behind the CR are not its recipients. But if the message of a
-// command is encrypted or blocked, everything behind it belongs to the message. This is decided for
-// each recipient: the others get their own command only, and what follows is then sent once.
+// Whether text behind a CR is a command of its own. Any other word is text that somebody wrote.
+static bool StartsWithCommand(const std::string& line)
+{
+	const size_t start = FindCommand(line);
+	if (start == std::string::npos)
+		return false;
+	const std::string word = line.substr(start, line.find_first_of(" \r\n", start) - start);
+	for (const char* known : {"PRIVMSG", "NOTICE", "TOPIC", "CPRIVMSG", "CNOTICE", "SATOPIC", "WALLCHOPS", "WALLHOPS", "WALLVOICES"})
+	{
+		if (_stricmp(word.c_str(), known) == 0)
+			return true;
+	}
+	for (const char* known : {"JOIN", "PART", "QUIT", "NICK", "MODE", "KICK", "INVITE", "WHO", "WHOIS", "WHOWAS", "NAMES", "LIST", "AWAY", "ISON", "USERHOST",
+		"PING", "PONG", "PASS", "USER", "CAP", "AUTHENTICATE", "OPER", "MONITOR", "WATCH", "TAGMSG"})
+	{
+		if (word == known)
+			return true;
+	}
+	return false;
+}
+
+
+// Many servers also end a line at a lone CR, so other commands can follow it. The names behind the CR are
+// not recipients of the command in front. But if text for a recipient is encrypted or blocked, everything
+// behind the CR belongs to that text. The others get their own command only, and what follows is sent once.
+//
+// A command that comes back unchanged does not prove that its recipient has no key: there may be no text,
+// or a text that is never encrypted, such as a CTCP request or a key exchange. So the engines first get
+// the command with all that follows. If that changes nothing either, and its text does not start like any
+// other text, they get what follows as a text of its own. Only a recipient for whom both stay as they are
+// is open.
 std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 {
 	std::string result;
+	std::set<std::string> open; // Commands with a recipient that were already found to be open.
 	for (size_t start = 0; start < a_line.size();)
 	{
 		const size_t cr = a_line.find('\r', start);
@@ -349,7 +385,15 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 			result += command;
 			continue;
 		}
+		// The first text or command behind the CR.
+		const size_t next = std::min(a_line.find_first_not_of(" \r\n", start), a_line.size());
+		const bool textFollows = next < a_line.size() && !StartsWithCommand(a_line.substr(next, a_line.find('\r', next) - next));
+
 		auto recipients = SplitRecipients(command);
+		std::string list;
+		// A list without a text: what follows can be the text for some of its names.
+		if (recipients.empty() && textFollows && FindText(command, list) == std::string::npos)
+			recipients = SplitRecipients(list + " \r");
 		if (recipients.empty())
 			recipients.push_back(command);
 
@@ -357,33 +401,53 @@ std::string CSocketInfo::ProcessOutgoingLine(const std::string& a_line)
 		bool modified = false, more = false;
 		for (const std::string& recipient : recipients)
 		{
-			std::string processed = ProcessOutgoingCommand(recipient);
-			if (processed == recipient)
+			std::string head;
+			const size_t text = FindText(recipient, head);
+			const bool known = open.contains(head);
+			if (text != std::string::npos && !known)
 			{
-				// A server that only knows LF must not read the next recipient as part of this text.
-				if (recipients.size() > 1)
-					processed += '\n';
-			}
-			else
-			{
-				modified = true;
-				if (HasText(recipient))
+				std::string whole = recipient + a_line.substr(start);
+				// A text of one word needs no colon, but with the rest it does.
+				if (recipient[text] != ':' && recipient.find_first_not_of(" \r", recipient.find_first_of(" \r", text)) == std::string::npos)
+					whole.insert(text, 1, ':');
+				const std::string processed = ProcessOutgoingCommand(whole);
+				if (processed != whole)
 				{
-					// Blocked: the rest would be blocked too, with the same error once more.
-					if (processed.empty())
-						continue;
-					std::string rest = recipient + a_line.substr(start);
-					// A text of one word needs no colon, but with the rest it does.
-					if (recipient.find(" :", FindCommand(recipient)) == std::string::npos)
-						rest.insert(recipient.rfind(' ', recipient.find_last_not_of(" \r")) + 1, 1, ':');
-					// The engine leaves a line with the plaintext prefix and a CR as it is.
-					const std::string whole = ProcessOutgoingCommand(rest);
-					if (whole != rest)
-					{
-						sent += whole;
-						continue;
-					}
+					modified = true;
+					sent += processed; // Nothing if it is blocked.
+					continue;
 				}
+			}
+
+			std::string processed = ProcessOutgoingCommand(recipient);
+			const bool changed = processed != recipient;
+			modified |= changed;
+			if (changed && processed.empty() && (text != std::string::npos || textFollows))
+				continue;
+
+			// The plaintext prefix is removed, so the line gets shorter. Then the user wants plain text.
+			const bool plain = changed && processed.find_last_not_of("\r\n") < recipient.find_last_not_of("\r\n");
+			const size_t first = text == std::string::npos ? text : text + (recipient[text] == ':');
+			const bool ordinary = first < recipient.size() && isalnum(static_cast<unsigned char>(recipient[first])) && recipient.compare(first, 2, "DH") != 0;
+			// A server that only knows LF must not read what follows as part of this text.
+			if (!changed && recipients.size() > 1)
+				processed += '\n';
+			if (!known && !plain && !changed && ordinary)
+				open.insert(head);
+			else if (!known && !plain && !head.empty() && textFollows)
+			{
+				// The space keeps the text from looking like one that is never encrypted.
+				const std::string probe = head + " : " + a_line.substr(next);
+				const std::string answer = ProcessOutgoingCommand(probe);
+				if (answer != probe)
+				{
+					modified = true;
+					if (!processed.empty() && processed.back() != '\n')
+						processed += '\n';
+					sent += processed + answer;
+					continue;
+				}
+				open.insert(head);
 			}
 			sent += processed;
 			more = true;
@@ -592,6 +656,7 @@ bool CSocketInfo::OnSending(bool a_ssl, const char* a_data, size_t a_len)
 		// What arrived in plain text must not appear on the encrypted connection.
 		m_receivingBuffer.clear();
 		m_receivedBuffer.clear();
+		m_skipLine = false;
 		m_sendingBuffer.clear();
 	}
 
@@ -657,13 +722,23 @@ void CSocketInfo::OnReceiving(bool a_ssl, const char* a_data, size_t a_len)
 		a_len -= l_rest;
 	}
 
+	if (m_skipLine)
+	{
+		const char* const l_end = std::find(a_data, a_data + a_len, '\n');
+		if (l_end == a_data + a_len)
+			return;
+		m_skipLine = false;
+		a_len -= l_end + 1 - a_data;
+		a_data = l_end + 1;
+	}
+
+	size_t l_start = 0;
+	std::string::size_type l_pos = m_receivingBuffer.size(); // No LF in front of this.
 	m_receivingBuffer.append(a_data, a_len);
 
-	std::string::size_type l_pos;
-	while((l_pos = m_receivingBuffer.find("\n")) != std::string::npos)
+	for (; (l_pos = m_receivingBuffer.find('\n', l_pos)) != std::string::npos; l_start = ++l_pos)
 	{
-		std::string l_line = m_receivingBuffer.substr(0, l_pos + 1);
-		m_receivingBuffer.erase(0, l_pos + 1);
+		std::string l_line = m_receivingBuffer.substr(l_start, l_pos + 1 - l_start);
 
 		INJECT_DEBUG_MSG(l_line);
 
@@ -678,6 +753,18 @@ void CSocketInfo::OnReceiving(bool a_ssl, const char* a_data, size_t a_len)
 		}
 
 		m_receivedBuffer += l_line;
+	}
+	m_receivingBuffer.erase(0, l_start);
+
+	// Far more than any line, with all its tags. Without the check by the engine, no part of it may reach mIRC.
+	constexpr size_t MAX_LINE = 1024 * 1024;
+	if (m_receivingBuffer.size() > MAX_LINE)
+	{
+		m_receivingBuffer = {};
+		m_skipLine = true;
+		if (!m_skipReported)
+			m_receivedBuffer += ":ReefCrypt NOTICE * :*** ReefCrypt: the server sent a line of more than 1 MiB. It is not shown.\r\n";
+		m_skipReported = true;
 	}
 }
 

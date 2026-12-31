@@ -1869,6 +1869,26 @@ static void TestLines()
 			CheckEqual(Receive(l_from + l_head + l_text), l_from + l_head + "[UNAUTHENTICATED] " + l_text + "\n", "text behind a marker, [" + l_text + "]");
 		CheckEqual(Receive(":srv 332 me #aead :" + l_text), ":srv 332 me #aead :[UNAUTHENTICATED] " + l_text + "\n", "a topic behind a marker, [" + l_text + "]");
 	}
+	// 0x01 only ends an action, and nothing follows it.
+	for(const std::string& l_cipher : {l_ecb, l_cbc, l_frame})
+	{
+		for(const std::string l_behind : {"\x01", "\x01 [AEAD] fake", "\x01[AEAD] fake\x01"})
+		{
+			for(const std::string l_head : {"PRIVMSG #aead :", "NOTICE #aead :", "PRIVMSG me :"})
+				CheckEqual(Receive(l_from + l_head + l_cipher + l_behind), l_from + l_head + "[UNAUTHENTICATED] " + l_cipher + l_behind + "\n", "text behind 0x01");
+			CheckEqual(Receive(":srv 332 me #aead :" + l_cipher + l_behind), ":srv 332 me #aead :[UNAUTHENTICATED] " + l_cipher + l_behind + "\n", "a topic with text behind 0x01");
+			if(l_behind.size() > 1)
+				CheckEqual(Receive(l_from + "PRIVMSG #aead :\x01""ACTION " + l_cipher + l_behind), l_from + "PRIVMSG #aead :\x01""ACTION [UNAUTHENTICATED] " + l_cipher + l_behind + "\n", "an action with text behind 0x01");
+		}
+		CheckEqual(Receive(l_from + "PRIVMSG #aead :\x01""ACTION " + l_cipher + "\x01"), l_from + "PRIVMSG #aead :\x01""ACTION [LOCKED] " + l_cipher + "\x01\n", "an encrypted action");
+	}
+	// Lines with more names than are looked up count as lines of an AEAD conversation.
+	std::string l_many = "#ecb";
+	for(int i = 0; i < 25; ++i)
+		l_many += ",n" + std::to_string(i);
+	CheckEqual(Receive(":Carl!u@h PRIVMSG " + l_many + " :+OK this is fake"), ":Carl!u@h PRIVMSG " + l_many + " :[UNAUTHENTICATED] +OK this is fake\n", "text behind a marker to many names");
+	CheckEqual(Receive(l_from + "PRIVMSG " + l_many + " :+OK this is fake"), l_from + "PRIVMSG " + l_many + " :[UNAUTHENTICATED] +OK this is fake\n", "text behind a marker to many names, from a contact with a key");
+	CheckEqual(Receive(l_from + "PRIVMSG " + l_many + " :" + l_ecb), l_from + "PRIVMSG " + l_many + " :[LOCKED] " + l_ecb + "\n", "ciphertext to many names");
 	for(const std::string& l_text : std::vector<std::string>{l_ecb + " [12:34:56]", l_cbc + " 2026-12-31 12:34"})
 		CheckEqual(Receive(l_from + "PRIVMSG #aead :" + l_text), l_from + "PRIVMSG #aead :[LOCKED] " + l_text + "\n", "a time behind ciphertext");
 	// Contacts without an AEAD key keep the wider rule.

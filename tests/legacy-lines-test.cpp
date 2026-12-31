@@ -890,6 +890,132 @@ static void TestListBeforeCr()
 		Check(l_wire.empty() == Contains(l_line, "#aead") && !Contains(l_wire, "SECRET"), "text behind a CR without a colon: " + l_line + " -> " + l_wire);
 	}
 	CheckSent(l_irc, "PRIVMSG #two hi\rmore words", "PRIVMSG #two :", "k", false, "himore words");
+	// No text in front of the CR: the engine leaves the command as it is, but its recipient has a key.
+	for(const std::string l_text : {"", "  ", " \r"})
+	{
+		CheckSent(l_irc, "PRIVMSG #two :" + l_text + "\rsecret", "PRIVMSG #two :", "k", false, l_text.substr(0, l_text.find('\r')) + "secret");
+		CheckSent(l_irc, "PRIVMSG #cbc :" + l_text + "\rsecret", "PRIVMSG #cbc :", "k", true, l_text.substr(0, l_text.find('\r')) + "secret");
+		for(const std::string l_head : {"PRIVMSG #aead :", "TOPIC #aead :"})
+		{
+			s_echoes.clear();
+			Check(l_irc.Send(l_head + l_text + "\rSECRET").empty() && s_echoes.size() == 1, "blocked with one error: " + l_head + l_text);
+		}
+	}
+	// Texts that are never encrypted, no text, and no colon. What follows is a text of its own.
+	const std::string l_public(181, 'A');
+	for(const std::string& l_first : std::vector<std::string>{"PRIVMSG #two :\x01VERSION\x01", "PRIVMSG #two :\x01""ACTION waves\x01", "PRIVMSG #two :\x01""ACTION \x01", "NOTICE bob :\x01PING 1\x01", "NOTICE bob :DH1080_INIT " + l_public + " CBC",
+		"NOTICE bob :DHx_ abc", "PRIVMSG #two", "PRIVMSG #two ", "NOTICE bob", "TOPIC #two", "TOPIC #two :", "PRIVMSG #two :+p", "PRIVMSG #two :+p ", "@a=b :me  PRIVMSG  #two  :\x01VERSION\x01"})
+	{
+		s_echoes.clear();
+		l_wire = l_irc.Send(l_first + "\rSECRET words");
+		Check(!Contains(l_wire, "SECRET") && Contains(l_wire, " :+OK ") && s_echoes.empty(), "text behind " + l_first + " -> " + l_wire);
+		if(l_first.ends_with('\x01') || Contains(l_first, "DH"))
+			Check(l_wire.starts_with(l_first + "\r\n"), "that text itself is not changed: " + l_wire);
+		// A command there is a command, for its own recipients. Behind an empty text it belongs to the text.
+		if(l_first == "TOPIC #two :")
+			continue;
+		l_wire = l_irc.Send(l_first + "\rPRIVMSG #two :SECRET");
+		Check(!Contains(l_wire, "SECRET") && Contains(l_wire, "PRIVMSG #two :+OK "), "a command behind " + l_first + " -> " + l_wire);
+	}
+	for(const std::string& l_first : std::vector<std::string>{"PRIVMSG al :\x01VERSION\x01", "NOTICE al :\x01PING 1\x01", "NOTICE al :DH1080_INIT " + l_public, "NOTICE al :", "NOTICE al", "PRIVMSG al :", "PRIVMSG al", "TOPIC #aead", "TOPIC #aead :", "PRIVMSG al :+p", "WALLCHOPS #aead", "CPRIVMSG al #aead", "CNOTICE al #aead :"})
+	{
+		s_echoes.clear();
+		l_wire = l_irc.Send(l_first + "\rSECRET words");
+		Check(!Contains(l_wire, "SECRET") && std::set<std::string>(s_echoes.begin(), s_echoes.end()).size() == s_echoes.size(), "text behind " + l_first + ", no message twice -> " + l_wire);
+	}
+	for(const std::string l_first : {"PRIVMSG Nobody :", "PRIVMSG Nobody", "PRIVMSG Nobody :\x01VERSION\x01", "NOTICE a,b :", "TOPIC #x :", "PRIVMSG", "PRIVMSG :", "JOIN #two", "QUIT :bye"})
+		Check(Unchanged(l_irc, l_first + "\rtext and more"), "nothing changes without a key: " + l_first);
+
+	// A list without a text: the name without a key gets nothing of what is for the others.
+	for(const std::string l_list : {"#two,Nobody", "Nobody,#two", "Nobody,al,bob"})
+	{
+		l_wire = l_irc.Send("PRIVMSG " + l_list + "\rwords\rPRIVMSG bob :SECRET");
+		Check(!Contains(l_wire, "SECRET") && !Contains(l_wire, "Nobody : words"), "a list without a text: " + l_list + " -> " + l_wire);
+	}
+
+	// Whatever the rule of 1.2.1 encrypts or blocks does not leave in plain text either. It dropped all that
+	// follows a blocked command, so a later command, with the text behind it, is also compared alone.
+	const std::function<std::string(const std::string&)> l_rule121 = [&](const std::string& a_line) -> std::string {
+		const auto l_second = [](const std::string& a_text) {
+			const size_t l_cr = a_text.find('\r');
+			return l_cr == std::string::npos || l_cr + 1 == a_text.size() || a_text[l_cr + 1] == '\n' ? std::string::npos : l_cr + 1;
+		};
+		std::string l_before, l_rest = a_line;
+		for(size_t l_pos; (l_pos = l_second(l_rest)) != std::string::npos && l_pos <= l_rest.find(" :", std::min(FindCommand(l_rest), l_rest.size())); l_rest.erase(0, l_pos))
+			l_before += l_rule121(l_rest.substr(0, l_pos));
+		if(!l_before.empty())
+			return l_before + l_rule121(l_rest);
+		// The old injector split the list of recipients in front of a text.
+		const size_t l_command = std::min(FindCommand(a_line), a_line.size()), l_name = std::min(a_line.find_first_not_of(' ', a_line.find(' ', l_command)), a_line.size());
+		const size_t l_end = a_line.find(' ', l_name), l_text = a_line.find_first_not_of(' ', l_end);
+		const bool l_message = !_strnicmp(a_line.c_str() + l_command, "PRIVMSG ", 8) || !_strnicmp(a_line.c_str() + l_command, "NOTICE ", 7);
+		if(l_message && l_text != std::string::npos && a_line.find(',', l_name) < l_end)
+		{
+			std::string l_lines;
+			for(const auto& l_target : SplitTargets(a_line.substr(l_name, l_end - l_name)))
+				l_lines += l_target.empty() ? "" : l_rule121(a_line.substr(0, l_name) + l_target + " " + a_line.substr(l_text));
+			return l_lines;
+		}
+		if(char* l_answer = g_engine_export.OnOutgoingIRCLine(reinterpret_cast<HANDLE>(73), a_line.c_str(), a_line.size()))
+		{
+			const std::string l_result = l_answer;
+			g_engine_export.FreeString(l_answer);
+			return l_result;
+		}
+		const size_t l_pos = l_second(a_line);
+		return l_pos == std::string::npos ? a_line : l_rule121(a_line.substr(0, l_pos)) + l_rule121(a_line.substr(l_pos));
+	};
+	std::mt19937 l_dice(121);
+	const auto l_any = [&](const std::vector<std::string>& a_list) { return a_list[l_dice() % a_list.size()]; };
+	size_t l_kept = 0;
+	for(int i = 0; i < 20000 && s_failures < 20; ++i)
+	{
+		std::vector<std::string> l_pieces(1 + l_dice() % 4);
+		std::vector<bool> l_text(l_pieces.size());
+		std::string l_line;
+		for(size_t k = 0; k < l_pieces.size(); ++k)
+		{
+			const std::string l_token = "tok" + std::to_string(k);
+			std::string& l_piece = l_pieces[k];
+			l_text[k] = k && l_dice() % 3 == 0;
+			if(l_text[k])
+				l_piece = l_any({"", " ", ":", "\x01"}) + l_token + " words";
+			else
+				l_piece = l_any({"", "", " ", "@a=b "}) + l_any({"PRIVMSG", "NOTICE", "TOPIC", "privmsg", "WALLCHOPS", "PRIVMSG"}) + " " + l_any({"#two", "#cbc", "bob", "#aead", "al", "#open", "carol", "@#two", "", "carol,#two", "#two,carol", "al,carol,bob"})
+					+ l_any({" :", " :", " ", "  :", " "}) + l_any({"", " ", "+p ", "+p", "\x01""ACTION ", "\x01""ACTION \x01", "\x01VERSION\x01", "DH1080_INIT " + l_public, l_token, l_token, l_token + " words", "\x01" + l_token + "\x01", "DHx_ " + l_token, "+p " + l_token});
+			l_line += (k ? l_any({"\r", "\r", "\r\r", "\r "}) : "") + l_piece;
+		}
+		const std::string l_old = l_rule121(l_line + "\r\n"), l_new = l_irc.Send(l_line);
+		for(size_t k = 0; k < l_pieces.size(); ++k)
+		{
+			const std::string l_token = "tok" + std::to_string(k);
+			if(!Contains(l_line, l_token) || Contains(l_old, l_token))
+				continue;
+			++l_kept;
+			if(!Contains(l_new, l_token))
+				continue;
+			size_t l_owner = k;
+			while(l_owner && l_text[l_owner])
+				--l_owner;
+			std::string l_alone;
+			for(size_t j = l_owner; j <= k; ++j)
+				l_alone += (j > l_owner ? "\r" : "") + l_pieces[j];
+			Check(Contains(l_rule121(l_alone + "\r\n"), l_token), "1.2.1 kept " + l_token + ": " + l_line + "\n -> " + l_new);
+		}
+		s_echoes.clear();
+	}
+	Check(l_kept > 5000, "enough random texts are for a recipient with a key: " + std::to_string(l_kept));
+
+	// Many commands in one line, each with the same recipient, do not take long.
+	for(const std::string l_first : {"PRIVMSG #open :text", "PRIVMSG #open :"})
+	{
+		std::string l_long = l_first;
+		for(int i = 0; i < 2000; ++i)
+			l_long += "\r" + l_first;
+		const auto l_start = std::chrono::steady_clock::now();
+		Check(Unchanged(l_irc, l_long), "many commands");
+		std::printf("2000 commands: %lld ms\n", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - l_start).count()));
+	}
 
 	// Random lines against a simple model of what has to arrive.
 	std::mt19937 l_random(20261231);
@@ -907,11 +1033,12 @@ static void TestListBeforeCr()
 			for(int j = l_topic ? 0 : l_random() % 4; j >= 0; --j)
 				l_command.targets.push_back(l_topic ? l_pick({"#two", "#cbc", "#aead", "#open"}) : l_pick({"#two", "#cbc", "#aead", "bob", "al", "#open", "carol", "dave"}));
 			l_command.plain = !l_topic && l_random() % 4 == 0;
-			l_command.text = "text" + std::to_string(k);
+			// Also nothing, spaces, and the plaintext prefix alone, which is a text like any other.
+			l_command.text = l_command.plain || k + 1 == l_commands.size() || l_random() % 3 ? "text" + std::to_string(k) : l_pick({"", "  ", "+p"});
 			std::string l_targets;
 			for(const auto& l_target : l_command.targets)
 				l_targets += (l_targets.empty() ? "" : ",") + l_target;
-			const bool l_colon = l_command.plain || l_random() % 4;
+			const bool l_colon = l_command.plain || l_command.text.empty() || l_command.text[0] == ' ' || l_random() % 4;
 			l_command.raw = l_command.name + " " + l_targets + (l_colon ? " :" : " ") + (l_command.plain ? "+p " : "") + l_command.text;
 		}
 		std::string l_line;
@@ -1793,6 +1920,44 @@ static void TestWebSocket()
 }
 
 
+// A line without an end must not fill the memory, and no part of it may reach mIRC.
+static void TestEndlessLine()
+{
+	Connection l_irc(74);
+	const std::string l_normal = ":a!u@h PRIVMSG me :hello\r\n";
+	const std::string l_block(4096, 'x');
+	const auto l_long = [&](size_t a_bytes) {
+		std::string l_shown = l_irc.ReceiveRaw(":a!u@h PRIVMSG me :");
+		for(size_t l_sent = 0; l_sent < a_bytes; l_sent += l_block.size())
+			l_shown += l_irc.ReceiveRaw(l_block);
+		return l_shown;
+	};
+	Check(l_long(1000 * 1000).empty(), "a line below the limit waits for its end");
+	std::string l_shown = l_irc.ReceiveRaw("\r\n");
+	while(!l_shown.ends_with('\n'))
+	{
+		const std::string l_part = l_irc.ReceiveRaw("");
+		if(l_part.empty())
+			break;
+		l_shown += l_part;
+	}
+	Check(l_shown.size() > 1000 * 1000 && l_shown.starts_with(":a!u@h PRIVMSG me :xxx") && l_shown.ends_with("x\r\n"), "a line below the limit is complete");
+
+	l_shown = l_long(3 * 1024 * 1024);
+	Check(l_shown.starts_with(":ReefCrypt NOTICE * :") && std::count(l_shown.begin(), l_shown.end(), '\n') == 1 && !Contains(l_shown, "xxx"), "one message for a line above the limit: " + l_shown.substr(0, 200));
+	Check(l_irc.ReceiveRaw(":a!u@h PRIVMSG me :rest").empty(), "the rest is not shown");
+	Check(l_irc.ReceiveRaw(" of it\r\n" + l_normal + ":a!u@h PRIV") == l_normal, "the next line is shown");
+	Check(l_irc.ReceiveRaw("MSG me :split\r\n") == ":a!u@h PRIVMSG me :split\r\n", "a split line behind it is shown");
+	Check(l_long(2 * 1024 * 1024).empty(), "no second message");
+	Check(l_irc.ReceiveRaw("\n").empty() && l_irc.ReceiveRaw(l_normal) == l_normal, "a second long line ends as well");
+	// The end can come one byte at a time.
+	std::string l_bytes;
+	for(const char l_char : l_normal + l_normal)
+		l_bytes += l_irc.ReceiveRaw(std::string(1, l_char));
+	Check(l_bytes == l_normal + l_normal, "lines that arrive byte by byte");
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -1839,6 +2004,7 @@ int wmain(int argc, wchar_t** argv)
 	TestServerReport();
 	TestCommandAfterCr();
 	TestListBeforeCr();
+	TestEndlessLine();
 	TestCodePage();
 	TestEmptySection();
 	TestOddTargets();

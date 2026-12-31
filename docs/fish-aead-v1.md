@@ -145,7 +145,7 @@ A client displays more than well-formed lines, and a line that the receiver does
 - text without a colon;
 - `NOTICE` without a source, shown as a notice from the server, and `NOTICE` without a target, shown as a private notice;
 - a CR anywhere in the line, which mIRC removes, and a NUL, after which it ignores the rest of the line;
-- a line that ends with LF only, or that is longer than 512 bytes;
+- a line that ends with LF only, or that is longer than 512 bytes (ReefCrypt discards a line without an end after 1 MiB, with a local message);
 - private messages to `+nick`, `@nick`, or a list that contains the nick;
 - CTCP `ACTION` in any case, and CTCP `SOUND file text`, which mIRC shows as the action `text`. ReefCrypt shows the latter as the action `[UNAUTHENTICATED] file text` and no sound is played.
 
