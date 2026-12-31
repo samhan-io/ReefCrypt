@@ -138,7 +138,7 @@ The format is public: [docs/fish-aead-v1.md](docs/fish-aead-v1.md).
   channel. The others enter it with `/FiSH.setaeadkey #channel`. From version 1.3, the key can be
   sent in a private chat, see below.
 
-New in version 1.3:
+New in version 1.3, which is available as a [release candidate](https://github.com/samhan-io/ReefCrypt/releases) for testing:
 
 * `/me`, notices and channel topics are encrypted with AEAD too. Notices and topics need 1.3 on
   both sides. `aead_notice=0` restores the notices of version 1.2.
