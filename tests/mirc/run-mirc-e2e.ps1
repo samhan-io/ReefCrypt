@@ -2343,10 +2343,12 @@ try {
         Set-Verified $A $peer
         $hex, $code = -split (New-AeadKey $A $chan)
         $from = @(Get-Events $B).Count
+        # The text goes to the active window, and another one can be active a moment later.
+        [void](Invoke-Mc $A '/window -a "Status Window"')
         [void](Expect-Share 'the offer is sent' $A "/FiSH.aeadsharekey $chan $peer" $A "offered $peer $chan")
         $shown = Wait-Event $B $from 'NOTICE Alice .*\+FISH-AEAD1K '
         if ($shown -match '\+FISH-AEAD1K [A-Za-z0-9_-]+' -and $shown -notmatch '\[AEAD\]') { Report PASS 'the older version shows ciphertext' } else { Report FAIL "the older version shows '$shown'" }
-        if (Test-Shown $A '*need ReefCrypt 1.3 or later*') { Report PASS 'the sender is told which version is needed' } else { Report FAIL 'the sender is not told which version is needed' }
+        if (Wait-Until { [int](Invoke-Mc $A '$fline(Status Window,*need ReefCrypt 1.3 or later*,0)' -Eval) -ge 1 } 5) { Report PASS 'the sender is told which version is needed' } else { Report FAIL 'the sender is not told which version is needed' }
         if ((Get-Code $A $chan) -like "$code *") { Report PASS 'the key of alice is unchanged' } else { Report FAIL 'the key of alice changed' }
         Test-NoKeyLeak
         [void](Clear-QueryKeys)
