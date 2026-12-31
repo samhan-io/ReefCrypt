@@ -82,7 +82,8 @@ Blowfish part shows `~` in their place, unless the contact also has an AEAD key.
 
 ## Menu
 
-Right-click a status window, channel, query or nick, and open **ReefCrypt**. Entries that
+Right-click a status window, channel, query or nick, and open **ReefCrypt**. In a query, the menu is always
+for the contact of that window. Before version 1.3, a click on a nick in the text opened it for that nick. Entries that
 need a target only appear when there is a valid one.
 
 The menu described below is the full one, shown by default.

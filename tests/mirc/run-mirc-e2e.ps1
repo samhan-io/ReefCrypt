@@ -1193,12 +1193,17 @@ try {
         [IO.File]::WriteAllText($probe, "menu query {`r`n  ~Probe " + $say + ':set %e2e.menu ' + $say + "`r`n}`r`n")
         [void](Invoke-Mc $A "/load -rs $probe")
         1..60 | ForEach-Object { [void](Invoke-Mc $A "/echo $peer Alice Alice Alice Alice Alice Alice") }
+        $context = 'hotlink'
         $contact = 'Start AEAD key exchange', 'Verify AEAD key', 'Show the key', 'Remove the key'
         foreach ($mode in 'default', 'On', 'Off') {
             if ($mode -ne 'default') { [void](Invoke-Mc $A "/set %simple_menu $mode") }
+            # The last time, the click is not on a nick.
+            if ($mode -eq 'Off') { [void](Invoke-Mc $A "/clear $peer"); $context = '(?!hotlink)' }
             $all = [E2EWin]::PopupMenu([uint32]$A.Pid, '~')
             if ($null -eq $all) { Report SKIP "menu ($mode): the mIRC window could not be right-clicked (needs an unlocked desktop)"; continue }
-            Write-Host "menu for: $($all -like '~Probe*'), chosen: $(Invoke-Mc $A '%e2e.menu' -Eval)"
+            $probed = "$($all -like '~Probe*')"; $chosen = Invoke-Mc $A '%e2e.menu' -Eval
+            if ($probed -match ";context=$context" -and $probed -ceq "~Probe $chosen") { Report PASS "the click opened the intended menu: $chosen" }
+            else { Report FAIL "the click opened another menu: '$probed', chosen '$chosen'" }
             $menu = @($all | Where-Object { $_ -like 'ReefCrypt*' } | ForEach-Object { $_ -replace '^ReefCrypt( > )?', '' } | Where-Object { $_ })
             if ($mode -eq 'On') {
                 $want = @('Start AEAD key exchange', 'Start key exchange with an older client', 'Verify AEAD key', 'Mark AEAD key as verified', 'Show the key', 'Remove the key',

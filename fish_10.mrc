@@ -1802,6 +1802,8 @@ alias -l fish10.update.done {
 alias -l fish10.menu.target {
   if ($menu == nicklist) return $1
   if ($menu == channel) return $chan
+  ; After a click on a nick in the text, $1 is that nick, also the own one, and not the contact.
+  if ($menu == query) && ($menucontext == hotlink) && ($query($active)) return $active
   if ($menu == query) return $fish10.context($1)
 }
 
