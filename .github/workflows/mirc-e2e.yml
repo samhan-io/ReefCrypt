@@ -6,6 +6,10 @@ name: mIRC end-to-end
 
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: Run only these scenarios, for example S16,S19
+        default: ''
   pull_request:
     paths:
       - .github/workflows/mirc-e2e.yml
@@ -87,8 +91,11 @@ jobs:
 
       - name: Run the scenarios
         shell: pwsh
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           $extra = if ($env:PEER_BUILD) { @{ PeerBuild = $env:PEER_BUILD } } else { @{} }
+          if ($env:ONLY) { $extra.Only = $env:ONLY -split ',' }
           ./tests/mirc/run-mirc-e2e.ps1 -Mirc C:\mirc-e2e -Build .\Release -Work (Join-Path $env:RUNNER_TEMP 'e2e') @extra
           exit $LASTEXITCODE
 

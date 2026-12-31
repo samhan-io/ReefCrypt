@@ -31,7 +31,8 @@ and never stores or publishes a mIRC file.
 
 Parameters: `-PeerBuild` (build used by Bob, default `-Build`), `-Port` (local IRC
 server port, default 16667), `-Work` (work directory, default a new temp folder),
-`-KeepWork` (keep an automatically created work directory after a passing run).
+`-KeepWork` (keep an automatically created work directory after a passing run),
+`-Only S16,S19` (run only these scenarios).
 
 The script prints one `PASS`, `FAIL` or `SKIP` line per check and a summary, and exits
 with 1 if any check failed. After a failure the work directory is kept; look at

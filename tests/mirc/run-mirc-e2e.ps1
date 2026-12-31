@@ -26,6 +26,9 @@ TCP port of the local IRC server (default 16667).
 .PARAMETER Work
 Work directory. Default: a new folder under the temp directory. It is deleted after a
 fully passing run when it was created automatically, otherwise it is kept for diagnosis.
+
+.PARAMETER Only
+Run only these scenarios, for example S16,S19. A complete run is needed before a release.
 #>
 [CmdletBinding()]
 param(
@@ -34,7 +37,8 @@ param(
     [string]$PeerBuild,
     [int]$Port = 16667,
     [string]$Work,
-    [switch]$KeepWork
+    [switch]$KeepWork,
+    [string[]]$Only
 )
 
 $ErrorActionPreference = 'Stop'
@@ -389,6 +393,7 @@ function Check-Leaks {
 }
 
 function Scenario([string]$Name, [scriptblock]$Body) {
+    if ($Only -and ($Name -split ' ')[0] -notin $Only) { return }
     $script:Sc = $Name
     $script:Markers.Clear()
     Write-Host "`n== $Name" -ForegroundColor Cyan
@@ -1180,11 +1185,16 @@ try {
         # The menu of a query window, as mIRC builds it.
         [void](Invoke-Mc $A "/query $peer")
         [void](Invoke-Mc $A "/window -a $peer")
+        # The menu itself reports for which contact mIRC opened it.
+        $probe = Join-Path $A.Dir 'menuprobe.mrc'
+        [IO.File]::WriteAllText($probe, 'menu query {' + "`r`n" + '  Probe target= $+ $1 $+ ; active= $+ $active $+ ; me= $+ $me:noop' + "`r`n}`r`n")
+        [void](Invoke-Mc $A "/load -rs $probe")
         $contact = 'Start AEAD key exchange', 'Verify AEAD key', 'Show the key', 'Remove the key'
         foreach ($mode in 'default', 'On', 'Off') {
             if ($mode -ne 'default') { [void](Invoke-Mc $A "/set %simple_menu $mode") }
             $all = [E2EWin]::PopupMenu([uint32]$A.Pid)
             if ($null -eq $all) { Report SKIP "menu ($mode): the mIRC window could not be right-clicked (needs an unlocked desktop)"; continue }
+            Write-Host "menu for: $($all -like 'Probe*')"
             $menu = @($all | Where-Object { $_ -like 'ReefCrypt*' } | ForEach-Object { $_ -replace '^ReefCrypt( > )?', '' } | Where-Object { $_ })
             if ($mode -eq 'On') {
                 $want = @('Start AEAD key exchange', 'Start key exchange with an older client', 'Verify AEAD key', 'Mark AEAD key as verified', 'Show the key', 'Remove the key',
@@ -1204,6 +1214,7 @@ try {
             }
         }
         [void](Invoke-Mc $A '/unset %simple_menu')
+        [void](Invoke-Mc $A '/unload -rs menuprobe.mrc')
         [void](Clear-QueryKeys)
     }
     # ---- 20
