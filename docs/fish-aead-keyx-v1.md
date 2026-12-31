@@ -58,7 +58,7 @@ SP        = %x20                     ; exactly one
 
 - Base64url is the alphabet already used by AEAD v1 (`aead.cpp:35`, `fish-aead-v1.md:25`). Receivers MUST reject padding, whitespace, non-canonical trailing bits, any character outside the alphabet, a second space, leading or trailing text, a lower-case or unknown token, and lines longer than 128 bytes of text.
 - The token starts with `DH` so that every ReefCrypt and FiSH 10 build since 2023-07-08 sends it unencrypted even with `encrypt_notice` on and a legacy key for the peer (`fish-main.cpp:875-877`). It does not start with `DH1080_`, so no existing DH1080 handler treats it as DH1080 (`fish_10.mrc:288-289`).
-- A sender MUST NOT send these messages as `PRIVMSG`, CTCP or `CNOTICE`. A receiver MUST ignore them unless they arrive as a private `NOTICE` from a nick other than its own (`fish10.dh.peer.valid`, `fish_10.mrc:245-250`). This also drops IRCv3 `echo-message` copies of its own notices.
+- A sender MUST NOT send these messages as `PRIVMSG` or CTCP. A client may send the `NOTICE` as `CNOTICE`, which arrives as a `NOTICE`. A receiver MUST ignore them unless they arrive as a private `NOTICE` from a nick other than its own (`fish10.dh.peer.valid`, `fish_10.mrc:245-250`). This also drops IRCv3 `echo-message` copies of its own notices.
 
 ### Binary bodies
 

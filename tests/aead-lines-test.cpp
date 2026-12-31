@@ -142,7 +142,19 @@ static void TestActions()
 
 	for(const std::string l_text : {"\x01""ACTION \x01", "\x01""ACTION\x01", "\x01""ACTION waves", "\x01""ACTION a\x01""b\x01", "\x01""VERSION\x01", "\x01""ACTIONS x\x01", "\x01"})
 		CheckDropped(l_head + l_text, "unsupported IRC message format.");
-	CheckDropped("CPRIVMSG Alice #aead :" + Action("waves"), "unsupported IRC message format.");
+	// mIRC sends these for an operator who shares a channel with the contact. They arrive as an ordinary message.
+	for(const std::string l_cHead : {"CPRIVMSG Alice #open :", "CPRIVMSG Alice #aead :", "cprivmsg  Alice  &open  :", "@label=1 CPRIVMSG Alice #open :"})
+	for(const std::string l_text : {std::string("two words"), std::string("+p secret"), Action("waves")})
+	{
+		const auto l_wire = Send(l_cHead + l_text);
+		Check(l_wire.starts_with(l_cHead + "+FISH-AEAD1 ") && Lines(l_wire).size() == 1, l_cHead + " is sealed: " + l_wire);
+		const std::string l_shown = l_text.front() == '\x01' ? "\x01""ACTION [AEAD] waves\x01" : "[AEAD] " + l_text;
+		CheckEqual(Receive(s_from + "PRIVMSG me :" + Lines(l_wire)[0].substr(l_cHead.size())), s_from + "PRIVMSG me :" + l_shown + "\n", l_cHead + " is read");
+	}
+	Check(Send("CPRIVMSG Alice #open word").starts_with("CPRIVMSG Alice #open :+FISH-AEAD1 "), "CPRIVMSG without a colon");
+	for(const std::string l_line : {"CPRIVMSG Alice :secret words", "CPRIVMSG Alice secret :words", "CPRIVMSG Alice secret", "CPRIVMSG Alice #open", "CPRIVMSG Alice #open two words", "CPRIVMSG #open,Alice #open :secret", "CPRIVMSG :Alice #open :secret", "CPRIVMSG Alice #open :\x01VERSION\x01"})
+		CheckDropped(l_line, "unsupported IRC message format.");
+	CheckDropped("CPRIVMSG Mallet #open :secret", "does not match the key.");
 	CheckDropped("PRIVMSG Mallet :" + Action("waves"), "does not match the key.");
 
 	// Long actions become several complete ones.
@@ -226,8 +238,14 @@ static void TestNotices()
 	CheckDropped("NOTICE #aead two words", "notice not sent: unsupported IRC message format.");
 	CheckDropped("NOTICE Mallet :text", "notice blocked because the network or target spelling does not match the key.");
 	CheckDropped("NOTICE #broken :text", "notice could not be encrypted.");
-	CheckDropped("CNOTICE Alice #open :text", "notice not sent: CNOTICE cannot be encrypted.");
-	CheckDropped("cnotice Alice #open text", "notice not sent: cnotice cannot be encrypted.");
+	for(const std::string l_cHead : {"CNOTICE Alice #open ", "cnotice Alice #open "})
+	{
+		const auto l_wire = Send(l_cHead + ":two words");
+		Check(l_wire.starts_with(l_cHead + ":+FISH-AEAD1N "), l_cHead + "is sealed: " + l_wire);
+		CheckEqual(Receive(s_from + "NOTICE me " + Lines(l_wire)[0].substr(l_cHead.size())), s_from + "NOTICE me :[AEAD] two words\n", l_cHead + "is read");
+	}
+	for(const std::string l_line : {"CNOTICE Alice :secret words", "CNOTICE Alice :secret", "CNOTICE Alice secret :words", "CNOTICE Alice secret", "CNOTICE Alice #open two words", "CNOTICE #open,Alice #open :secret"})
+		CheckDropped(l_line, "notice not sent: unsupported IRC message format.");
 	for(const std::string l_cmd : {"WALLCHOPS", "WALLHOPS", "WALLVOICES"})
 	{
 		CheckDropped(l_cmd + " #aead :text", "notice not sent: " + l_cmd + " cannot be encrypted.");
@@ -292,7 +310,7 @@ static void TestLegacyNotices()
 		Check(!Contains(l_sealed, "secret") && Contains(l_sealed, "NOTICE Both :+"), "[" + l_text + "] is not sent in plaintext");
 	}
 	Check(Send("NOTICE Alice :secret").starts_with("NOTICE Alice :+FISH-AEAD1N "), "encrypt_notice without a legacy key seals the notice");
-	CheckEqual(Send("CNOTICE Both #open :+p secret"), "", "CNOTICE is never sent in plaintext");
+	Check(Send("CNOTICE Both #open :+p secret").starts_with("CNOTICE Both #open :+FISH-AEAD1N "), "CNOTICE is never sent in plaintext");
 	Check(Send("PRIVMSG Both :hello").starts_with("PRIVMSG Both :+FISH-AEAD1 "), "messages use the AEAD key");
 	GetBlowIni()->SetInt(L"encrypt_notice", 0);
 	Check(Send("NOTICE Both :secret").starts_with("NOTICE Both :+FISH-AEAD1N "), "without encrypt_notice the notice is sealed");
