@@ -298,11 +298,17 @@ static void TestLegacyNotices()
 	Check(Send("NOTICE Both :secret").starts_with("NOTICE Both :+FISH-AEAD1N "), "without encrypt_notice the notice is sealed");
 
 	GetBlowIni()->SetInt(L"aead_notice", 0);
-	for(const std::string l_line : {"NOTICE Alice :text", "NOTICE #open,#aead :text", "CNOTICE Alice #open :text", "WALLCHOPS #aead :text"})
+	for(const std::string l_line : {"NOTICE Alice :text", "NOTICE #open,#aead :text", "CNOTICE Alice #open :text"})
 	{
 		s_echoes.clear();
 		CheckEqual(Send(l_line), l_line + "\r\n", "aead_notice=0 leaves " + l_line + " alone");
 		Check(s_echoes.size() == 1 && Echoed(s_warning), "aead_notice=0 warns about " + l_line);
+	}
+	for(const std::string l_line : {"WALLCHOPS #aead :text", "WALLHOPS #aead :text", "WALLVOICES #aead :text", "wallchops #aead text", "WALLCHOPS #aead :\x01text\x01"})
+	{
+		s_echoes.clear();
+		CheckEqual(Send(l_line), "", "aead_notice=0 does not send " + l_line);
+		Check(s_echoes.size() == 1 && Echoed("cannot be encrypted"), "aead_notice=0 says why " + l_line + " is not sent");
 	}
 	GetBlowIni()->SetInt(L"encrypt_notice", 1);
 	Check(Send("NOTICE Both :secret").starts_with("NOTICE Both :+OK *"), "aead_notice=0 with encrypt_notice=1");

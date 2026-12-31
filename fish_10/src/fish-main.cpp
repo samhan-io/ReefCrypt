@@ -1780,7 +1780,7 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 	if(!l_hasKey)
 	{
 		// A contact with an AEAD key had another nick before. The same notices as below need no key.
-		const bool l_open = !a_ini.GetBool(L"aead_notice", true) || ((l_plainNotice || l_cnotice) && (IsKeyNotice(l_text) || l_text.front() == 0x01));
+		const bool l_open = (l_plainNotice || l_cnotice) && (!a_ini.GetBool(L"aead_notice", true) || IsKeyNotice(l_text) || l_text.front() == 0x01);
 		return l_open ? nullptr : BlockRenamedAead(a_socket, a_ini, l_targets);
 	}
 	if((l_plainNotice || l_cnotice) && IsKeyNotice(l_text))
@@ -1788,9 +1788,12 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
 		return CopyIrcLine(std::string(a_line) + "\r\n");
 	}
+	// WALLCHOPS and the like can never be encrypted, also not with the legacy settings.
+	if(!l_plainNotice && !l_cnotice)
+		return l_reject("notice not sent: " + SafeName(l_cmd) + " cannot be encrypted.");
 	constexpr auto LegacyWarning = "*** ReefCrypt AEAD: warning, NOTICE is not protected by AEAD. Legacy settings apply to it.";
 	// mIRC answers CTCP requests by itself, and the other client has to parse the answer.
-	if(!a_ini.GetBool(L"aead_notice", true) || ((l_plainNotice || l_cnotice) && l_text.front() == 0x01))
+	if(!a_ini.GetBool(L"aead_notice", true) || l_text.front() == 0x01)
 	{
 		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
 		if(l_text.find('\r') != std::string_view::npos)
@@ -1809,7 +1812,7 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 		return l_reject("notice not sent: unsupported IRC message format.");
 
 	// Without a legacy key here, the AEAD key decides alone, whatever other networks have.
-	if((l_plainNotice || l_cnotice) && FindTargetKey(a_ini, SocketNetwork(a_socket), std::string(l_targets)).Exists())
+	if(FindTargetKey(a_ini, SocketNetwork(a_socket), std::string(l_targets)).Exists())
 	{
 		// A contact that also has a legacy key and encrypt_notice=1 keeps receiving legacy notices.
 		// Anything the legacy path would let through in plaintext is sealed instead.
