@@ -196,7 +196,7 @@ public static class E2EWin {
     // Right-clicks the active mIRC window of the process and returns the entries of the popup menu
     // as "Menu > Entry" lines, or null when that window could not be brought under the mouse.
     // mIRC only opens popups for real mouse input, so the pointer is moved for a moment.
-    public static string[] PopupMenu(uint pid) {
+    public static string[] PopupMenu(uint pid, char choose) {
         IntPtr main = IntPtr.Zero;
         EnumWindows((h, l) => {
             uint p; GetWindowThreadProcessId(h, out p);
@@ -238,7 +238,8 @@ public static class E2EWin {
             if (popup == IntPtr.Zero) return null;
             var lines = new List<string>();
             Walk(SendMessage(popup, 0x01E1, IntPtr.Zero, IntPtr.Zero), "", lines); // MN_GETHMENU
-            PostMessage(popup, 0x0100, (IntPtr)0x1B, IntPtr.Zero); // Escape
+            if (choose == '\0') PostMessage(popup, 0x0100, (IntPtr)0x1B, IntPtr.Zero); // Escape
+            else PostMessage(popup, 0x0102, (IntPtr)choose, IntPtr.Zero); // the entry that starts with it
             return lines.ToArray();
         }
         finally {
@@ -1185,16 +1186,19 @@ try {
         # The menu of a query window, as mIRC builds it.
         [void](Invoke-Mc $A "/query $peer")
         [void](Invoke-Mc $A "/window -a $peer")
-        # The menu itself reports for which contact mIRC opened it.
+        # mIRC opens the menu for a nick in the text when the click is on one, here on the own nick.
+        # The probe reports what mIRC says while it builds the menu, and when its entry is chosen.
         $probe = Join-Path $A.Dir 'menuprobe.mrc'
-        [IO.File]::WriteAllText($probe, 'menu query {' + "`r`n" + '  Probe target= $+ $1 $+ ; active= $+ $active $+ ; me= $+ $me:noop' + "`r`n}`r`n")
+        $say = '$+(1=,$1,;active=,$active,;context=,$menucontext,;menu=,$menu)'
+        [IO.File]::WriteAllText($probe, "menu query {`r`n  ~Probe " + $say + ':set %e2e.menu ' + $say + "`r`n}`r`n")
         [void](Invoke-Mc $A "/load -rs $probe")
+        1..60 | ForEach-Object { [void](Invoke-Mc $A "/echo $peer Alice Alice Alice Alice Alice Alice") }
         $contact = 'Start AEAD key exchange', 'Verify AEAD key', 'Show the key', 'Remove the key'
         foreach ($mode in 'default', 'On', 'Off') {
             if ($mode -ne 'default') { [void](Invoke-Mc $A "/set %simple_menu $mode") }
-            $all = [E2EWin]::PopupMenu([uint32]$A.Pid)
+            $all = [E2EWin]::PopupMenu([uint32]$A.Pid, '~')
             if ($null -eq $all) { Report SKIP "menu ($mode): the mIRC window could not be right-clicked (needs an unlocked desktop)"; continue }
-            Write-Host "menu for: $($all -like 'Probe*')"
+            Write-Host "menu for: $($all -like '~Probe*'), chosen: $(Invoke-Mc $A '%e2e.menu' -Eval)"
             $menu = @($all | Where-Object { $_ -like 'ReefCrypt*' } | ForEach-Object { $_ -replace '^ReefCrypt( > )?', '' } | Where-Object { $_ })
             if ($mode -eq 'On') {
                 $want = @('Start AEAD key exchange', 'Start key exchange with an older client', 'Verify AEAD key', 'Mark AEAD key as verified', 'Show the key', 'Remove the key',
@@ -1215,6 +1219,7 @@ try {
         }
         [void](Invoke-Mc $A '/unset %simple_menu')
         [void](Invoke-Mc $A '/unload -rs menuprobe.mrc')
+        [void](Invoke-Mc $A '/unset %e2e.menu')
         [void](Clear-QueryKeys)
     }
     # ---- 20
