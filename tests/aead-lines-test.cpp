@@ -151,8 +151,7 @@ static void TestActions()
 		const std::string l_shown = l_text.front() == '\x01' ? "\x01""ACTION [AEAD] waves\x01" : "[AEAD] " + l_text;
 		CheckEqual(Receive(s_from + "PRIVMSG me :" + Lines(l_wire)[0].substr(l_cHead.size())), s_from + "PRIVMSG me :" + l_shown + "\n", l_cHead + " is read");
 	}
-	Check(Send("CPRIVMSG Alice #open word").starts_with("CPRIVMSG Alice #open :+FISH-AEAD1 "), "CPRIVMSG without a colon");
-	for(const std::string l_line : {"CPRIVMSG Alice :secret words", "CPRIVMSG Alice secret :words", "CPRIVMSG Alice secret", "CPRIVMSG Alice #open", "CPRIVMSG Alice #open two words", "CPRIVMSG #open,Alice #open :secret", "CPRIVMSG :Alice #open :secret", "CPRIVMSG Alice #open :\x01VERSION\x01"})
+	for(const std::string l_line : {"CPRIVMSG Alice :secret words", "CPRIVMSG Alice secret :words", "CPRIVMSG Alice secret", "CPRIVMSG Alice #open", "CPRIVMSG Alice #open two words", "CPRIVMSG Alice #my secret", "CPRIVMSG Alice +secret word", "CPRIVMSG Alice !secret :more text", "CPRIVMSG #open,Alice #open :secret", "CPRIVMSG :Alice #open :secret", "CPRIVMSG Alice #open :\x01VERSION\x01"})
 		CheckDropped(l_line, "unsupported IRC message format.");
 	CheckDropped("CPRIVMSG Mallet #open :secret", "does not match the key.");
 	CheckDropped("PRIVMSG Mallet :" + Action("waves"), "does not match the key.");
@@ -244,7 +243,8 @@ static void TestNotices()
 		Check(l_wire.starts_with(l_cHead + ":+FISH-AEAD1N "), l_cHead + "is sealed: " + l_wire);
 		CheckEqual(Receive(s_from + "NOTICE me " + Lines(l_wire)[0].substr(l_cHead.size())), s_from + "NOTICE me :[AEAD] two words\n", l_cHead + "is read");
 	}
-	for(const std::string l_line : {"CNOTICE Alice :secret words", "CNOTICE Alice :secret", "CNOTICE Alice secret :words", "CNOTICE Alice secret", "CNOTICE Alice #open two words", "CNOTICE #open,Alice #open :secret"})
+	for(const std::string l_line : {"CNOTICE Alice :secret words", "CNOTICE Alice :secret", "CNOTICE Alice secret :words", "CNOTICE Alice secret", "CNOTICE Alice #open two words", "CNOTICE Alice #my secret", "CNOTICE Alice +secret :word",
+		"CNOTICE Alice :\x01secret words", "CNOTICE Alice \x01secret words", "CNOTICE Alice \x01VERSION\x01", "CNOTICE Alice #open \x01VERSION\x01", "CNOTICE Alice, :\x01secret", "CNOTICE Both :\x01secret", "CNOTICE #open,Alice #open :secret"})
 		CheckDropped(l_line, "notice not sent: unsupported IRC message format.");
 	for(const std::string l_cmd : {"WALLCHOPS", "WALLHOPS", "WALLVOICES"})
 	{
