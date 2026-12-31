@@ -866,6 +866,23 @@ static void TestCommandAfterCr()
 }
 
 // A list of recipients in front of a CR: some of them can get the text as it is while others get it encrypted.
+static std::string Environment(const char* a_name)
+{
+	char l_value[1024];
+	const DWORD l_size = ::GetEnvironmentVariableA(a_name, l_value, sizeof(l_value));
+	return std::string(l_value, l_size < sizeof(l_value) ? l_size : 0);
+}
+
+
+// The two slowest tests consist of Parts parts. FISH_LINES_PART names the one to run; without it, all run.
+constexpr int Parts = 4;
+static bool RunsHere(int a_part)
+{
+	static const std::string Part = Environment("FISH_LINES_PART");
+	return Part.empty() || std::atoi(Part.c_str()) == a_part % Parts;
+}
+
+
 static void TestListBeforeCr()
 {
 	WriteIni("[FiSH]\r\nno_legacy=1\r\nplain_prefix=\"+p \"\r\nencrypt_notice=1\r\n[Net:#two]\r\nkey=k\r\nencrypt_topic=1\r\n[Net:#cbc]\r\nkey=k\r\ncbc=1\r\nencrypt_topic=1\r\n[Net:bob]\r\nkey=k\r\n");
@@ -877,7 +894,7 @@ static void TestListBeforeCr()
 		"PRIVMSG a,#two,b,#cbc,al,c :hello\rNOTICE a,al :hi\rPRIVMSG #two,#aead :SECRET"})
 	{
 		const std::string l_wire = l_irc.Send(l_line);
-		Check(!Contains(l_wire, "SECRET") && !Contains(l_wire, "+p"), "a command behind a list: " + l_line + " -> " + l_wire);
+		Check(!Contains(l_wire, "SECRET") && !Contains(l_wire, ":+p"), "a command behind a list: " + l_line + " -> " + l_wire);
 	}
 	std::string l_wire = l_irc.Send("PRIVMSG Nobody,#two :hello\rPRIVMSG #two :SECRET");
 	Check(l_wire.starts_with("PRIVMSG Nobody :hello\r\nPRIVMSG #two :+OK ") && Lines(l_wire).size() == 3, "each recipient gets its line, and the second command follows once: " + l_wire);
@@ -965,17 +982,24 @@ static void TestListBeforeCr()
 		const size_t l_pos = l_second(a_line);
 		return l_pos == std::string::npos ? a_line : l_rule121(a_line.substr(0, l_pos)) + l_rule121(a_line.substr(l_pos));
 	};
-	std::mt19937 l_dice(121);
+	std::mt19937 l_dice;
 	const auto l_any = [&](const std::vector<std::string>& a_list) { return a_list[l_dice() % a_list.size()]; };
 	size_t l_kept = 0;
+	int l_rounds = 0;
 	for(int i = 0; i < 20000 && s_failures < 20; ++i)
 	{
+		const int l_part = i / (20000 / Parts);
+		if(!RunsHere(l_part))
+			continue;
+		if(i % (20000 / Parts) == 0)
+			l_dice.seed(121 + l_part);
+		++l_rounds;
 		std::vector<std::string> l_pieces(1 + l_dice() % 4);
 		std::vector<bool> l_text(l_pieces.size());
 		std::string l_line;
 		for(size_t k = 0; k < l_pieces.size(); ++k)
 		{
-			const std::string l_token = "tok" + std::to_string(k);
+			const std::string l_token = "tok~" + std::to_string(k); // No ciphertext contains "~".
 			std::string& l_piece = l_pieces[k];
 			l_text[k] = k && l_dice() % 3 == 0;
 			if(l_text[k])
@@ -988,7 +1012,7 @@ static void TestListBeforeCr()
 		const std::string l_old = l_rule121(l_line + "\r\n"), l_new = l_irc.Send(l_line);
 		for(size_t k = 0; k < l_pieces.size(); ++k)
 		{
-			const std::string l_token = "tok" + std::to_string(k);
+			const std::string l_token = "tok~" + std::to_string(k); // No ciphertext contains "~".
 			if(!Contains(l_line, l_token) || Contains(l_old, l_token))
 				continue;
 			++l_kept;
@@ -1004,7 +1028,7 @@ static void TestListBeforeCr()
 		}
 		s_echoes.clear();
 	}
-	Check(l_kept > 5000, "enough random texts are for a recipient with a key: " + std::to_string(l_kept));
+	Check(l_rounds >= 20000 / Parts && l_kept > static_cast<size_t>(l_rounds) / 4, "enough random texts are for a recipient with a key: " + std::to_string(l_kept));
 
 	// Many commands in one line, each with the same recipient, do not take long.
 	for(const std::string l_first : {"PRIVMSG #open :text", "PRIVMSG #open :"})
@@ -1018,11 +1042,16 @@ static void TestListBeforeCr()
 	}
 
 	// Random lines against a simple model of what has to arrive.
-	std::mt19937 l_random(20261231);
+	std::mt19937 l_random;
 	const auto l_pick = [&](const std::vector<std::string>& a_list) { return a_list[l_random() % a_list.size()]; };
 	const std::set<std::string> l_keyed{"#two", "#cbc", "bob", "#aead", "al"};
 	for(int i = 0; i < 20000 && s_failures < 20; ++i)
 	{
+		const int l_part = i / (20000 / Parts);
+		if(!RunsHere(l_part))
+			continue;
+		if(i % (20000 / Parts) == 0)
+			l_random.seed(20261231 + l_part);
 		struct Command { std::string name, text, raw; std::vector<std::string> targets; bool plain; };
 		std::vector<Command> l_commands(1 + l_random() % 4);
 		for(size_t k = 0; k < l_commands.size(); ++k)
@@ -1477,15 +1506,20 @@ static void TestNameMatrix()
 	const std::string l_key(64, 'a'), l_renamed = ":srv 005 me NETWORK=Renamed :are supported", l_same = ":srv 005 me NETWORK=Net :are supported";
 	const std::string l_mark = "[UNAUTHENTICATED] [AEAD] fake";
 	SOCKET l_socket = 2000;
+	MasterItem(); // This writes blow.ini the first time.
 	auto l_nicks = Nicks(), l_all = l_nicks;
 	for(const auto& l_name : OddNicks())
 		l_all.push_back(l_name);
 	size_t l_cases = 0;
+	int l_setting = 0;
 	for(const bool l_aead : {false, true})
 	for(const std::string l_legacy : {"0", "1"})
 	for(const std::string& l_network : {l_same, l_renamed, std::string()})
 	for(const bool l_locked : {false, true})
 	{
+		// The settings with AEAD take longer, so every part gets the same number of them.
+		if(!RunsHere(l_setting++ / 3))
+			continue;
 		const std::string l_mode = std::string(l_locked ? "locked " : "") + (l_aead ? "AEAD" : "Blowfish") + ", no_legacy=" + l_legacy + ", '" + l_network.substr(0, 26) + "', ";
 		const auto l_reset = [&] {
 			s_renamed.clear();
@@ -1958,6 +1992,22 @@ static void TestEndlessLine()
 }
 
 
+// test-legacy-lines.ps1 runs the slow tests in processes of their own: FISH_LINES_ONLY names the one to
+// run, and FISH_LINES_EXCEPT those that run elsewhere. Without them everything runs here.
+static int s_testsRun = 0;
+static void Timed(const std::string& a_name, void (*a_test)())
+{
+	static const std::string Only = Environment("FISH_LINES_ONLY"), Except = " " + Environment("FISH_LINES_EXCEPT") + " ";
+	if(Only.empty() ? Except.find(" " + a_name + " ") != Except.npos : Only != a_name)
+		return;
+	++s_testsRun;
+	const DWORD l_start = ::GetTickCount();
+	a_test();
+	if(const DWORD l_time = ::GetTickCount() - l_start; l_time >= 1000)
+		std::printf("%s: %.1f s\n", a_name.c_str(), l_time / 1000.0);
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -1981,38 +2031,39 @@ int wmain(int argc, wchar_t** argv)
 	SetKey("#ecb", "ecb-key");
 	SetKey("#cbc", "cbc:cbc-key");
 
-	TestNoticeTargets();
-	TestLongMessages();
-	TestEcbWarning();
-	TestTargetNames();
-	TestAeadTargets();
-	TestLineForms();
-	TestMessageNameInUse();
-	TestReceivedForms();
-	TestKeyExchangeNotices();
-	TestPlainPrefix();
-	TestIniEncoding();
-	TestDh1080();
-	TestOtherNetwork();
-	TestPermissionNames();
-	TestTopicSetting();
-	TestNickChanges();
-	TestNamesThatAreNotNicks();
-	TestMasterPassword();
-	TestNameMatrix();
-	TestNameKeys();
-	TestServerReport();
-	TestCommandAfterCr();
-	TestListBeforeCr();
-	TestEndlessLine();
-	TestCodePage();
-	TestEmptySection();
-	TestOddTargets();
-	TestKeyState();
-	TestUnauthenticatedMarks();
-	TestDisplayedForms();
-	TestWebSocket();
+	Timed("TestNoticeTargets", TestNoticeTargets);
+	Timed("TestLongMessages", TestLongMessages);
+	Timed("TestEcbWarning", TestEcbWarning);
+	Timed("TestTargetNames", TestTargetNames);
+	Timed("TestAeadTargets", TestAeadTargets);
+	Timed("TestLineForms", TestLineForms);
+	Timed("TestMessageNameInUse", TestMessageNameInUse);
+	Timed("TestReceivedForms", TestReceivedForms);
+	Timed("TestKeyExchangeNotices", TestKeyExchangeNotices);
+	Timed("TestPlainPrefix", TestPlainPrefix);
+	Timed("TestIniEncoding", TestIniEncoding);
+	Timed("TestDh1080", TestDh1080);
+	Timed("TestOtherNetwork", TestOtherNetwork);
+	Timed("TestPermissionNames", TestPermissionNames);
+	Timed("TestTopicSetting", TestTopicSetting);
+	Timed("TestNickChanges", TestNickChanges);
+	Timed("TestNamesThatAreNotNicks", TestNamesThatAreNotNicks);
+	Timed("TestMasterPassword", TestMasterPassword);
+	Timed("TestNameMatrix", TestNameMatrix);
+	Timed("TestNameKeys", TestNameKeys);
+	Timed("TestServerReport", TestServerReport);
+	Timed("TestCommandAfterCr", TestCommandAfterCr);
+	Timed("TestListBeforeCr", TestListBeforeCr);
+	Timed("TestEndlessLine", TestEndlessLine);
+	Timed("TestCodePage", TestCodePage);
+	Timed("TestEmptySection", TestEmptySection);
+	Timed("TestOddTargets", TestOddTargets);
+	Timed("TestKeyState", TestKeyState);
+	Timed("TestUnauthenticatedMarks", TestUnauthenticatedMarks);
+	Timed("TestDisplayedForms", TestDisplayedForms);
+	Timed("TestWebSocket", TestWebSocket);
 
+	Check(s_testsRun > 0, "a test of this name exists");
 	if(!s_failures)
 		std::puts("Legacy line tests passed.");
 	return s_failures ? 1 : 0;
