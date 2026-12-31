@@ -7,6 +7,8 @@
 #include "../fish_10/src/fish-main.cpp"
 #include "inject-socket.h"
 #include <functional>
+#include <random>
+#include <set>
 #include <cstdio>
 #include <openssl/provider.h>
 
@@ -863,6 +865,130 @@ static void TestCommandAfterCr()
 	Check(l_wire.starts_with("PRIVMSG #key :text\nPRIVMSG #two :+OK "), "both commands are sent: " + l_wire);
 }
 
+// A list of recipients in front of a CR: some of them can get the text as it is while others get it encrypted.
+static void TestListBeforeCr()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\nplain_prefix=\"+p \"\r\nencrypt_notice=1\r\n[Net:#two]\r\nkey=k\r\nencrypt_topic=1\r\n[Net:#cbc]\r\nkey=k\r\ncbc=1\r\nencrypt_topic=1\r\n[Net:bob]\r\nkey=k\r\n");
+	for(const char* l_name : {"#aead", "al"})
+		Check(GetBlowIni()->SetAeadKey("Net", l_name, std::string(64, 'a')), "store the AEAD key");
+	Connection l_irc(73);
+	for(const std::string l_line : {"PRIVMSG #two,Nobody :hello\rPRIVMSG #two :SECRET", "PRIVMSG Nobody,#two :hello\rPRIVMSG #aead :SECRET", "PRIVMSG #aead,#two :+p hello\rPRIVMSG #aead :SECRET",
+		"PRIVMSG bob,Nobody :hello\rPRIVMSG al :SECRET", "NOTICE Nobody,#cbc :hello\rNOTICE #cbc :SECRET", "PRIVMSG #aead,Nobody :hello\rTOPIC #aead :SECRET", "PRIVMSG Nobody,#two :hello\rTOPIC #two :SECRET",
+		"PRIVMSG a,#two,b,#cbc,al,c :hello\rNOTICE a,al :hi\rPRIVMSG #two,#aead :SECRET"})
+	{
+		const std::string l_wire = l_irc.Send(l_line);
+		Check(!Contains(l_wire, "SECRET") && !Contains(l_wire, "+p"), "a command behind a list: " + l_line + " -> " + l_wire);
+	}
+	std::string l_wire = l_irc.Send("PRIVMSG Nobody,#two :hello\rPRIVMSG #two :SECRET");
+	Check(l_wire.starts_with("PRIVMSG Nobody :hello\r\nPRIVMSG #two :+OK ") && Lines(l_wire).size() == 3, "each recipient gets its line, and the second command follows once: " + l_wire);
+	// Without a colon, too, the rest belongs to the encrypted text.
+	for(const std::string l_line : {"PRIVMSG #two hi\rSECRET words", "PRIVMSG #cbc hi\rSECRET words", "PRIVMSG #aead hi\rSECRET words", "NOTICE bob hi\rSECRET words", "TOPIC #two hi\rSECRET words",
+		"TOPIC #aead hi\rSECRET words", "PRIVMSG al,#two hi\rSECRET words", "@a=b :me PRIVMSG  #two  hi\rSECRET words"})
+	{
+		l_wire = l_irc.Send(l_line);
+		// An AEAD message cannot contain a CR, so nothing is sent.
+		Check(l_wire.empty() == Contains(l_line, "#aead") && !Contains(l_wire, "SECRET"), "text behind a CR without a colon: " + l_line + " -> " + l_wire);
+	}
+	CheckSent(l_irc, "PRIVMSG #two hi\rmore words", "PRIVMSG #two :", "k", false, "himore words");
+
+	// Random lines against a simple model of what has to arrive.
+	std::mt19937 l_random(20261231);
+	const auto l_pick = [&](const std::vector<std::string>& a_list) { return a_list[l_random() % a_list.size()]; };
+	const std::set<std::string> l_keyed{"#two", "#cbc", "bob", "#aead", "al"};
+	for(int i = 0; i < 20000 && s_failures < 20; ++i)
+	{
+		struct Command { std::string name, text, raw; std::vector<std::string> targets; bool plain; };
+		std::vector<Command> l_commands(1 + l_random() % 4);
+		for(size_t k = 0; k < l_commands.size(); ++k)
+		{
+			Command& l_command = l_commands[k];
+			l_command.name = l_pick({"PRIVMSG", "NOTICE", "TOPIC"});
+			const bool l_topic = l_command.name == "TOPIC";
+			for(int j = l_topic ? 0 : l_random() % 4; j >= 0; --j)
+				l_command.targets.push_back(l_topic ? l_pick({"#two", "#cbc", "#aead", "#open"}) : l_pick({"#two", "#cbc", "#aead", "bob", "al", "#open", "carol", "dave"}));
+			l_command.plain = !l_topic && l_random() % 4 == 0;
+			l_command.text = "text" + std::to_string(k);
+			std::string l_targets;
+			for(const auto& l_target : l_command.targets)
+				l_targets += (l_targets.empty() ? "" : ",") + l_target;
+			const bool l_colon = l_command.plain || l_random() % 4;
+			l_command.raw = l_command.name + " " + l_targets + (l_colon ? " :" : " ") + (l_command.plain ? "+p " : "") + l_command.text;
+		}
+		std::string l_line;
+		std::vector<size_t> l_ends;
+		for(const Command& l_command : l_commands)
+		{
+			l_line += (l_line.empty() ? "" : l_pick({"\r", "\r", "\r\r"})) + l_command.raw;
+			l_ends.push_back(l_line.size());
+		}
+
+		std::vector<std::string> l_expected;
+		bool l_more = true;
+		for(size_t k = 0; k < l_commands.size() && l_more; ++k)
+		{
+			const Command& l_command = l_commands[k];
+			l_more = false;
+			for(const auto& l_target : l_command.targets)
+			{
+				const bool l_key = l_keyed.contains(l_target), l_aead = l_target == "#aead" || l_target == "al";
+				if(l_aead && l_ends[k] != l_line.size())
+					continue; // Blocked: an AEAD message cannot contain a CR.
+				std::string l_text = l_command.text;
+				if(l_key && (l_aead || !l_command.plain)) // "+p " has no meaning in an AEAD conversation.
+				{
+					l_text += l_line.substr(l_ends[k]);
+					std::erase(l_text, '\r');
+					l_text = l_aead ? "<aead>" : "<key>" + l_text;
+				}
+				else
+				{
+					l_more = true;
+					if(!l_key && l_command.plain)
+						l_text = "+p " + l_text;
+				}
+				l_expected.push_back(l_command.name + " " + l_target + " " + l_text);
+			}
+		}
+
+		l_wire = l_irc.Send(l_line);
+		std::vector<std::string> l_sent;
+		std::string l_piece;
+		for(const char l_char : l_wire)
+		{
+			if(l_char != '\r' && l_char != '\n')
+			{
+				l_piece += l_char;
+				continue;
+			}
+			if(l_piece.empty())
+				continue;
+			const size_t l_space = l_piece.find(' '), l_end = std::min(l_piece.find(' ', l_space + 1), l_piece.size());
+			std::string l_text = l_piece.substr(std::min(l_end + 1, l_piece.size()));
+			if(l_text.starts_with(':'))
+				l_text.erase(0, 1);
+			if(l_text.starts_with("+FISH-AEAD1"))
+				l_text = "<aead>";
+			else if(l_text.starts_with("+OK "))
+			{
+				const bool l_cbc = l_text[4] == '*';
+				std::string l_plain;
+				Check(blowfish_decrypt_auto(l_cbc, l_text.substr(l_cbc ? 5 : 4), l_plain, "k") == 0, "decrypt " + l_piece);
+				l_text = "<key>" + l_plain;
+			}
+			// A list stays as it is when nobody in it has a key.
+			std::string l_targets = l_piece.substr(l_space + 1, l_end - l_space - 1) + ",";
+			for(size_t l_comma; (l_comma = l_targets.find(',')) != std::string::npos; l_targets.erase(0, l_comma + 1))
+				l_sent.push_back(l_piece.substr(0, l_space + 1) + l_targets.substr(0, l_comma) + " " + l_text);
+			l_piece.clear();
+		}
+		std::string l_what;
+		for(const auto& l_part : l_expected)
+			l_what += "\n   wanted " + l_part;
+		Check(l_sent == l_expected, "random line: " + l_line + "\n -> " + l_wire + l_what);
+	}
+}
+
+
 
 static std::string KeyState(const std::string& a_args)
 {
@@ -1633,7 +1759,9 @@ static void TestWebSocket()
 		Check(l_irc.Send(l_line).empty(), "WebSocket: not sent: " + l_line);
 	for(const std::string l_line : {"NOTICE Bob :+FISH-AEAD1K abc", "NOTICE #aead :+FISH-AEAD1K abc"})
 		Check(l_irc.Send(l_line).empty(), "WebSocket: a shared key is not sent: " + l_line);
-	for(const std::string l_line : {"TOPIC #ecb", "TOPIC #ecb :", "JOIN #ecb", "MODE #ecb +t", "PING :x", "NOTICE Bob :DH1080_INIT abc CBC", "PRIVMSG", "PRIVMSG #ecb", "PRIVMSG #open,Al :text", "CPRIVMSG Al #open :text"})
+	for(const std::string l_line : {"NOTICE Bob :DH1080_INIT secret", "NOTICE #aead :DH1080_x secret"})
+		Check(l_irc.Send(l_line).empty(), "WebSocket: text that starts like a key exchange is not sent: " + l_line);
+	for(const std::string& l_line : std::vector<std::string>{"TOPIC #ecb", "TOPIC #ecb :", "JOIN #ecb", "MODE #ecb +t", "PING :x", "NOTICE Bob :DH1080_INIT " + std::string(180, 'b') + " CBC", "PRIVMSG", "PRIVMSG #ecb", "PRIVMSG #open,Al :text", "CPRIVMSG Al #open :text"})
 		Check(l_irc.Send(l_line) == l_line + "\r\n", "WebSocket: unchanged: " + l_line);
 
 	// A key of another network and a new nick, until the user allows plain text.
@@ -1710,6 +1838,7 @@ int wmain(int argc, wchar_t** argv)
 	TestNameKeys();
 	TestServerReport();
 	TestCommandAfterCr();
+	TestListBeforeCr();
 	TestCodePage();
 	TestEmptySection();
 	TestOddTargets();

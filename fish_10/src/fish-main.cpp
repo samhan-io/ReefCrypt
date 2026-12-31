@@ -393,12 +393,30 @@ static bool IsKeyExchangeNotice(std::string_view a_text)
 }
 
 
+// "DH1080_INIT <key>" or "DH1080_FINISH <key>", then " CBC" or nothing, and the forms of Mircryption with
+// "_cbc" behind the command, see docs/dh1080.md. A key of 135 bytes has 181 characters, or 180 without the
+// final "A". Clients that do not pad it send up to 4 less, for 3 bytes that are zero.
+static bool IsDh1080Notice(std::string_view a_text)
+{
+	const size_t l_end = std::min(a_text.find(' '), a_text.size());
+	const auto l_command = a_text.substr(0, l_end);
+	const bool l_plain = l_command == "DH1080_INIT" || l_command == "DH1080_FINISH";
+	if((!l_plain && l_command != "DH1080_INIT_cbc" && l_command != "DH1080_FINISH_cbc") || l_end == a_text.size())
+		return false;
+	auto l_key = a_text.substr(l_end + 1);
+	if(l_plain && l_key.ends_with(" CBC"))
+		l_key.remove_suffix(4);
+	return l_key.size() >= 177 && l_key.size() <= 181 && l_key.find_first_not_of(
+		"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/") == std::string_view::npos;
+}
+
+
 // The same for a contact with an AEAD key. Only the exact shape of the known exchanges counts, so
 // that typed text never passes for one.
 static bool IsKeyNotice(std::string_view a_text)
 {
 	if(a_text.starts_with("DH1080_"))
-		return IsKeyExchangeNotice(a_text);
+		return IsDh1080Notice(a_text);
 	const std::string_view l_share = fish_aead::KindMarker(fish_aead::Kind::KeyShare);
 	if(!a_text.starts_with(l_share))
 		return fish_aead_kx::IsExchangeNotice(a_text);
@@ -691,6 +709,39 @@ static bool IsCiphertext(std::string_view a_text)
 }
 
 
+// The same in an AEAD conversation, where other text must not pass for ciphertext: only what ReefCrypt and
+// FiSH really send, and behind legacy ciphertext nothing but a time.
+static bool IsExactCiphertext(std::string_view a_text)
+{
+	constexpr std::string_view Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/-_.";
+	const size_t l_start = a_text.find(' ') + 1;
+	auto l_word = a_text.substr(l_start, a_text.find(' ', l_start) - l_start);
+	const auto l_trailing = a_text.substr(l_start + l_word.size());
+	const auto l_only = [&](std::string_view a_except) {
+		return l_word.find_first_not_of(Alphabet) == std::string_view::npos && l_word.find_first_of(a_except) == std::string_view::npos;
+	};
+	constexpr std::string_view Marker = "+FISH-AEAD1";
+	if(a_text.starts_with(Marker))
+	{
+		// The kind is one letter or nothing. The shortest frame, a topic of one byte, has 55 characters.
+		const auto l_kind = a_text.substr(Marker.size(), l_start - 1 - Marker.size());
+		return l_kind.size() <= 1 && (l_kind.empty() || (l_kind[0] >= 'A' && l_kind[0] <= 'Z'))
+			&& l_trailing.empty() && l_word.size() >= 40 && l_only("+/.");
+	}
+	if(l_trailing.size() > 40 || l_trailing.find_first_not_of(" 0123456789:.-/[]()") != std::string_view::npos)
+		return false;
+	if(!l_word.starts_with('*'))
+		return !l_word.empty() && l_word.size() % 12 == 0 && l_only("+-_"); // ECB: 12 characters for each block.
+	// CBC: Base64 of the initialization vector and at least one block.
+	l_word.remove_prefix(1);
+	const size_t l_length = l_word.size();
+	while(l_word.ends_with('=') && l_length - l_word.size() < 2)
+		l_word.remove_suffix(1);
+	const size_t l_bytes = l_word.size() * 3 / 4;
+	return l_length % 4 == 0 && l_bytes >= 16 && l_bytes % 8 == 0 && l_only("-_.");
+}
+
+
 // While the keys are locked, ciphertext from a contact that has one is shown as it is, with a mark.
 // Everything else follows the usual rules, which treat stored keys as unreadable then.
 static char* OnIncomingLocked(const CBlowIni& a_ini, const std::string& a_network, const std::vector<std::string>& a_contacts,
@@ -700,9 +751,13 @@ static char* OnIncomingLocked(const CBlowIni& a_ini, const std::string& a_networ
 	// mIRC also shows "action".
 	const auto l_action = !_strnicmp(std::string(a_message.substr(0, ActionStart.size())).c_str(), ActionStart.data(), ActionStart.size()) ? ActionStart : std::string_view();
 	a_message.remove_prefix(l_action.size());
-	if(!IsCiphertext(a_message.substr(0, a_message.find('\x01')))
+	const auto l_text = a_message.substr(0, a_message.find('\x01'));
+	if(!IsCiphertext(l_text)
 		|| std::none_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
 			return !l_contact.empty() && a_ini.IsKeyLocked(a_network, l_contact); }))
+		return nullptr;
+	if(!IsExactCiphertext(l_text) && std::any_of(a_contacts.begin(), a_contacts.end(), [&](const auto& l_contact) {
+			return !l_contact.empty() && a_ini.HasAeadKeyForTarget(l_contact); }))
 		return nullptr;
 	return CopyIrcLine(a_head + std::string(l_action) + "[LOCKED] " + std::string(a_message) + "\n");
 }
@@ -750,9 +805,14 @@ static bool ParseTopicLine(std::string_view a_line, TopicLine& ar_topic)
 
 
 // The name whose AEAD key applies to a message or notice from a_sender, for every target that mIRC
-// displays. "+me", "@me" and lists such as "me,#chan" can be a private message as well.
-static std::string AeadContact(const CBlowIni& a_ini, const std::string& a_network, std::string_view a_target, std::string a_sender)
+// displays. "+me", "@me" and lists such as "me,#chan" can be a private message as well. Every name of a
+// list costs time, and no server sends long ones. ar_tooMany: not all of them were looked up, so the line
+// has to count as one of an AEAD conversation.
+static std::string AeadContact(const CBlowIni& a_ini, const std::string& a_network, std::string_view a_target, std::string a_sender, bool& ar_tooMany)
 {
+	ar_tooMany = std::count(a_target.begin(), a_target.end(), ',') >= 20;
+	if(ar_tooMany)
+		return a_sender;
 	const bool l_list = a_target.find(',') != std::string_view::npos;
 	const auto l_channel = AeadTarget(a_target);
 	if(!l_list && (l_channel.starts_with('#') || l_channel.starts_with('&')))
@@ -1121,6 +1181,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		return nullptr;
 
 	std::string l_leading, l_trailing, l_aeadContact;
+	bool l_tooManyTargets = false;
 
 	if(l_cmd_type == CMD_N322 || l_cmd_type == CMD_N332 || l_cmd_type == CMD_TOPIC)
 	{
@@ -1160,9 +1221,9 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 
 		const std::string l_aeadNetwork = AeadNetworkName(SocketNetwork(a_socket));
 		// The nick ends at "!" or "@". Several status prefixes (@+#chan) must not avoid the AEAD rules.
-		l_aeadContact = AeadContact(*l_ini, l_aeadNetwork, l_ircTarget, l_line.substr(1, l_line.find_first_of("!@ ", 1) - 1));
+		l_aeadContact = AeadContact(*l_ini, l_aeadNetwork, l_ircTarget, l_line.substr(1, l_line.find_first_of("!@ ", 1) - 1), l_tooManyTargets);
 		// Anybody can use the nick -psyBNC, so its log lines get no exception in a conversation with an AEAD key.
-		if(l_cmd_type == CMD_PRIVMSG && l_line.compare(0, 16, ":-psyBNC!psyBNC@") == 0 && !l_ini->HasAeadKeyForTarget(l_aeadContact))
+		if(l_cmd_type == CMD_PRIVMSG && l_line.compare(0, 16, ":-psyBNC!psyBNC@") == 0 && !l_tooManyTargets && !l_ini->HasAeadKeyForTarget(l_aeadContact))
 		{
 			// psyBNC private message log playback hack
 			// example <-psyBNC> Thu Dec 27 20:52:38 :(nick!ident@host) +OK blowcryptedtext
@@ -1246,7 +1307,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 
 	}
 
-	if(l_contact.empty() && l_aeadContact.empty())
+	if(l_contact.empty() && l_aeadContact.empty() && !l_tooManyTargets)
 		return nullptr;
 
 	const std::string l_networkName = SocketNetwork(a_socket);
@@ -1307,7 +1368,7 @@ static char* OnIncomingSourceLine(HANDLE a_socket, const char* a_line, size_t a_
 		}
 		// Keys of other networks and similar spellings count too: the server chooses the network name.
 		const bool l_ownKey = !l_aeadKey.empty();
-		const bool l_aeadConversation = l_ownKey || l_ini->HasAeadKeyForTarget(l_aeadContact)
+		const bool l_aeadConversation = l_ownKey || l_tooManyTargets || l_ini->HasAeadKeyForTarget(l_aeadContact)
 			|| (l_explicitChannel && l_ircTarget != l_aeadContact && l_ini->HasAeadKeyForTarget(l_ircTarget));
 		OPENSSL_cleanse(l_aeadKey.data(), l_aeadKey.size());
 		if(l_cmd_type == CMD_NOTICE)

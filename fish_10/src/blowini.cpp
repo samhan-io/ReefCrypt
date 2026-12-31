@@ -520,10 +520,12 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_name) const
 	if(!l_write)
 		return false;
 
-	if(!_stricmp(l_iniSection.c_str(), "FiSH") && GetMasterState() != MasterState::Off)
+	// Windows ignores spaces around the name of a section.
+	const size_t l_first = std::min(l_iniSection.find_first_not_of(" \t"), l_iniSection.size());
+	if(!_stricmp(l_iniSection.substr(l_first, l_iniSection.find_last_not_of(" \t") + 1 - l_first).c_str(), "FiSH"))
 	{
 		// A contact called "fish" shares its section with the options. Removing that section
-		// would remove the master item, and with it every key.
+		// would remove all settings, and with the master item every key.
 		for(const wchar_t* l_item : {L"key", L"cbc", L"date", ALIAS_ITEM, PLAIN_SERVER_ITEM})
 			l_success = SetSectionValue(a_name, l_item, nullptr) && l_success;
 		return l_success;

@@ -54,7 +54,7 @@ Everything is as for `PRIVMSG`, except that the HKDF info is `"FiSH-AEAD1 notice
 
 ReefCrypt 1.3 applies these rules, in this order, to a `NOTICE` for an AEAD target:
 
-1. Key exchange lines are public and pass unchanged: a token `DHAEAD1_*` or `DHAEAD2_*` in uppercase letters, one space and only Base64url characters; `+FISH-AEAD1K`, one space and only Base64url characters (see [Sharing a channel key](#sharing-a-channel-key)); or one word that starts with `DH1080_`, one space and data.
+1. Key exchange lines are public and pass unchanged: a token `DHAEAD1_*` or `DHAEAD2_*` in uppercase letters, one space and only Base64url characters; `+FISH-AEAD1K`, one space and only Base64url characters (see [Sharing a channel key](#sharing-a-channel-key)); or one of the [DH1080 notices](dh1080.md#notices), with a public key of 177 to 181 characters. Other text is not exempt, even if it starts with such a word.
 2. Text that starts with 0x01 is a CTCP reply. It is not encrypted, because the other client has to parse it. A local warning is shown.
 3. If the target also has a legacy key and `encrypt_notice` is 1, the notice is encrypted with the legacy key, with a local warning. A notice that the legacy settings would send in plaintext, for example because of the plaintext prefix, is sealed instead.
 4. Everything else is sealed. If that fails, the notice is dropped with a local error.
@@ -63,7 +63,7 @@ With `aead_notice=0`, notices follow the legacy settings, as before 1.3.
 
 A target list that the socket layer cannot split is blocked if it contains an AEAD target. `CNOTICE`, `WALLCHOPS`, `WALLHOPS` and `WALLVOICES` to an AEAD target are blocked, like `CPRIVMSG`. Rules 1 to 3 also apply to `CNOTICE`, which mIRC uses by itself for `/notice` and for key exchanges when it is an operator on a server that offers it.
 
-On receipt, a notice in an AEAD conversation that is not an authenticated frame gets `aead_unauthenticated_mark`, except the lines of rules 1 and 2. Legacy ciphertext is first decrypted as usual.
+On receipt, a line for more than 20 targets always counts as one of an AEAD conversation, because its names are not looked up. A notice in an AEAD conversation that is not an authenticated frame gets `aead_unauthenticated_mark`, except the lines of rules 1 and 2. Legacy ciphertext is first decrypted as usual.
 
 ReefCrypt 1.1 and 1.2 show `+FISH-AEAD1N ...` as ciphertext. The sender is told so the first time for each contact and connection.
 

@@ -143,6 +143,12 @@ A file that was already converted is not repaired. Set the mark again with *Set 
 and set the keys of contacts with accented names again. mIRC's own `/writeini` still converts the
 file, so do not use it on `blow.ini`.
 
+## A contact called `fish`
+
+Without `no_legacy=1`, the key of a contact with this name is stored in `[FiSH]`, the section of the
+settings. Before version 1.3, removing this key also removed all settings, unless a master password
+was set. ReefCrypt 1.3 removes only the key.
+
 ## psyBNC multi-network
 
 When you use psyBNC's multi-network feature (network prefixes), you must define one of your

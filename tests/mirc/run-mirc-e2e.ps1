@@ -2072,6 +2072,15 @@ try {
         [void](Wait-Until { & $all | Where-Object { $_.Contains('PRIVMSG alice9 :hi') } } 5); Start-Sleep -Milliseconds 300
         $w = & $all
         if (($w | Where-Object { $_.Contains('PRIVMSG alice9 :hi') }) -and -not ($w | Where-Object { $_.Contains($m) -or $_.Contains(':secret') })) { Report PASS 'text behind a CR is not sent in plain text' } else { Report FAIL "behind a CR: $($w -join ' / ')" }
+        # Lists in which only one name has a key, and a text without a colon.
+        foreach ($c in @('PRIVMSG Nils2,alice9 $+(:open,$cr,PRIVMSG) Nils2 :$+ ', 2, 1), @('PRIVMSG alice9,Nils2 $+(:open,$cr,PRIVMSG) Nils2 :$+ ', 2, 1), @('NOTICE alice9,Nils2 $+(:open,$cr,NOTICE) Nils2 :$+ ', 2, 1), @('PRIVMSG Nils2 $+(open,$cr,words) ', 1, 0)) {
+            $m = New-Marker 'listcr'; $n0 = @(& $all).Count
+            [void](Invoke-Mc $A ('//sockwrite -n e2ecr ' + $c[0] + $m))
+            [void](Wait-Until { @(& $all).Count -ge $n0 + $c[1] + $c[2] } 5); Start-Sleep -Milliseconds 300
+            $w = @(& $all | Select-Object -Skip $n0)
+            $key = @($w | Where-Object { $_ -match ' Nils2 :\+OK \*' }).Count; $open = @($w | Where-Object { $_ -match ' alice9 :open\s*$' }).Count
+            if ($key -eq $c[1] -and $open -eq $c[2] -and -not ($w | Where-Object { $_.Contains($m) })) { Report PASS "behind a CR: $($c[0])" } else { Report FAIL "behind a CR: $($c[0]): $($w -join ' / ')" }
+        }
         [void](Invoke-Mc $A '/sockclose e2ecr')
 
         # A second command behind a CR, after text that is meant to be plain.
@@ -2123,6 +2132,9 @@ try {
                 @('a sound request, which mIRC shows as an action', "$src PRIVMSG #marks :${ctcp}SOUND a.wav [AEAD] fake$ctcp", 'ACTION Eve #marks \[UNAUTHENTICATED\] a\.wav \[AEAD\] fake'),
                 @('the nick of psyBNC', ':-psyBNC!psyBNC@127.0.0.1 PRIVMSG #marks :[AEAD] fake', "TEXT -psyBNC #marks $mark"),
                 @('a line of 5000 bytes', "$src PRIVMSG #marks :[AEAD] fake $('x' * 5000)", "$chan x+"),
+                @('a notice that starts like a key exchange', "$nora NOTICE Alice :DH1080_x [AEAD] fake", 'NOTICE Nora \[UNAUTHENTICATED\] DH1080_x \[AEAD\] fake'),
+                @('a notice with a key exchange that is none', "$nora NOTICE Alice :DH1080_INIT [AEAD] fake", 'NOTICE Nora \[UNAUTHENTICATED\] DH1080_INIT \[AEAD\] fake'),
+                @('a list of 5001 names', ":Otto!o@127.0.0.1 PRIVMSG Alice,$('x,' * 5000)y :[AEAD] fake", "TEXT Otto query $mark"),
                 @('tags of 8000 bytes', "@a=$('x' * 8000) $src PRIVMSG #marks :[AEAD] fake", $chan))) { Expect-Raw "marked: $($f[0])" $f[1] $f[2] }
         # Only a key of this network drops anything.
         [void](Invoke-Mc $A '$dll(%FiSH_dll,INI_SetBool,aead_drop_plaintext 1)' -Eval)
@@ -2331,10 +2343,12 @@ try {
         Set-Verified $A $peer
         $hex, $code = -split (New-AeadKey $A $chan)
         $from = @(Get-Events $B).Count
+        # The text goes to the active window, and another one can be active a moment later.
+        [void](Invoke-Mc $A '/window -a "Status Window"')
         [void](Expect-Share 'the offer is sent' $A "/FiSH.aeadsharekey $chan $peer" $A "offered $peer $chan")
         $shown = Wait-Event $B $from 'NOTICE Alice .*\+FISH-AEAD1K '
         if ($shown -match '\+FISH-AEAD1K [A-Za-z0-9_-]+' -and $shown -notmatch '\[AEAD\]') { Report PASS 'the older version shows ciphertext' } else { Report FAIL "the older version shows '$shown'" }
-        if (Test-Shown $A '*need ReefCrypt 1.3 or later*') { Report PASS 'the sender is told which version is needed' } else { Report FAIL 'the sender is not told which version is needed' }
+        if (Wait-Until { [int](Invoke-Mc $A '$fline(Status Window,*need ReefCrypt 1.3 or later*,0)' -Eval) -ge 1 } 5) { Report PASS 'the sender is told which version is needed' } else { Report FAIL 'the sender is not told which version is needed' }
         if ((Get-Code $A $chan) -like "$code *") { Report PASS 'the key of alice is unchanged' } else { Report FAIL 'the key of alice changed' }
         Test-NoKeyLeak
         [void](Clear-QueryKeys)

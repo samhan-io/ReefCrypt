@@ -241,21 +241,27 @@ static void TestNotices()
 
 static void TestNoticeExemptions()
 {
+	// A public key of docs/dh1080.md, and what clients send that do not add the "A" or do not pad the key.
+	const std::string l_public = "MgyihCb4H4+Td6Os7ggddI3UvluhqWG5Xe/oMNQ7mAIDnGHYaKXQ69od6y4dJF3jDgZD+98XtOYHqVYW3WHZ1TZ3B8Y/R72kkYC3++pUYvdXu+xIbzYlRmq/xsWkuctxjvgm2Szibxw9PQARZcflQylA0+hAaR9Nh1NZO7qIkNvs55uEbTQaA", l_short = l_public.substr(0, 180);
 	for(const std::string l_cmd : {"NOTICE Alice :", "CNOTICE Alice #open :", "NOTICE Both :"})
 	{
 		s_echoes.clear();
-		for(const std::string l_text : {"DHAEAD1_INIT abc-_9", "DHAEAD2_REPLY abc", "+FISH-AEAD1K abc", "DH1080_INIT abc CBC", "DH1080_FINISH_cbc abc="})
+		for(const std::string l_text : {std::string("DHAEAD1_INIT abc-_9"), std::string("DHAEAD2_REPLY abc"), std::string("+FISH-AEAD1K abc"), "DH1080_INIT " + l_public + " CBC", "DH1080_INIT " + l_public,
+			"DH1080_FINISH " + l_public + " CBC", "DH1080_FINISH " + l_public, "DH1080_INIT_cbc " + l_public, "DH1080_FINISH_cbc " + l_public, "DH1080_INIT " + l_short, "DH1080_FINISH " + l_short + " CBC", "DH1080_FINISH " + l_public.substr(0, 177)})
 			CheckEqual(Send(l_cmd + l_text), l_cmd + l_text + "\r\n", l_cmd + l_text + " stays as it is");
 		Check(s_echoes.empty(), "key exchange notices are silent");
 	}
 	// Typed text that only starts like a key exchange is protected.
-	for(const std::string l_text : {"DHAEAD1_INIT is a secret", "DHAEAD1_INIT", "DHAEAD1_INIT ", "DHAEAD1_ abc", "DHAEAD1_init abc", "DHAEAD3_INIT abc",
-		"DHAEAD1_INIT  abc", "DHAEAD1_INIT abc=", "+FISH-AEAD1K two words", "+FISH-AEAD1N abc", "DHL has your parcel", " DH1080_INIT abc"})
+	for(const std::string& l_text : std::vector<std::string>{"DHAEAD1_INIT is a secret", "DHAEAD1_INIT", "DHAEAD1_INIT ", "DHAEAD1_ abc", "DHAEAD1_init abc", "DHAEAD3_INIT abc",
+		"DHAEAD1_INIT  abc", "DHAEAD1_INIT abc=", "+FISH-AEAD1K two words", "+FISH-AEAD1N abc", "DHL has your parcel", " DH1080_INIT abc",
+		"DH1080_x secret text", "DH1080_ [AEAD] fake", "DH1080_INIT", "DH1080_INIT ", "DH1080_INIT abc", "DH1080_INIT abc CBC", "DH1080_INIT [AEAD] fake text", "DH1080_INIT_cbc secret",
+		" DH1080_INIT " + l_public, "DH1080_INIT  " + l_public, "DH1080_INIT " + l_public + "A", "DH1080_INIT " + l_public.substr(0, 176), "DH1080_INIT " + l_public + " CBC secret",
+		"DH1080_INIT " + l_public + " secret", "DH1080_INIT " + l_short + "=", "DH1080_init " + l_public, "DH1080_FINISH_cbc " + l_public + " CBC", "DH1080_REPLY " + l_public})
 	{
 		Check(Send("NOTICE Alice :" + l_text).starts_with("NOTICE Alice :+FISH-AEAD1N "), "[" + l_text + "] is sealed");
 		CheckEqual(Receive(s_from + "NOTICE me :" + l_text), s_from + "NOTICE me :[UNAUTHENTICATED] " + l_text.substr(0, l_text.find_last_not_of(' ') + 1) + "\n", "[" + l_text + "] is marked");
 	}
-	for(const std::string l_text : {"DHAEAD1_INIT abc", "DHAEAD2_EK abc", "+FISH-AEAD1K abc", "DH1080_INIT abc CBC", "\x01VERSION mIRC\x01"})
+	for(const std::string l_text : {std::string("DHAEAD1_INIT abc"), std::string("DHAEAD2_EK abc"), std::string("+FISH-AEAD1K abc"), "DH1080_INIT " + l_public + " CBC", "DH1080_FINISH_cbc " + l_public, "DH1080_FINISH " + l_public.substr(0, 178), std::string("\x01VERSION mIRC\x01")})
 		CheckEqual(Receive(s_from + "NOTICE me :" + l_text), s_from + "NOTICE me :" + l_text + "\r\n", l_text + " reaches mIRC as it is");
 
 	// CTCP replies, which mIRC sends by itself.
@@ -362,6 +368,26 @@ static void TestMarks()
 	for(const std::string l_line : {":Carl!u@h PRIVMSG me :\x01""SOUND a.wav text\x01", ":Alice!u@h PRIVMSG me :\x01""SOUNDS a.wav text\x01", ":Alice!u@h NOTICE me :\x01""SOUND a.wav text\x01", ":Alice!u@h PRIVMSG me :\x01VERSION\x01"})
 		CheckEqual(Receive(l_line), l_line + "\r\n", l_line + " is unchanged");
 	CheckEqual(Receive(":Alice!u@h NOTICE word"), ":Alice!u@h NOTICE * :" + l_mark + "word\n", "a notice with only one word");
+	// Names of a long list are not looked up. Such a line is marked, and does not take long.
+	const auto l_names = [](size_t a_count) {
+		std::string l_list;
+		for(size_t i = 0; i < a_count; ++i)
+			l_list += "n" + std::to_string(i) + ",";
+		return l_list + "me";
+	};
+	for(const std::string l_command : {"PRIVMSG", "NOTICE"})
+	{
+		std::string l_list = l_names(19);
+		CheckEqual(Receive(":Eve!u@h " + l_command + " " + l_list + " :hello"), ":Eve!u@h " + l_command + " " + l_list + " :hello\r\n", "a list without a key");
+		l_list += ",#aead"; // The name that has the key is the last of 21.
+		CheckEqual(Receive(":Eve!u@h " + l_command + " " + l_list + " :[AEAD] fake"), ":Eve!u@h " + l_command + " " + l_list + " :" + l_mark + "[AEAD] fake\n", "more names than are looked up");
+		l_list = l_names(18) + ",#aead";
+		CheckEqual(Receive(":Eve!u@h " + l_command + " " + l_list + " :[AEAD] fake"), ":Eve!u@h " + l_command + " " + l_list + " :" + l_mark + "[AEAD] fake\n", "the last name that is looked up");
+		l_list = l_names(20000);
+		const auto l_start = std::chrono::steady_clock::now();
+		CheckEqual(Receive(":Eve!u@h " + l_command + " " + l_list + " :[AEAD] fake"), ":Eve!u@h " + l_command + " " + l_list + " :" + l_mark + "[AEAD] fake\n", "a very long list");
+		Check(std::chrono::steady_clock::now() - l_start < std::chrono::seconds(1), "a very long list is read at once");
+	}
 	CheckEqual(Receive("TOP\rIC #aead :fake"), "TOPIC #aead :" + l_mark + "fake\n", "a CR in a topic line");
 	// mIRC ignores what follows a NUL. The result still ends the line.
 	using namespace std::string_literals;
