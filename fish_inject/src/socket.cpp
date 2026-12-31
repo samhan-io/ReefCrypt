@@ -10,7 +10,7 @@ CSocketInfo::CSocketInfo(SOCKET s, const PInjectEngines& engines) :
 	m_engines(engines),
 	m_state(MSCK_INITIALIZING),
 	m_ssl(false), m_usedSTARTTLS(false),
-	m_firstLine(true), m_longLine(false), m_registering(false), m_socks5(false), m_midLine(false), m_unknownLines(0),
+	m_firstLine(true), m_longLine(false), m_registering(false), m_socks5(false), m_midLine(false), m_skipLine(false), m_skipReported(false), m_unknownLines(0),
 	m_webSocketOpen(false), m_webSocketBroken(false),
 	m_linesSent(0), m_linesReceived(0),
 	m_linesEncrypted(0), m_linesDecrypted(0)
@@ -656,6 +656,7 @@ bool CSocketInfo::OnSending(bool a_ssl, const char* a_data, size_t a_len)
 		// What arrived in plain text must not appear on the encrypted connection.
 		m_receivingBuffer.clear();
 		m_receivedBuffer.clear();
+		m_skipLine = false;
 		m_sendingBuffer.clear();
 	}
 
@@ -721,13 +722,23 @@ void CSocketInfo::OnReceiving(bool a_ssl, const char* a_data, size_t a_len)
 		a_len -= l_rest;
 	}
 
+	if (m_skipLine)
+	{
+		const char* const l_end = std::find(a_data, a_data + a_len, '\n');
+		if (l_end == a_data + a_len)
+			return;
+		m_skipLine = false;
+		a_len -= l_end + 1 - a_data;
+		a_data = l_end + 1;
+	}
+
+	size_t l_start = 0;
+	std::string::size_type l_pos = m_receivingBuffer.size(); // No LF in front of this.
 	m_receivingBuffer.append(a_data, a_len);
 
-	std::string::size_type l_pos;
-	while((l_pos = m_receivingBuffer.find("\n")) != std::string::npos)
+	for (; (l_pos = m_receivingBuffer.find('\n', l_pos)) != std::string::npos; l_start = ++l_pos)
 	{
-		std::string l_line = m_receivingBuffer.substr(0, l_pos + 1);
-		m_receivingBuffer.erase(0, l_pos + 1);
+		std::string l_line = m_receivingBuffer.substr(l_start, l_pos + 1 - l_start);
 
 		INJECT_DEBUG_MSG(l_line);
 
@@ -742,6 +753,18 @@ void CSocketInfo::OnReceiving(bool a_ssl, const char* a_data, size_t a_len)
 		}
 
 		m_receivedBuffer += l_line;
+	}
+	m_receivingBuffer.erase(0, l_start);
+
+	// Far more than any line, with all its tags. Without the check by the engine, no part of it may reach mIRC.
+	constexpr size_t MAX_LINE = 1024 * 1024;
+	if (m_receivingBuffer.size() > MAX_LINE)
+	{
+		m_receivingBuffer = {};
+		m_skipLine = true;
+		if (!m_skipReported)
+			m_receivedBuffer += ":ReefCrypt NOTICE * :*** ReefCrypt: the server sent a line of more than 1 MiB. It is not shown.\r\n";
+		m_skipReported = true;
 	}
 }
 

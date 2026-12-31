@@ -1920,6 +1920,44 @@ static void TestWebSocket()
 }
 
 
+// A line without an end must not fill the memory, and no part of it may reach mIRC.
+static void TestEndlessLine()
+{
+	Connection l_irc(74);
+	const std::string l_normal = ":a!u@h PRIVMSG me :hello\r\n";
+	const std::string l_block(4096, 'x');
+	const auto l_long = [&](size_t a_bytes) {
+		std::string l_shown = l_irc.ReceiveRaw(":a!u@h PRIVMSG me :");
+		for(size_t l_sent = 0; l_sent < a_bytes; l_sent += l_block.size())
+			l_shown += l_irc.ReceiveRaw(l_block);
+		return l_shown;
+	};
+	Check(l_long(1000 * 1000).empty(), "a line below the limit waits for its end");
+	std::string l_shown = l_irc.ReceiveRaw("\r\n");
+	while(!l_shown.ends_with('\n'))
+	{
+		const std::string l_part = l_irc.ReceiveRaw("");
+		if(l_part.empty())
+			break;
+		l_shown += l_part;
+	}
+	Check(l_shown.size() > 1000 * 1000 && l_shown.starts_with(":a!u@h PRIVMSG me :xxx") && l_shown.ends_with("x\r\n"), "a line below the limit is complete");
+
+	l_shown = l_long(3 * 1024 * 1024);
+	Check(l_shown.starts_with(":ReefCrypt NOTICE * :") && std::count(l_shown.begin(), l_shown.end(), '\n') == 1 && !Contains(l_shown, "xxx"), "one message for a line above the limit: " + l_shown.substr(0, 200));
+	Check(l_irc.ReceiveRaw(":a!u@h PRIVMSG me :rest").empty(), "the rest is not shown");
+	Check(l_irc.ReceiveRaw(" of it\r\n" + l_normal + ":a!u@h PRIV") == l_normal, "the next line is shown");
+	Check(l_irc.ReceiveRaw("MSG me :split\r\n") == ":a!u@h PRIVMSG me :split\r\n", "a split line behind it is shown");
+	Check(l_long(2 * 1024 * 1024).empty(), "no second message");
+	Check(l_irc.ReceiveRaw("\n").empty() && l_irc.ReceiveRaw(l_normal) == l_normal, "a second long line ends as well");
+	// The end can come one byte at a time.
+	std::string l_bytes;
+	for(const char l_char : l_normal + l_normal)
+		l_bytes += l_irc.ReceiveRaw(std::string(1, l_char));
+	Check(l_bytes == l_normal + l_normal, "lines that arrive byte by byte");
+}
+
+
 int wmain(int argc, wchar_t** argv)
 {
 	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
@@ -1966,6 +2004,7 @@ int wmain(int argc, wchar_t** argv)
 	TestServerReport();
 	TestCommandAfterCr();
 	TestListBeforeCr();
+	TestEndlessLine();
 	TestCodePage();
 	TestEmptySection();
 	TestOddTargets();
