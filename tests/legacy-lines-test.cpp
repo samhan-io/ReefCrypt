@@ -1,0 +1,1201 @@
+// Outgoing and incoming legacy (ECB/CBC) lines, driven through the real socket class and
+// engine list of fish_inject, with the engine of fish_10 compiled in.
+#include "../fish_10/src/fish-main.cpp"
+#include "inject-socket.h"
+#include <cstdio>
+#include <openssl/provider.h>
+
+namespace fish_aead::test
+{
+// The lines of one process are not accepted by itself.
+void UsePeer(std::size_t peer);
+}
+
+static int s_failures = 0;
+static wchar_t s_iniPath[MAX_PATH];
+static std::vector<std::string> s_echoes;
+
+static void Check(bool a_ok, const std::string& a_what)
+{
+	if(!a_ok)
+	{
+		std::fprintf(stderr, "FAIL: %s\n", a_what.c_str());
+		++s_failures;
+	}
+}
+
+
+// Stands in for the mIRC main window and records the commands the DLL sends to it.
+static LRESULT CALLBACK MircWindow(HWND a_window, UINT a_message, WPARAM a_wParam, LPARAM a_lParam)
+{
+	if(a_message == WM_USER + 200)
+	{
+		wchar_t l_name[16];
+		swprintf_s(l_name, L"mIRC%d", static_cast<int>(a_lParam));
+		const HANDLE l_mapping = ::OpenFileMappingW(FILE_MAP_READ, FALSE, l_name);
+		if(const void* l_view = l_mapping ? ::MapViewOfFile(l_mapping, FILE_MAP_READ, 0, 0, 0) : nullptr)
+		{
+			s_echoes.push_back(static_cast<const char*>(l_view));
+			::UnmapViewOfFile(l_view);
+		}
+		if(l_mapping)
+			::CloseHandle(l_mapping);
+		return 0;
+	}
+	return ::DefWindowProcW(a_window, a_message, a_wParam, a_lParam);
+}
+
+
+class Connection
+{
+public:
+	explicit Connection(SOCKET a_socket, const std::string& a_names = ":srv 005 me NETWORK=Net :are supported by this server") : m_engines(std::make_shared<CInjectEngines>()), m_id(a_socket), m_socket(a_socket, m_engines)
+	{
+		m_engines->Register(nullptr, &g_engine_export);
+		m_socket.OnSending(false, "CAP LS\r\n", 8);
+		m_socket.GetSendBuffer();
+		if(!a_names.empty())
+			Receive(a_names);
+	}
+	~Connection() { m_engines->OnSocketClosed(m_id); }
+
+	// The bytes that would reach the server.
+	std::string Send(const std::string& a_line)
+	{
+		const std::string l_raw = a_line + "\r\n";
+		m_socket.OnSending(false, l_raw.data(), l_raw.size());
+		return m_socket.GetSendBuffer();
+	}
+
+	std::string Receive(const std::string& a_line)
+	{
+		const std::string l_raw = a_line + "\r\n";
+		m_socket.OnReceiving(false, l_raw.data(), l_raw.size());
+		return m_socket.ReadFromRecvBuffer(65536);
+	}
+
+private:
+	PInjectEngines m_engines;
+	SOCKET m_id;
+	CSocketInfo m_socket;
+};
+
+
+static std::vector<std::string> Lines(const std::string& a_wire)
+{
+	std::vector<std::string> l_lines;
+	size_t l_start = 0;
+	for(size_t l_end; (l_end = a_wire.find('\n', l_start)) != std::string::npos; l_start = l_end + 1)
+		l_lines.push_back(a_wire.substr(l_start, l_end - l_start));
+	Check(l_start == a_wire.size(), "every line is terminated");
+	return l_lines;
+}
+
+
+static bool Contains(const std::string& a_text, const std::string& a_part)
+{
+	return a_text.find(a_part) != std::string::npos;
+}
+
+
+static void SetKey(const char* a_contact, const char* a_key)
+{
+	Check(GetBlowIni()->WriteBlowKey("Net", a_contact, std::string(a_key)), std::string("store a key for ") + a_contact);
+}
+
+
+static void TestNoticeTargets()
+{
+	Connection l_irc(1);
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+
+	for(const std::string l_cmd : {"NOTICE", "PRIVMSG", "notice"})
+	{
+		auto l_wire = l_irc.Send(l_cmd + " #ecb,#cbc :secret text");
+		auto l_lines = Lines(l_wire);
+		Check(!Contains(l_wire, "secret"), l_cmd + " to two channels is not sent in plaintext");
+		Check(l_lines.size() == 2 && l_lines[0].starts_with(l_cmd + " #ecb :+OK ") && l_lines[1].starts_with(l_cmd + " #cbc :+OK *"),
+			l_cmd + " uses the key and mode of each target");
+
+		l_wire = l_irc.Send("@label=1 " + l_cmd + " #ecb,#cbc :secret text");
+		l_lines = Lines(l_wire);
+		Check(l_lines.size() == 2 && !Contains(l_wire, "secret") && l_lines[1].starts_with("@label=1 " + l_cmd + " #cbc :+OK *"),
+			"tagged " + l_cmd + " to two channels");
+
+		// Empty names must not switch encryption off.
+		l_wire = l_irc.Send(l_cmd + " #ecb,,#cbc, :secret text");
+		Check(Lines(l_wire).size() == 2 && !Contains(l_wire, "secret"), l_cmd + " with empty names in the list");
+
+		// A target without a key keeps getting plaintext, the other one does not.
+		l_lines = Lines(l_irc.Send(l_cmd + " #ecb,#open :text"));
+		Check(l_lines.size() == 2 && l_lines[0].starts_with(l_cmd + " #ecb :+OK ") && l_lines[1] == l_cmd + " #open :text\r",
+			l_cmd + " to a channel with and one without a key");
+
+		const std::string l_plain = l_cmd + " #open,#other :text";
+		Check(l_irc.Send(l_plain) == l_plain + "\r\n", l_cmd + " without any key is unchanged");
+	}
+
+	// Key exchange notices stay readable, whatever the target list looks like.
+	for(const std::string l_text : {"DH1080_INIT abc CBC", "DH1080_FINISH abc", "DH1080_FINISH_cbc abc", "DHAEAD1_INIT abc"})
+	{
+		for(const std::string l_target : {"#ecb", "#ecb,#cbc"})
+		{
+			const std::string l_line = "NOTICE " + l_target + " :" + l_text;
+			Check(l_irc.Send(l_line) == l_line + "\r\n", l_line + " is not encrypted");
+		}
+	}
+
+	GetBlowIni()->SetInt(L"encrypt_notice", 0);
+	const std::string l_off = "NOTICE #ecb,#cbc :text";
+	Check(l_irc.Send(l_off) == l_off + "\r\n", "encrypt_notice=0 leaves notices alone");
+}
+
+
+static bool Unchanged(Connection& a_irc, const std::string& a_line)
+{
+	return a_irc.Send(a_line) == a_line + "\r\n";
+}
+
+
+// Sends a line that must leave as a_head + "+OK ..." for the given key.
+static void CheckSent(Connection& a_irc, const std::string& a_line, const std::string& a_head, const std::string& a_key, bool a_cbc,
+	const std::string& a_text = "secret")
+{
+	const auto l_wire = a_irc.Send(a_line);
+	const std::string l_before = a_head + (a_cbc ? "+OK *" : "+OK ");
+	std::string l_plain;
+	Check(l_wire.starts_with(l_before) && l_wire.ends_with("\n")
+		&& blowfish_decrypt_auto(a_cbc, l_wire.substr(l_before.size(), l_wire.size() - l_before.size() - 1), l_plain, a_key) == 0
+		&& l_plain == a_text, "encrypted: " + a_line + " -> " + l_wire);
+}
+
+
+static std::string Encrypted(const std::string& a_text, const std::string& a_key, bool a_cbc)
+{
+	std::string l_cipher;
+	blowfish_encrypt_auto(a_cbc, a_text, l_cipher, a_key);
+	return (a_cbc ? "+OK *" : "+OK ") + l_cipher;
+}
+
+
+static void TestKeyExchangeNotices()
+{
+	Connection l_irc(7);
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+	for(const std::string l_text : {"DHL parcel secret", "DHL_parcel", "DH secret", "DH1080_INIT", "DH1080 _INIT secret", "DH-X_Y secret", "DH1080_INIT  secret",
+		"dh1080_INIT secret", "DH\xC9_X secret", "XDH1080_INIT secret"})
+		CheckSent(l_irc, "NOTICE #ecb :" + l_text, "NOTICE #ecb :", "ecb-key", false, l_text);
+	for(const std::string l_text : {"DH1080_INIT abc CBC", "DH1080_INIT_cbc abc", "DHAEAD1_REVEAL abc", "DHx_ abc", "DH_KX abc"})
+		Check(Unchanged(l_irc, "NOTICE #ecb :" + l_text), l_text + " is a key exchange");
+	CheckSent(l_irc, "PRIVMSG #ecb :DH1080_INIT secret", "PRIVMSG #ecb :", "ecb-key", false, "DH1080_INIT secret");
+}
+
+
+static void TestPlainPrefix()
+{
+	Connection l_irc(8);
+	const auto l_set = [](const wchar_t* a_value) { ::WritePrivateProfileStringW(L"FiSH", L"plain_prefix", a_value, s_iniPath); };
+	const std::string l_head = "PRIVMSG #ecb :";
+	for(const wchar_t* l_value : {static_cast<const wchar_t*>(nullptr), L"\"+p \""})
+	{
+		l_set(l_value);
+		Check(PlainPrefix(*GetBlowIni()) == "+p ", "the default prefix keeps its space");
+		CheckSent(l_irc, l_head + "+picard secret", l_head, "ecb-key", false, "+picard secret");
+		CheckSent(l_irc, l_head + "+p", l_head, "ecb-key", false, "+p");
+		Check(l_irc.Send(l_head + "+p text") == l_head + "text\n", "the default prefix works");
+	}
+	for(const wchar_t* l_value : {L"", L"\"\""})
+	{
+		l_set(l_value);
+		CheckSent(l_irc, l_head + "+p secret", l_head, "ecb-key", false, "+p secret");
+	}
+	l_set(L"PLAIN");
+	Check(l_irc.Send(l_head + "PLAINtext") == l_head + "text\n", "a configured prefix is used as it is");
+	l_set(L"\"+p \"");
+	Check(GetBlowIni()->GetStringW(L"missing").empty() && GetBlowIni()->GetStringW(L"missing", L" x ") == L" x ", "other defaults keep their spaces");
+}
+
+
+static bool Blocked(Connection& a_irc, const std::string& a_line)
+{
+	const size_t l_echoes = s_echoes.size();
+	return a_irc.Send(a_line).empty() && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "sent: ")
+		&& !Contains(s_echoes.back(), "secret");
+}
+
+
+// Another mIRC uses the same name for the memory in which a message is handed over.
+static void TestMessageNameInUse()
+{
+	Connection l_irc(3100);
+	const HANDLE l_other = ::CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4096, L"mIRC81");
+	bool l_shown = l_other != nullptr;
+	for(int i = 0; i < 40; ++i)
+		l_shown = Blocked(l_irc, "PRIVMSG #ecb two secret") && l_shown;
+	Check(l_shown, "every message is shown while a name is in use");
+	::CloseHandle(l_other);
+	const HANDLE l_left = ::OpenFileMappingW(FILE_MAP_READ, FALSE, L"mIRC81");
+	Check(!l_left, "a name that was in use is free again");
+	if(l_left)
+		::CloseHandle(l_left);
+}
+
+
+static void TestLineForms()
+{
+	Connection l_irc(6);
+	GetBlowIni()->SetInt(L"encrypt_action", 1);
+	GetBlowIni()->SetSectionBool("Net", "#ecb", L"encrypt_topic", true);
+	for(const std::string l_before : {"", " ", "   ", "@label=1 ", "@label=1   ", ":me ", ":me!u@h   ", "@label=1 :me ", " @label=1  :me  "})
+	{
+		for(const std::string l_cmd : {"PRIVMSG ", "privmsg   ", "NOTICE ", "Notice  "})
+		{
+			for(const std::string l_gap : {" ", "   "})
+			{
+				const std::string l_head = l_before + l_cmd + "#EcB" + l_gap;
+				CheckSent(l_irc, l_head + ":secret", l_head + ":", "ecb-key", false);
+				CheckSent(l_irc, l_head + ":two : secret", l_head + ":", "ecb-key", false, "two : secret");
+				CheckSent(l_irc, l_head + "secret", l_head + ":", "ecb-key", false);
+				Check(Blocked(l_irc, l_head + "two secret"), "blocked: " + l_head + "two secret");
+				Check(Blocked(l_irc, l_head + "two :secret"), "blocked: " + l_head + "two :secret");
+				const auto l_list = l_irc.Send(l_before + l_cmd + "#open,#ecb" + l_gap + "secret");
+				Check(Lines(l_list).size() == 2 && Contains(l_list, "#ecb :+OK "), "list: " + l_list);
+			}
+			Check(Unchanged(l_irc, l_before + l_cmd + "#open  two words"), "a target without a key is unchanged");
+			Check(Unchanged(l_irc, l_before + l_cmd + "#ecb"), "a line without text is unchanged");
+		}
+		for(const std::string l_action : {"\x01""action secret\x01", "\x01""Action secret"})
+			Check(l_irc.Send(l_before + "PRIVMSG #ecb :" + l_action) == l_before + "PRIVMSG #ecb :\x01""ACTION " + Encrypted("secret", "ecb-key", false) + "\x01\n", "an action in small letters");
+		Check(l_irc.Receive(":bob!b@h PRIVMSG #ecb :\x01""action " + Encrypted("waves", "ecb-key", false) + "\x01").starts_with(":bob!b@h PRIVMSG #ecb :\x01""ACTION waves"), "an incoming action in small letters");
+		Check(l_irc.Send(l_before + "PRIVMSG  #ecb  :\x01""ACTION secret\x01")
+			== l_before + "PRIVMSG  #ecb  :\x01""ACTION " + Encrypted("secret", "ecb-key", false) + "\x01\n", "an action after extra spaces");
+		CheckSent(l_irc, l_before + "TOPIC  #ecb  :secret", l_before + "TOPIC  #ecb  :", "ecb-key", false);
+		CheckSent(l_irc, l_before + "TOPIC #ecb secret", l_before + "TOPIC #ecb :", "ecb-key", false);
+		Check(Unchanged(l_irc, l_before + "TOPIC #ecb"), "asking for a topic is unchanged");
+	}
+	for(const std::string l_line : {"", " ", ":", "@", "@a", ":me", "@a :me", "PRIVMSG", "PRIVMSG ", "PRIVMSG #ecb ", "PRIVMSG #ecb :", "PRIVMSG  :secret",
+		"CPRIVMSG Bob", "CPRIVMSG Bob #x", "CPRIVMSG Bob #x ", "JOIN #ecb", "PRIVMSG #ecb :\x01VERSION\x01"})
+		Check(Unchanged(l_irc, l_line), "unchanged: " + l_line);
+
+	// Servers that end a line at a lone CR see a second command.
+	auto l_wire = l_irc.Send("PRIVMSG #open :text\rPRIVMSG #ecb,#cbc :secret\rJOIN #x");
+	auto l_lines = Lines(l_wire);
+	Check(l_wire.starts_with("PRIVMSG #open :text\rPRIVMSG #ecb :+OK ") && l_lines.size() == 3 && !Contains(l_wire, "secret")
+		&& l_wire.ends_with("\nJOIN #x\r\n"), "a second command after a lone CR");
+	for(const std::string l_line : {"PRIVMSG #open :a\rb", "JOIN #x\rPRIVMSG #open :text", "\r\r", "a\r"})
+		Check(Unchanged(l_irc, l_line), "a CR without a keyed target is unchanged");
+	CheckSent(l_irc, "PRIVMSG #ecb :a\rsecret", "PRIVMSG #ecb :", "ecb-key", false, "asecret"); // Decryption removes the CR.
+}
+
+
+static void TestTargetNames()
+{
+	Connection l_irc(4);
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+	SetKey("Bob", "bob-key");
+	SetKey("&local", "local-key");
+	SetKey("&#both", "both-key");
+	SetKey("#both", "wrong");
+	SetKey("%#lit", "lit-key");
+	SetKey("#lit", "wrong");
+	SetKey("+modeless", "modeless-key");
+	SetKey("foo", "wrong");
+
+	for(const std::string l_cmd : {"NOTICE ", "PRIVMSG "})
+	{
+		for(const std::string l_status : {"@", "+", "%", "~", "&", "!", "@+", "~&@%+", "&@", "@&"})
+		{
+			CheckSent(l_irc, l_cmd + l_status + "#ecb :secret", l_cmd + l_status + "#ecb :", "ecb-key", false);
+			CheckSent(l_irc, l_cmd + l_status + "#CBC :secret", l_cmd + l_status + "#CBC :", "cbc-key", true);
+			Check(Unchanged(l_irc, l_cmd + l_status + "#open :text"), "a status target without a key");
+
+			const std::string l_from = ":Eve!u@h " + l_cmd + l_status + "#ecb :";
+			Check(l_irc.Receive(l_from + Encrypted("hello", "ecb-key", false)) == l_from + "hello\n", "received: " + l_from);
+		}
+		// The literal name has priority, and "&", "+" and "!" also begin real channel names.
+		const std::pair<std::string, std::string> l_literal[] = {{"&#both", "both-key"}, {"@&#both", "both-key"}, {"%#lit", "lit-key"},
+			{"&local", "local-key"}, {"@&local", "local-key"}, {"@+modeless", "modeless-key"}};
+		for(const auto& [l_target, l_key] : l_literal)
+		{
+			CheckSent(l_irc, l_cmd + l_target + " :secret", l_cmd + l_target + " :", l_key, false);
+			const std::string l_from = ":Eve!u@h " + l_cmd + l_target + " :";
+			Check(l_irc.Receive(l_from + Encrypted("hello", l_key, false)) == l_from + "hello\n", "received: " + l_from);
+		}
+		CheckSent(l_irc, l_cmd + "+modeless :secret", l_cmd + "+modeless :", "modeless-key", false);
+		for(const std::string l_target : {"+foo", "@foo", "&ecb", "@", "&", "!foo", "$#ecb"})
+			Check(Unchanged(l_irc, l_cmd + l_target + " :text"), "no key belongs to " + l_target);
+
+		for(const std::string l_target : {"Bob@irc.example.org", "bob%host", "Bob!user@host"})
+			CheckSent(l_irc, l_cmd + l_target + " :secret", l_cmd + l_target + " :", "bob-key", false);
+		SetKey("Bob@literal", "literal-key");
+		CheckSent(l_irc, l_cmd + "Bob@literal :secret", l_cmd + "Bob@literal :", "literal-key", false);
+		Check(Unchanged(l_irc, l_cmd + "Al@irc.example.org :text"), "nick@server without a key");
+
+		const auto l_lines = Lines(l_irc.Send(l_cmd + "@#ecb,Bob@srv,+#open :secret"));
+		Check(l_lines.size() == 3 && l_lines[0].starts_with(l_cmd + "@#ecb :+OK ") && l_lines[1].starts_with(l_cmd + "Bob@srv :+OK ")
+			&& l_lines[2] == l_cmd + "+#open :secret\r", "a list of status targets");
+	}
+
+	for(const std::string l_cmd : {"CPRIVMSG ", "CNOTICE "})
+	{
+		CheckSent(l_irc, l_cmd + "Bob #open :secret", l_cmd + "Bob #open :", "bob-key", false);
+		CheckSent(l_irc, l_cmd + " Bob  #open  :secret", l_cmd + " Bob  #open  :", "bob-key", false);
+		CheckSent(l_irc, l_cmd + "Bob #open secret", l_cmd + "Bob #open :", "bob-key", false);
+		for(const std::string l_list : {"Bob,Al", "Al,Bob", "Al,,Bob,", "Al,@#ecb"})
+			Check(Blocked(l_irc, l_cmd + l_list + " #open :secret"), l_cmd + l_list + " is blocked");
+		Check(Unchanged(l_irc, l_cmd + "Al,Dave #open :text"), "a list without keys");
+	}
+	Check(Unchanged(l_irc, "CNOTICE Bob,Al #open :DH1080_INIT abc"), "a key exchange notice to a list");
+
+	for(const std::string l_cmd : {"WALLCHOPS", "wallhops", ":me  WALLVOICES ", "@label=1 WALLCHOPS"})
+	{
+		Check(Blocked(l_irc, l_cmd + " #ecb :secret") && Blocked(l_irc, l_cmd + " #open,@#ecb secret"), l_cmd + " is blocked");
+		Check(Unchanged(l_irc, l_cmd + " #open :text") && Unchanged(l_irc, l_cmd), l_cmd + " without a key is unchanged");
+	}
+
+	GetBlowIni()->SetInt(L"encrypt_notice", 0);
+	Check(Unchanged(l_irc, "WALLCHOPS #ecb :text"), "encrypt_notice=0 applies to WALLCHOPS");
+	for(const std::string l_target : {"@#ecb", "Bob@srv", "#ecb"})
+		Check(Unchanged(l_irc, "NOTICE " + l_target + " :text"), "encrypt_notice=0 applies to " + l_target);
+	Check(Unchanged(l_irc, "CNOTICE Bob,Al #open :text"), "encrypt_notice=0 applies to CNOTICE");
+	GetBlowIni()->SetInt(L"encrypt_notice", 1);
+}
+
+
+static void TestAeadTargets()
+{
+	Connection l_irc(5);
+	const std::string l_key(64, 'a');
+	Check(GetBlowIni()->SetAeadKey("Net", "#aead", l_key) && GetBlowIni()->SetAeadKey("Net", "#dual", l_key)
+		&& GetBlowIni()->SetAeadKey("Net", "Carl", l_key), "store AEAD keys");
+	SetKey("#dual", "dual-key");
+
+	for(const std::string l_target : {"@#aead", "&#aead", "@+#aead", "&@#aead", "!#aead", "Carl@srv"})
+	{
+		for(const std::string l_before : {"", "@label=1 ", ":me ", " ", "@label=1  :me  "})
+		{
+			const auto l_wire = l_irc.Send(l_before + "PRIVMSG " + l_target + " :secret");
+			Check(l_wire.empty() || l_wire.starts_with(l_before + "PRIVMSG " + l_target + " :+FISH-AEAD1 "), "AEAD message to " + l_target + ": " + l_wire);
+			const size_t l_echoes = s_echoes.size();
+			Check(Unchanged(l_irc, l_before + "NOTICE " + l_target + " :text") && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "NOTICE is not protected by AEAD"),
+				"AEAD: a notice to " + l_target + " has a warning");
+		}
+		Check(Unchanged(l_irc, "NOTICE " + l_target + " :DHAEAD1_INIT abc"), "AEAD: key exchange notice to " + l_target);
+	}
+	const size_t l_echoes = s_echoes.size();
+	Check(l_irc.Send("WALLCHOPS #aead :text").empty() && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "cannot be protected by AEAD"), "AEAD: WALLCHOPS is not sent");
+	CheckSent(l_irc, "NOTICE @#dual :secret", "NOTICE @#dual :", "dual-key", false);
+	Check(l_irc.Send("PRIVMSG #aead\rPRIVMSG #aead :secret").find("secret") == std::string::npos, "AEAD: second command after a CR");
+}
+
+
+static std::string AllowPlain(const std::string& a_args)
+{
+	char l_data[MIRC_PARAM_DATA_LENGTH_LOW];
+	strcpy_s(l_data, a_args.c_str());
+	return FiSH_AllowPlain10(nullptr, nullptr, l_data, nullptr, FALSE, FALSE) == MIRC_RET_DATA_RETURN ? l_data : "halt";
+}
+
+
+static std::string ReportServer(const std::string& a_args)
+{
+	char l_data[MIRC_PARAM_DATA_LENGTH_LOW];
+	strcpy_s(l_data, a_args.c_str());
+	return FiSH_ReportServer10(nullptr, nullptr, l_data, nullptr, FALSE, FALSE) == MIRC_RET_DATA_RETURN ? l_data : "halt";
+}
+
+
+// What happens when mIRC gets the 001 line: the script reports the address that the user connected to.
+static void ReportAddress(Connection& a_irc, const std::string& a_server)
+{
+	a_irc.Receive(":irc.test 001 me :Welcome");
+	Check(ReportServer("me irc.test " + a_server) == "ok", "the address " + a_server + " is reported");
+}
+
+
+static void WriteIni(const char* a_text)
+{
+	FILE* l_file = nullptr;
+	if(_wfopen_s(&l_file, s_iniPath, L"wb"))
+		return Check(false, "create the test profile");
+	std::fputs(a_text, l_file);
+	std::fclose(l_file);
+	GetBlowIni()->SetIniPath(s_iniPath);
+}
+
+
+// A server chooses its NETWORK name, and must not switch a contact with a key to plain text with it.
+static void TestOtherNetwork()
+{
+	const std::string l_rename = ":srv 005 me NETWORK=Other :are supported by this server";
+	for(const bool l_noLegacy : {true, false})
+	{
+		// With no_legacy=0 these keys come from an older no_legacy=1 profile, or the global one was removed.
+		WriteIni((std::string("[FiSH]\r\nencrypt_notice=1\r\nencrypt_action=1\r\nplain_prefix=\"+p \"\r\nno_legacy=") + (l_noLegacy ? "1" : "0")
+			+ "\r\n[Net:#key]\r\nkey=secretkey\r\ncbc=1\r\nencrypt_topic=1\r\n[Net:Bob~1~]\r\nkey=bobkey\r\n[Net:#quiet]\r\nkey=k\r\n"
+			"[Net:#link]\r\nAlias=#key\r\n[A:B:#colon]\r\nkey=k\r\n[Net:#own]\r\nkey=k\r\nencrypt_topic=1\r\n[Other:#own]\r\nkey=ownkey\r\n").c_str());
+		const std::string l_mode = l_noLegacy ? "no_legacy=1: " : "no_legacy=0: ";
+		Connection l_irc(20);
+		CheckSent(l_irc, "PRIVMSG #key :secret", "PRIVMSG #key :", "secretkey", true);
+		for(const bool l_named : {true, false})
+		{
+			Connection l_other(21, !l_named ? "" : l_rename);
+			for(const std::string l_line : {"PRIVMSG #key :secret", "PRIVMSG #KEY :secret", "NOTICE #key :secret", "PRIVMSG #key :\x01""ACTION secret\x01", "TOPIC #key :secret",
+				"PRIVMSG @#key :secret", "PRIVMSG Bob[1] :secret", "PRIVMSG bob{1} :secret", "PRIVMSG bob[1]@srv :secret", "PRIVMSG #link :secret", "PRIVMSG #colon :secret",
+				"CNOTICE bob[1],Al #open :secret", "WALLCHOPS #key :secret"})
+				Check(Blocked(l_other, l_line), l_mode + "blocked on another network: " + l_line);
+			for(const std::string l_line : {"PRIVMSG #open :text", "PRIVMSG ey :text", "PRIVMSG #ke :text", "PRIVMSG Net :text", "TOPIC #quiet :text", "TOPIC #key", "TOPIC #key :", "NOTICE #key :DH1080_INIT abc", "PRIVMSG #key :\x01VERSION\x01"})
+				Check(Unchanged(l_other, l_line), l_mode + "unchanged on another network: " + l_line);
+			Check(l_other.Send("PRIVMSG #key :+p text") == "PRIVMSG #key :text\n", l_mode + "the plaintext prefix still works");
+			if(l_named)
+			{
+				CheckSent(l_other, "PRIVMSG #own :secret", "PRIVMSG #own :", "ownkey", false);
+				Check(Unchanged(l_other, "TOPIC #own :text"), l_mode + "a key on this network has its own topic setting");
+			}
+		}
+
+		// The user allows plain text for one contact, on one network and server.
+		Check(AllowPlain("status #open irc.other.net Other") == "none" && AllowPlain("status #key irc.other.net Other") == "blocked"
+			&& AllowPlain("on #key irc.other.net Other") == "allowed" && AllowPlain("status #key irc.other.net Other") == "allowed"
+			&& AllowPlain("status #key irc.net.org Other") == "blocked" && AllowPlain("on #key irc.other.net Net") == "has_key"
+			&& AllowPlain("on #key") == "error", l_mode + "plain text is allowed for a network and server");
+		Connection l_other(22, l_rename);
+		Check(Blocked(l_other, "PRIVMSG #key :secret"), l_mode + "blocked while the server is unknown");
+		ReportAddress(l_other, "IRC.other.net");
+		for(const std::string l_line : {"PRIVMSG #key :text", "PRIVMSG @#key :text", "NOTICE #key :text", "TOPIC #key :text", "PRIVMSG #key :\x01""ACTION text\x01"})
+			Check(Unchanged(l_other, l_line), l_mode + "allowed: " + l_line);
+		Check(Blocked(l_other, "PRIVMSG bob[1] :secret"), l_mode + "other contacts stay blocked");
+		// The server of Net uses the name of the network where plain text is allowed.
+		Connection l_fake(23, l_rename);
+		ReportAddress(l_fake, "irc.net.org");
+		Check(Blocked(l_fake, "PRIVMSG #key :secret") && Blocked(l_fake, "TOPIC #key :secret"), l_mode + "a server cannot use the permission of another network");
+		Connection l_net(24);
+		ReportAddress(l_net, "irc.other.net");
+		CheckSent(l_net, "PRIVMSG #key :secret", "PRIVMSG #key :", "secretkey", true);
+		l_net.Receive(l_rename);
+		Check(Unchanged(l_net, "PRIVMSG #key :text"), l_mode + "allowed after the name of the network arrived");
+		{
+			Connection l_unnamed(25, "");
+			ReportAddress(l_unnamed, "irc.small.net");
+			Check(Blocked(l_unnamed, "PRIVMSG #key :secret") && AllowPlain("on #key irc.small.net") == "allowed" && Unchanged(l_unnamed, "PRIVMSG #key :text"),
+				l_mode + "a server without a network name");
+		}
+		Connection l_reused(25, "");
+		Check(Blocked(l_reused, "PRIVMSG #key :secret"), l_mode + "a new connection has to report its server");
+		Check(AllowPlain("off #key irc.other.net Other") == "blocked" && Blocked(l_other, "PRIVMSG #key :secret"), l_mode + "the permission can be withdrawn");
+		Check(GetBlowIni()->SetAeadKey("Net", "#sealed", std::string(64, 'a')) && AllowPlain("on #sealed irc.other.net Other") == "aead"
+			&& l_other.Send("PRIVMSG #sealed :secret").empty(), l_mode + "AEAD contacts have no such permission");
+
+		// A key here ends the permission, and removing it does not bring it back.
+		Check(AllowPlain("on #key irc.other.net Other") == "allowed" && GetBlowIni()->WriteBlowKey("Other", "#key", std::string("newkey")), l_mode + "set a key");
+		CheckSent(l_other, "PRIVMSG #key :secret", "PRIVMSG #key :", "newkey", false);
+		Check(GetBlowIni()->DeleteBlowKey("Other", "#key") && Blocked(l_other, "PRIVMSG #key :secret"), l_mode + "removing the key does not switch to plain text");
+	}
+
+	// The default profile writes every key for all networks too, so it is used on the other one.
+	WriteIni("[FiSH]\r\nno_legacy=0\r\n");
+	SetKey("#both", "bothkey");
+	Connection l_other(26, l_rename);
+	ReportAddress(l_other, "irc.other.net");
+	CheckSent(l_other, "PRIVMSG #both :secret", "PRIVMSG #both :", "bothkey", false);
+	Check(AllowPlain("on #both irc.other.net Other") == "allowed" && Unchanged(l_other, "PRIVMSG #both :text"), "no_legacy=0: plain text can be allowed on one network");
+	Check(AllowPlain("off #both irc.other.net Other") == "blocked", "no_legacy=0: withdraw the permission");
+	CheckSent(l_other, "PRIVMSG #both :secret", "PRIVMSG #both :", "bothkey", false);
+}
+
+
+// The address of the server belongs to one connection, and a server cannot choose it.
+static void TestServerReport()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:#key]\r\nkey=k\r\n");
+	const std::string l_rename = ":srv 005 me NETWORK=Other :are supported by this server";
+	Check(AllowPlain("on #key good.net Other") == "allowed", "allow plain text on one server");
+	const auto l_allowed = [](Connection& a_irc) { return Unchanged(a_irc, "PRIVMSG #key :text"); };
+	{
+		Connection l_good(70, l_rename), l_evil(71, l_rename);
+		Check(ReportServer("me irc.test good.net") == "error" && !l_allowed(l_good), "there is no 001 line yet");
+		l_good.Receive("@time=1 :irc.test  001 me :x");
+		l_good.Receive(":irc.test 0011 me :x");
+		Check(ReportServer("me irc.test good.net") == "error", "other lines");
+		for(const std::string l_args : {"", "me", "me irc.test", "you irc.test good.net", "me irc.two good.net"})
+		{
+			l_good.Receive("@time=1 :irc.test 001 me");
+			Check(ReportServer(l_args) != "ok" && !l_allowed(l_good), "a report that does not fit: " + l_args);
+		}
+		// Both connections could be meant, so none is allowed.
+		l_evil.Receive(":irc.test 001 me :x");
+		Check(ReportServer("me irc.test good.net") == "error" && ReportServer("me irc.test good.net") == "error" && !l_allowed(l_good) && !l_allowed(l_evil), "two connections with the same line");
+		l_good.Receive(":irc.test 001 me :x");
+		Check(ReportServer("me irc.test good.net") == "ok" && l_allowed(l_good) && !l_allowed(l_evil), "only the connection of the line");
+		Check(ReportServer("me irc.test good.net") == "error", "a line is used once");
+		// Lines on the connection itself change nothing.
+		Check(Unchanged(l_evil, "REEFCRYPT-SERVER good.net") && !l_allowed(l_evil), "an outgoing line reports nothing");
+		l_evil.Send("PONG :x\rREEFCRYPT-SERVER good.net");
+		Check(!l_allowed(l_evil), "neither does one behind a CR");
+		s_welcomeMap[reinterpret_cast<HANDLE>(71)] = {"me", "irc.test", ::GetTickCount() - s_welcomeMs - 1};
+		Check(ReportServer("me irc.test good.net") == "error", "an old line is ignored");
+	}
+	Check(s_welcomeMap.empty() && s_serverMap.empty(), "a closed connection leaves nothing behind");
+}
+
+
+// Servers can also end a line at a CR, so what follows the CR is another command.
+static void TestCommandAfterCr()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\nplain_prefix=\"+p \"\r\n[Net:#key]\r\nkey=k\r\n[Net:#two]\r\nkey=k\r\nencrypt_topic=1\r\n");
+	Check(GetBlowIni()->SetAeadKey("Net", "#aead", std::string(64, 'a')), "store the AEAD key");
+	Connection l_irc(72);
+	// So many of them must not use up the stack.
+	const std::string l_many(20000, '\r');
+	CheckSent(l_irc, l_many + "PRIVMSG #key :secret", l_many + "PRIVMSG #key :", "k", false);
+	for(const std::string l_first : {"PRIVMSG #key :+p text", "PRIVMSG #key,#open :+p text", "PRIVMSG #open :text", "PRIVMSG #key :text", "JOIN #x", "PRIVMSG #key :+p "})
+	{
+		for(const std::string l_second : {"PRIVMSG #two :secret", "PRIVMSG #aead :secret", "TOPIC #two :secret", "\rPRIVMSG #two :secret", "privmsg #open,#two :secret"})
+		{
+			const std::string l_wire = l_irc.Send(l_first + "\r" + l_second);
+			Check(!Contains(l_wire, "#two :secret") && !Contains(l_wire, "#aead :secret"), "a second command after " + l_first + ": " + l_wire);
+		}
+	}
+	// In front of the text, the names behind the CR are not recipients of the first command.
+	for(const std::string l_first : {"PRIVMSG a,b", "PRIVMSG a", "NOTICE a,b,", "@x= :me PRIVMSG a,b", "@x= :me PRIVMSG a,#key", "PRIVMSG", "PRIVMSG a,b "})
+	{
+		const std::string l_wire = l_irc.Send(l_first + "\rPRIVMSG #key :secret");
+		Check(!Contains(l_wire, "secret") && Contains(l_wire, "\rPRIVMSG #key :+OK "), "a list that ends at a CR: " + l_wire);
+	}
+	CheckSent(l_irc, "PRIVMSG #key :a\rb", "PRIVMSG #key :", "k", false, "ab"); // Decryption removes the CR.
+	for(const std::string l_line : {"PRIVMSG a,b :x\ry", "PRIVMSG a,b\rNOTICE c :x", "JOIN #x\rPART #x", "PRIVMSG a,b :text", "\r"})
+		Check(Unchanged(l_irc, l_line), "nothing changes without a key: " + l_line);
+	const std::string l_wire = l_irc.Send("PRIVMSG #key :+p text\rPRIVMSG #two :secret");
+	Check(l_wire.starts_with("PRIVMSG #key :text\nPRIVMSG #two :+OK "), "both commands are sent: " + l_wire);
+}
+
+
+static std::string KeyState(const std::string& a_args)
+{
+	char l_data[MIRC_PARAM_DATA_LENGTH_LOW];
+	strcpy_s(l_data, a_args.c_str());
+	return FiSH_KeyState10(nullptr, nullptr, l_data, nullptr, FALSE, FALSE) == MIRC_RET_DATA_RETURN ? l_data : "halt";
+}
+
+
+// The permission is for a contact, whatever the target looks like.
+static void TestPermissionNames()
+{
+	const std::string l_rename = ":srv 005 me NETWORK=Other :are supported by this server";
+	for(const std::string l_target : {"@#chan", "#chan", "bob@srv", "bob", "bob!u@h"})
+	{
+		WriteIni("[FiSH]\r\nno_legacy=1\r\nencrypt_notice=1\r\n[Net:#chan]\r\nkey=k\r\n[Net:bob]\r\nkey=k\r\n");
+		const std::string l_name = l_target.find('#') != std::string::npos ? "#chan" : "bob";
+		Connection l_irc(80, l_rename);
+		ReportAddress(l_irc, "irc.net");
+		Check(AllowPlain("status " + l_target + " irc.net Other") == "blocked" && Blocked(l_irc, "NOTICE " + l_target + " :secret"), l_target + " is blocked");
+		Check(AllowPlain("on " + l_target + " irc.net Other") == "allowed" && Unchanged(l_irc, "NOTICE " + l_target + " :text") && Unchanged(l_irc, "PRIVMSG " + l_name + " :text"), l_target + " is allowed");
+		Check(AllowPlain("status " + l_name + " irc.net Other") == "allowed", l_target + ": the permission is for " + l_name);
+		Check(GetBlowIni()->WriteBlowKey("Other", l_name, std::string("newkey")), "set a key");
+		for(const std::string l_to : {l_target, l_name})
+		{
+			CheckSent(l_irc, "NOTICE " + l_to + " :secret", "NOTICE " + l_to + " :", "newkey", false);
+			Check(AllowPlain("on " + l_to + " irc.net Other") == "has_key", l_to + " has a key now");
+		}
+	}
+	// The message names the menu if the command would be for another contact.
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:bob|away]\r\nkey=k\r\n[Net:~bob~]\r\nkey=k\r\n[Net:Bob-1]\r\nkey=k\r\n");
+	Connection l_irc(81, l_rename);
+	for(const std::string l_nick : {"bob|away", "[bob]"})
+		Check(Blocked(l_irc, "PRIVMSG " + l_nick + " :secret") && Contains(s_echoes.back(), "Allow plain text here in the menu") && !Contains(s_echoes.back(), "/FiSH.allowplain"), "the message for " + l_nick);
+	Check(Blocked(l_irc, "PRIVMSG Bob-1@srv :secret") && s_echoes.back().ends_with("type /FiSH.allowplain Bob-1"), "the message for a plain nick");
+}
+
+
+// The topic setting of the key counts, whatever the server says about its network.
+static void TestTopicSetting()
+{
+	WriteIni("[FiSH]\r\nno_legacy=0\r\n[Net:#t]\r\nkey=netkey\r\nencrypt_topic=1\r\n[#t]\r\nkey=globalkey\r\nencrypt_topic=0\r\n"
+		"[Net:#off]\r\nkey=k\r\nencrypt_topic=0\r\n[#off]\r\nkey=k\r\nencrypt_topic=0\r\n[Own:#t]\r\nkey=ownkey\r\nencrypt_topic=0\r\n");
+	for(const std::string l_name : {"", ":srv 005 me NETWORK=Other :are supported", ":srv 005 me NETWORK=Net :are supported"})
+	{
+		Connection l_irc(82, l_name);
+		CheckSent(l_irc, "TOPIC #t :secret", "TOPIC #t :", Contains(l_name, "=Net ") ? "netkey" : "globalkey", false);
+		Check(Unchanged(l_irc, "TOPIC #off :text"), "topics are off everywhere");
+	}
+	Connection l_own(83, ":srv 005 me NETWORK=Own :are supported");
+	Check(Unchanged(l_own, "TOPIC #t :text"), "a key on this network has its own topic setting");
+}
+
+
+// mIRC renames a query with the nick. The key does not follow if the server changed its network name first.
+static void TestNickChanges()
+{
+	const std::string l_rename = ":srv 005 me NETWORK=Renamed :are supported by this server", l_key(64, 'a');
+	for(const std::string l_mode : {"no_legacy=1", "no_legacy=0"})
+	{
+		s_renamed.clear();
+		WriteIni(("[FiSH]\r\nencrypt_notice=1\r\nencrypt_action=1\r\nplain_prefix=\"+p \"\r\n" + l_mode + "\r\n[Net:bob]\r\nkey=k\r\n[Net:gone]\r\nkey=k\r\n").c_str());
+		Check(GetBlowIni()->SetAeadKey("Net", "alice", l_key), "store the AEAD key");
+		Connection l_irc(90, l_rename);
+		// Lines that mIRC reads as a nick change.
+		using namespace std::string_literals;
+		const std::string l_nicks[] = {":bob!u@h NICK :bob2 more", ":bob!u@h NICK :  bob7", ":bob!u@h NICK ::bob8", ":bob!u@h NICK :bob9\0 x"s, ":bob NICK bob3", "@time=1 :BOB!u@h nick  :bob4 ", " :bob!u@h  NICK :bo\rb5", ":bob2!u@h NICK Bob6[x]", ":bob6{X}!u@h NICK \xD0\x98", ": bob!u@h NICK :bob10", "@a=b :  bob!u@h NICK bob11", ":\r bob NICK :bob12"};
+		for(const std::string& l_line : l_nicks)
+			Check(l_irc.Receive(l_line) == l_line + "\r\n", "a nick change is not changed: " + l_line);
+		for(const std::string l_nick : {"bob2", "BOB2", "bob3", "bob4", "bob5", "bob6[x]", "bob6{X}", "\xD0\x98", "\xD0\xB8", "bob2@srv", "bob7", "bob8", "bob9", "bob10", "bob11", "bob12"})
+		{
+			Check(Blocked(l_irc, "PRIVMSG " + l_nick + " :secret") && Contains(s_echoes.back(), "a contact with a key changed nick"), l_mode + ": blocked: " + l_nick);
+			Check(Blocked(l_irc, "NOTICE " + l_nick + " :secret") && Blocked(l_irc, "PRIVMSG " + l_nick + " :\x01""ACTION secret\x01") && Blocked(l_irc, "CPRIVMSG " + l_nick + " #x :secret"), l_mode + ": other lines to " + l_nick);
+			Check(AllowPlain("status " + l_nick + " irc.net Renamed") == "blocked", l_mode + ": status of " + l_nick);
+		}
+		Check(l_irc.Send("PRIVMSG bob2 :+p text") == "PRIVMSG bob2 :text\n", l_mode + ": the plaintext prefix still works");
+		Check(KeyState("Renamed bob2") == "renamed" && KeyState("Renamed bob99") == "none", l_mode + ": a key exchange has to ask");
+		Check(CIniKeyStore().HasKeyElsewhere("bob2") && CIniKeyStore().HasKeyElsewhere("bob") && !CIniKeyStore().HasKeyElsewhere("carl"), l_mode + ": an AEAD key exchange has to ask");
+		// AEAD contacts: also with outgoing encryption turned off, and other requests.
+		l_irc.Receive(":alice!u@h NICK alice2");
+		for(const std::string l_text : {"secret", "\x01VERSION secret\x01", "+p secret"})
+			Check(Blocked(l_irc, "PRIVMSG alice2 :" + l_text), l_mode + ": AEAD: blocked: " + l_text);
+		GetBlowIni()->SetInt(L"process_outgoing", 0);
+		Check(Blocked(l_irc, "PRIVMSG alice2 :secret") && Unchanged(l_irc, "PRIVMSG bob2 :text"), l_mode + ": process_outgoing=0");
+		GetBlowIni()->SetInt(L"process_outgoing", 1);
+		// Nothing that the server does ends it.
+		for(const std::string l_line : {":bob2!u@h NICK carl", ":x!u@h NICK bob2", ":bob2!u@h NICK bob2", ":bob2!u@h QUIT :x", ":srv 005 me NETWORK=Net :are supported", ":srv 005 me NETWORK=Third :are supported", ":srv 001 me :x"})
+		{
+			l_irc.Receive(l_line);
+			Check(Blocked(l_irc, "PRIVMSG bob2 :secret"), l_mode + ": still blocked after " + l_line);
+		}
+		Connection l_again(91, l_rename);
+		Check(Blocked(l_irc, "PRIVMSG carl :secret") && Blocked(l_again, "PRIVMSG carl :secret"), l_mode + ": the next nick, and after a reconnect");
+		for(const std::string l_line : {":x!u@h NICK y", ":y!u@h PRIVMSG me :NICK z", ":srv 372 me :bob NICK w", "NICK v", ":bob!u@h NICK", ":bob!u@h NICK :", ":bob!u@h NICKS u", ":bob!u@h NICK BOB", ":x!u@h NICK #open"})
+			l_irc.Receive(l_line);
+		for(const std::string l_nick : {"x", "y", "z", "w", "v", "u", "#open"})
+			Check(Unchanged(l_irc, "PRIVMSG " + l_nick + " :text"), l_mode + ": not blocked: " + l_nick);
+
+		// The user decides: a permission, or a key. The permission also holds for the next nick.
+		ReportAddress(l_irc, "irc.net");
+		l_irc.Receive(l_rename);
+		Check(AllowPlain("on bob2 irc.net Renamed") == "allowed" && Unchanged(l_irc, "PRIVMSG bob2 :text"), l_mode + ": the user allows plain text");
+		Check(AllowPlain("on alice2 irc.net Renamed") == "allowed" && Unchanged(l_irc, "PRIVMSG alice2 :text"), l_mode + ": AEAD: the user allows plain text");
+		l_irc.Receive(":bob2!u@h NICK dora");
+		Check(Unchanged(l_irc, "PRIVMSG dora :text"), l_mode + ": the next nick of a contact with plain text");
+		// It does not hold for another contact who gets the nick.
+		l_irc.Receive(":carl!u@h NICK bob2");
+		Check(Blocked(l_irc, "PRIVMSG bob2 :secret") && AllowPlain("on bob2 irc.net Renamed") == "allowed" && Unchanged(l_irc, "PRIVMSG bob2 :text"), l_mode + ": the user decides again");
+		Check(GetBlowIni()->WriteBlowKey("Renamed", "bob3", std::string("new")), "set a key");
+		CheckSent(l_irc, "PRIVMSG bob3 :secret", "PRIVMSG bob3 :", "new", false);
+		Check(GetBlowIni()->SetAeadKey("Renamed", "bob4", l_key) && Contains(l_irc.Send("PRIVMSG bob4 :secret"), ":+FISH-AEAD1 "), l_mode + ": set an AEAD key");
+
+		// NickTracker copies the key: nothing is blocked.
+		Connection l_net(92);
+		l_net.Receive(":gone!u@h NICK here");
+		Check(RenamedKeys("here") == KEY_BLOWFISH, "the new nick is stored first");
+		char l_copy[MIRC_PARAM_DATA_LENGTH_LOW] = "Net here gone nick";
+		FiSH_WriteAlias10(nullptr, nullptr, l_copy, nullptr, FALSE, FALSE);
+		CheckSent(l_net, "PRIVMSG here :secret", "PRIVMSG here :", "k", false);
+		l_net.Receive(":alice!u@h NICK alice3");
+		s_engineRegistered = true;
+		strcpy_s(l_copy, "Net alice3 alice");
+		FiSH_CopyAeadKey10(nullptr, nullptr, l_copy, nullptr, FALSE, FALSE);
+		Check(Contains(l_net.Send("PRIVMSG alice3 :secret"), ":+FISH-AEAD1 "), l_mode + ": the AEAD key was copied");
+		// A copied key counts like a key that the user set, and the user can remove it.
+		l_net.Receive(l_rename);
+		// Without no_legacy=1 the copy is also the global key.
+		Check((l_mode == "no_legacy=1" ? Blocked(l_net, "PRIVMSG here :secret") : Contains(l_net.Send("PRIVMSG here :secret"), "PRIVMSG here :+OK "))
+			&& l_net.Send("PRIVMSG alice3 :secret").empty(), l_mode + ": a copied key is a key on another network");
+		l_net.Receive(":srv 005 me NETWORK=Net :are supported");
+		Check(!RenamedKeys("here") && !RenamedKeys("alice3") && GetBlowIni()->DeleteBlowKey("Net", "here") && Unchanged(l_net, "PRIVMSG here :text"), l_mode + ": the user removes a copied key");
+
+		// A contact returns to a nick that has a key. The user can still remove this key, but not the block
+		// of a nick without a key.
+		Check(GetBlowIni()->WriteBlowKey("Net", "gone", std::string("k")), "store the key again");
+		l_net.Receive(":alice3!u@h NICK alice");
+		l_net.Receive(":gone!u@h NICK gone2");
+		l_net.Receive(":gone2!u@h NICK gone");
+		Check(RenamedKeys("gone") && RenamedKeys("alice") && RenamedKeys("gone2"), l_mode + ": the contact is back");
+		for(const char* const l_nick : {"gone", "gone2"})
+		{
+			strcpy_s(l_copy, ("Net "s + l_nick).c_str());
+			FiSH_DelKey10(nullptr, nullptr, l_copy, nullptr, FALSE, FALSE);
+		}
+		Check(Unchanged(l_net, "PRIVMSG gone :text") && Blocked(l_net, "PRIVMSG gone2 :secret"), l_mode + ": only a removed key ends the block");
+		for(const char* const l_nick : {"alice", "alice2"})
+		{
+			strcpy_s(l_copy, ("Net "s + l_nick).c_str());
+			FiSH_DelAeadKey10(nullptr, nullptr, l_copy, nullptr, FALSE, FALSE);
+		}
+		Check(!RenamedKeys("alice") && RenamedKeys("alice2"), l_mode + ": AEAD: only a removed key ends the block");
+		Check(GetBlowIni()->SetAeadKey("Net", "alice", l_key), "store the AEAD key again");
+
+		// The list has a limit for each connection. After that, mIRC does not see the change, so that the
+		// window keeps the name with the key. Nothing else is blocked.
+		const size_t l_echoes = s_echoes.size();
+		size_t l_hidden = 0;
+		for(size_t i = 0; i <= s_maxRenamedPerSocket; ++i)
+			l_hidden += l_net.Receive(":bob!u@h NICK n" + std::to_string(i) + std::string(300, 'x')).empty();
+		Check(l_hidden > 0 && l_hidden < 100 && s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "too often"), l_mode + ": too many nick changes, one message: " + std::to_string(l_hidden));
+		Check(l_net.Receive(":x!u@h NICK y") == ":x!u@h NICK y\r\n" && l_net.Receive(":bob!u@h NICK :n5" + std::string(300, 'x')) != "", l_mode + ": other nick changes, and a known nick");
+		Check(Unchanged(l_net, "PRIVMSG stranger :text") && Unchanged(l_net, "PRIVMSG #open :text") && Contains(l_net.Send("PRIVMSG bob :secret"), "+OK "), l_mode + ": others are not blocked");
+		Check(!l_irc.Receive(":bob!u@h NICK another").empty() && Blocked(l_irc, "PRIVMSG another :secret"), l_mode + ": other connections have their own limit");
+		for(HANDLE l_socket = reinterpret_cast<HANDLE>(1000); s_renamed.size() < s_maxRenamed; l_socket = reinterpret_cast<HANDLE>(reinterpret_cast<size_t>(l_socket) + 1))
+			for(int i = 0; i < 500; ++i)
+				StoreNickChange(l_socket, ":bob NICK m" + std::to_string(reinterpret_cast<size_t>(l_socket)) + "x" + std::to_string(i));
+		Check(s_renamed.size() == s_maxRenamed && l_irc.Receive(":bob!u@h NICK last").empty(), l_mode + ": the whole list has a limit");
+	}
+	s_renamed.clear();
+}
+
+
+// Names that a server can send but that are not nicks. The window must not get such a name.
+static void TestNamesThatAreNotNicks()
+{
+	for(const std::string l_name : {"zed@x", "zed!x", "zed%x", "zed,yy", "#zed", "&zed", "@#zed", "~&#zed", "@zed", "!zed", "=zed"})
+	{
+		s_renamed.clear();
+		WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:bob]\r\nkey=k\r\n");
+		Connection l_irc(95, ":srv 005 me NETWORK=Renamed :are supported");
+		const size_t l_echoes = s_echoes.size();
+		for(const std::string l_line : {":bob!u@h NICK :" + l_name, ":bob NICK " + l_name})
+			Check(l_irc.Receive(l_line).empty(), "hidden: " + l_line);
+		Check(s_echoes.size() == l_echoes + 1 && Contains(s_echoes.back(), "a name that is not a nick"), "one message: " + l_name);
+		Check(l_irc.Receive(":eve!u@h NICK " + l_name) == ":eve!u@h NICK " + l_name + "\r\n", "a contact without a key: " + l_name);
+		Check(Unchanged(l_irc, "PRIVMSG #zed :text") && Unchanged(l_irc, "PRIVMSG &zed :text") && Blocked(l_irc, "PRIVMSG bob :secret"), "channels are not blocked: " + l_name);
+	}
+	s_renamed.clear();
+}
+
+
+// A name on the wire, and how mIRC reads and sends it (tested with mIRC 7.86).
+struct Name { std::string wire, mirc; };
+static std::vector<Name> Nicks()
+{
+	using namespace std::string_literals;
+	return {{"zed", "zed"}, {"ZeD", "ZeD"}, {"z\xC3\xB6" "d", "z\xC3\xB6" "d"}, {"z\xF6" "d", "z\xC3\xB6" "d"}, {"z\xD6" "d", "z\xC3\x96" "d"},
+		{"z\x80\x81\x9D" "b", "z\xC2\x80\xC2\x81\xC2\x9D" "b"}, {"z\xC3", "z\xC3\x83"}, {"\xC3\xA9\xF6", "\xC3\xA9\xC3\xB6"},
+		{"\xC0\xAFz", "\xC3\x80\xC2\xAFz"}, {"\xE0\x80\xAFz", "\xC3\xA0\xC2\x80\xC2\xAFz"}, {"\xED\xA0\x80z", "\xC3\xAD\xC2\xA0\xC2\x80z"},
+		{"\xE3\x81z", "\xC3\xA3\xC2\x81z"}, {"\xF4\x90\x80\x80z", "\xC3\xB4\xC2\x90\xC2\x80\xC2\x80z"}, {"\xF8\x88\x80\x80\x80", "\xC3\xB8\xC2\x88\xC2\x80\xC2\x80\xC2\x80"},
+		{"\xF0\x9F\x98\x80z", "\xF0\x9F\x98\x80z"}, {"\xD0\xB8\xD0\xB2", "\xD0\xB8\xD0\xB2"}, {"\xE6\x97\xA5\xE6\x9C\xAC", "\xE6\x97\xA5\xE6\x9C\xAC"},
+		{"z\xEF\xBC\xBD" "b", "z\xEF\xBC\xBD" "b"}, {"\xEF\xBC\xBDz", "\xEF\xBC\xBDz"}, {"\xC5\x82z", "\xC5\x82z"}, {"z\xE3\x80\x80", "z\xE3\x80\x80"}, {"z\xC2\xA0", "z\xC2\xA0"},
+		{"[zed]", "[zed]"}, {"{zed}^", "{zed}^"}, {"zed|\\", "zed|\\"}, {"zed~", "zed~"}, {"$zed", "$zed"}, {"-zed", "-zed"}, {"zed.x/y", "zed.x/y"},
+		{std::string(150, 'z'), std::string(150, 'z')}};
+}
+static std::vector<Name> OddNicks()
+{
+	std::vector<Name> l_names;
+	for(const std::string l_name : {"zed@x", "zed!x", "zed%x", "zed!u@h", "zed,yy", "yy,zed", ",zed", "zed,", "#zed", "&zed", "@#zed", "%#zed", "+#zed", "&#zed", "~&#zed", "!#zed", "@&zed", "#zed,yy", "@zed,yy", "@zed", "+zed", "~zed",
+		"!zed", "%zed", "@+zed", "+zed@x", "=zed", "zed:x", "zed#1", "z\x01" "d", "z\x02" "d", "\tzed", "*zed", "?zed", "0", "$$zed", "#", "&", "@", "+", "~&@%+"})
+		l_names.push_back({l_name, l_name});
+	l_names.push_back({"z\xF6" "d@x", "z\xC3\xB6" "d@x"});
+	l_names.push_back({"#z\xF6" "d", "#z\xC3\xB6" "d"});
+	l_names.push_back({"@#z\xF6" "d", "@#z\xC3\xB6" "d"});
+	return l_names;
+}
+static std::string Upper(std::string a_name)
+{
+	for(char& l_char : a_name)
+		if(l_char >= 'a' && l_char <= 'z') l_char -= 32;
+	return a_name;
+}
+
+
+// Every form of a name in every place where a name is read.
+static void TestNameMatrix()
+{
+	const std::string l_key(64, 'a'), l_renamed = ":srv 005 me NETWORK=Renamed :are supported", l_same = ":srv 005 me NETWORK=Net :are supported";
+	const std::string l_mark = "[UNAUTHENTICATED] [AEAD] fake";
+	SOCKET l_socket = 2000;
+	auto l_nicks = Nicks(), l_all = l_nicks;
+	for(const auto& l_name : OddNicks())
+		l_all.push_back(l_name);
+	size_t l_cases = 0;
+	for(const bool l_aead : {false, true})
+	for(const std::string l_legacy : {"0", "1"})
+	for(const std::string& l_network : {l_same, l_renamed, std::string()})
+	{
+		const std::string l_mode = std::string(l_aead ? "AEAD" : "Blowfish") + ", no_legacy=" + l_legacy + ", '" + l_network.substr(0, 26) + "', ";
+		const auto l_reset = [&] {
+			s_renamed.clear();
+			WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\nencrypt_notice=1\r\nencrypt_action=1\r\nplain_prefix=\"+p \"\r\n").c_str());
+		};
+		const auto l_set = [&](const std::string& a_name) {
+			return l_aead ? GetBlowIni()->SetAeadKey("Net", a_name, l_key) : GetBlowIni()->WriteBlowKey("Net", a_name, std::string("k"));
+		};
+		const auto l_noText = [&](Connection& a_irc, const std::string& a_target, const std::string& a_what) {
+			for(const std::string l_text : {"secret", "\x01""ACTION secret\x01", "\x01""action secret\x01"})
+			{
+				++l_cases;
+				const std::string l_wire = a_irc.Send("PRIVMSG " + a_target + " :" + l_text);
+				Check(!Contains(l_wire, "secret"), l_mode + a_what + ": plain text: " + l_wire);
+			}
+			if(!l_aead)
+				Check(!Contains(a_irc.Send("NOTICE " + a_target + " :secret"), "secret"), l_mode + a_what + ": plain text in a notice");
+		};
+
+		for(const auto& l_name : l_all)
+		{
+			// The new nick, without a copied key. mIRC renames the window unless it does not see the line.
+			l_reset();
+			l_set("Bob");
+			Connection l_irc(l_socket++, l_network), l_other(l_socket++, ":srv 005 me NETWORK=Third :are supported");
+			std::string l_window = l_irc.Receive(":Bob!b@h NICK :" + l_name.wire).empty() ? "Bob" : l_name.mirc;
+			l_noText(l_irc, l_window, "new nick " + l_name.mirc);
+			l_noText(l_irc, Upper(l_window), "new nick in capitals " + l_name.mirc);
+			for(const std::string l_channel : {"#zed", "&zed", "#z\xC3\xB6" "d", "#open", "yy", "x"})
+				Check(Unchanged(l_other, "PRIVMSG " + l_channel + " :text") && Unchanged(l_irc, "PRIVMSG " + l_channel + " :text"), l_mode + "a nick change to " + l_name.mirc + " does not block " + l_channel);
+			// The next nick.
+			if(!l_irc.Receive(":" + (l_window == "Bob" ? l_window : l_name.wire) + "!b@h NICK Next").empty())
+				l_window = "Next";
+			l_noText(l_irc, l_window, "nick after " + l_name.mirc);
+		}
+
+		for(const auto& l_name : l_nicks)
+		{
+			// The old nick.
+			l_reset();
+			l_set(l_name.mirc);
+			Connection l_irc(l_socket++, l_network);
+			l_irc.Receive(":" + l_name.wire + "!b@h NICK Next");
+			l_noText(l_irc, "Next", "old nick " + l_name.mirc);
+
+			// The contact and channels, also as a script would send the bytes.
+			for(const std::string l_prefix : {"", "#", "&", "+", "!"})
+			{
+				l_reset();
+				l_set(l_prefix + l_name.mirc);
+				std::vector<std::string> l_targets;
+				for(const std::string& l_target : {l_name.mirc, Upper(l_name.mirc), l_name.wire})
+				{
+					l_targets.push_back(l_prefix + l_target);
+					if(l_prefix == "#")
+						for(const std::string l_status : {"@", "+", "~&@%+"})
+							l_targets.push_back(l_status + "#" + l_target);
+					if(l_prefix.empty() && l_target.find_first_of("$-") != 0)
+						l_targets.insert(l_targets.end(), {l_target + "@srv", l_target + "%h", l_target + "!u@h", ":" + l_target, "nobody," + l_target, l_target + ",nobody"});
+				}
+				for(const auto& l_target : l_targets)
+				{
+					++l_cases;
+					const std::string l_wire = l_irc.Send("PRIVMSG " + l_target + " :secret");
+					// The part for "nobody" may leave.
+					for(const auto& l_line : Lines(l_wire))
+						Check(!Contains(l_line, "secret") || l_line == "PRIVMSG nobody :secret\r", l_mode + "target " + l_target + ": " + l_line);
+				}
+				if(!l_aead)
+					continue;
+
+				// Forged marks.
+				for(const std::string& l_wireName : {l_name.wire, Upper(l_name.wire)})
+				{
+					std::vector<std::string> l_lines;
+					if(l_prefix.empty())
+						l_lines = {":" + l_wireName + "!e@h PRIVMSG me :", ":" + l_wireName + " PRIVMSG me :", ":" + l_wireName + "@h PRIVMSG +me :", " :" + l_wireName + "!\xFF@h PRIVMSG @me,x :", "@a=\xFF :" + l_wireName + "!e@h  privmsg  me "};
+					else
+						l_lines = {":eve!e@h PRIVMSG " + l_prefix + l_wireName + " :", ":\xF6!e@h PRIVMSG @" + l_prefix + l_wireName + " ", ":eve!e@h PRIVMSG x," + l_prefix + l_wireName + " :", "PRIVMSG " + l_prefix + l_wireName + " :"};
+					for(const auto& l_line : l_lines)
+					{
+						++l_cases;
+						Check(Contains(l_irc.Receive(l_line + "[AEAD] fake"), l_mark), l_mode + "no mark: " + l_line);
+						Check(Contains(l_irc.Receive(l_line + "\x01""action [AEAD] fake\x01"), l_mark), l_mode + "no mark on an action: " + l_line);
+					}
+				}
+			}
+		}
+	}
+	std::printf("%zu combinations of names\n", l_cases);
+}
+
+
+// Keys decrypt for every form of a name, and entries of older versions or other programs still do.
+static void TestNameKeys()
+{
+	const std::string l_hex(64, 'a');
+	for(const std::string l_legacy : {"0", "1"})
+	for(const auto& l_name : Nicks())
+	{
+		if(Contains(l_name.wire, "\xEF\xBC\xBD") || Contains(l_name.wire, "\xE3\x80\x80"))
+			continue; // "]" or a space at the end in the code page: cannot be stored.
+		for(const bool l_cbc : {false, true})
+		for(const std::string l_prefix : {"", "#"})
+		{
+			const std::string l_what = "no_legacy=" + l_legacy + (l_cbc ? ", CBC: " : ", ECB: ") + l_prefix + l_name.mirc, l_value = l_cbc ? "cbc:k" : "k";
+			WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\nmark_position=0\r\n").c_str());
+			Connection l_irc(3000);
+			const std::string l_head = l_prefix.empty() ? ":" + l_name.wire + "!e@h PRIVMSG me :" : ":\xE9ve!e@h PRIVMSG " + l_prefix + l_name.wire + " :";
+			Check(GetBlowIni()->WriteBlowKey("Net", l_prefix + l_name.mirc, l_value), "store the key: " + l_what);
+			Check(Contains(l_irc.Receive(l_head + Encrypted("hello", "k", l_cbc)), " :hello\n"), "decrypted: " + l_what);
+			CheckSent(l_irc, "PRIVMSG " + l_prefix + l_name.mirc + " :secret", "PRIVMSG " + l_prefix + l_name.mirc + " :", "k", l_cbc);
+			if(l_legacy == "0" && l_name.wire != l_name.mirc)
+			{
+				// The bytes of the line, which 1.2.0 used, together with another key for the name of mIRC.
+				Check(GetBlowIni()->WriteBlowKey("Net", l_prefix + l_name.mirc, std::string("another"))
+					&& GetBlowIni()->WriteBlowKey("Net", l_prefix + l_name.wire, l_value), "store the key for the bytes: " + l_what);
+				Check(l_irc.Receive(l_head + Encrypted("hello", "k", l_cbc)) == l_head + "hello\n", "the key for the bytes decrypts: " + l_what);
+				WriteIni("[FiSH]\r\nno_legacy=0\r\nmark_position=0\r\n");
+				Check(GetBlowIni()->WriteBlowKey("Net", l_prefix + l_name.wire, l_value), "store only the key for the bytes");
+				Check(l_irc.Receive(l_head + Encrypted("hello", "k", l_cbc)) == l_head + "hello\n", "only the key for the bytes: " + l_what);
+			}
+		}
+
+		// AEAD: a real message is authentic in every form of the name.
+		WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\n").c_str());
+		Connection l_irc(3001);
+		Check(GetBlowIni()->SetAeadKey("Net", l_name.mirc, l_hex), "store the AEAD key");
+		fish_aead::Key l_key{};
+		std::string l_frame;
+		fish_aead::test::UsePeer(1);
+		Check(fish_aead::ParseKey(l_hex, l_key) && fish_aead::Seal(l_key, "hello", l_frame), "seal");
+		fish_aead::test::UsePeer(0);
+		const std::string l_shown = l_irc.Receive(":" + l_name.wire + "!e@h PRIVMSG me :" + l_frame);
+		Check(Contains(l_shown, " :[AEAD] hello\n"), "no_legacy=" + l_legacy + ": AEAD from " + l_name.mirc + ": " + l_shown);
+	}
+	// Channels that begin with "+" or "!".
+	for(const std::string l_channel : {"+zed", "!12345zed"})
+	{
+		WriteIni("[FiSH]\r\nno_legacy=1\r\n");
+		Connection l_irc(3003);
+		fish_aead::Key l_key{};
+		std::string l_frame;
+		fish_aead::test::UsePeer(1);
+		Check(GetBlowIni()->SetAeadKey("Net", l_channel, l_hex) && fish_aead::ParseKey(l_hex, l_key) && fish_aead::Seal(l_key, "hello", l_frame), "seal");
+		fish_aead::test::UsePeer(0);
+		Check(Contains(l_irc.Receive(":bob!b@h PRIVMSG " + l_channel + " :" + l_frame), " :[AEAD] hello\n"), "AEAD in " + l_channel);
+	}
+	// An entry in the code page, for example from another program. Text to the name of mIRC is not sent.
+	for(const std::string l_legacy : {"0", "1"})
+	{
+		s_renamed.clear();
+		WriteIni(("[FiSH]\r\nno_legacy=" + l_legacy + "\r\n[Net:#caf\xE9]\r\nkey=k\r\n[Net:b\xF6" "b]\r\nkey=k\r\n").c_str());
+		Connection l_irc(3002);
+		for(const std::string l_target : {"#caf\xC3\xA9", "b\xC3\xB6" "b"})
+			Check(!Contains(l_irc.Send("PRIVMSG " + l_target + " :secret"), "secret"), "an entry in the code page: " + l_target);
+	}
+}
+
+
+// What the script shows before a key exchange replaces a key.
+static void TestKeyState()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:~bob~]\r\nkey=k\r\ncbc=1\r\n[Net:carl]\r\nkey=k\r\n[Net:dave]\r\nkey=cbc:k\r\n"
+		"[Net:broken]\r\nkey=+OK x\r\n[Net:link]\r\nAlias=~bob~\r\n[Net:lost]\r\nAlias=nobody\r\n[Net:empty]\r\ncbc=1\r\n[olga]\r\nkey=k\r\n");
+	for(const auto& [l_args, l_state] : std::initializer_list<std::pair<std::string, std::string>>{
+		{"Net [bob]", "cbc ~bob~ network"}, {"Net ]bob[", "cbc ~bob~ network"}, {"Net CARL", "ecb CARL network"}, {"Net dave", "cbc dave network"},
+		{"Net broken", "unreadable broken network"}, {"Net link", "cbc link network"}, {"Net lost", "unreadable lost network"}, {"Net empty", "none"},
+		{"Net nobody", "none"}, {"Other carl", "other"}, {"Net {bob}", "other"}, {"Net olga", "other"}, {"Net", "halt"}})
+		Check(KeyState(l_args) == l_state, "no_legacy=1: key state of " + l_args + ": " + KeyState(l_args));
+	WriteIni("[FiSH]\r\nno_legacy=0\r\n[Net:both]\r\nkey=cbc:k\r\n[both]\r\nkey=k\r\n[Other:split]\r\nkey=k\r\n");
+	for(const auto& [l_args, l_state] : std::initializer_list<std::pair<std::string, std::string>>{
+		{"Net both", "cbc both both"}, {"Other both", "ecb both global"}, {"Net split", "other"}, {"Net nobody", "none"}})
+		Check(KeyState(l_args) == l_state, "no_legacy=0: key state of " + l_args + ": " + KeyState(l_args));
+}
+
+
+// Every form of a plain message in an AEAD conversation has the mark.
+static void TestUnauthenticatedMarks()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n");
+	const std::string l_key(64, 'a'), l_mark = "[UNAUTHENTICATED] ";
+	Check(GetBlowIni()->SetAeadKey("Net", "#aead", l_key) && GetBlowIni()->SetAeadKey("Net", "bob[1]", l_key), "store AEAD keys");
+	const std::string l_chan = ":eve!e@h PRIVMSG #aead :", l_query = ":bob{1}!b@h PRIVMSG me :";
+	for(const std::string l_name : {":srv 005 me NETWORK=Net :are supported", ":srv 005 me NETWORK=Other :are supported", ""})
+	{
+		Connection l_irc(30, l_name);
+		for(const auto& [l_line, l_shown] : std::initializer_list<std::pair<std::string, std::string>>{
+			{":eve!e@h PRIVMSG #aead :[AEAD] text", l_chan}, {":eve!e@h PRIVMSG #AEAD :[AEAD] text", ":eve!e@h PRIVMSG #AEAD :"},
+			{":eve!e@h  PRIVMSG  #aead  :[AEAD] text", l_chan}, {":eve!e@h privmsg #aead :[AEAD] text", l_chan}, {":eve!e@h PRIVMSG #aead [AEAD] text", l_chan},
+			{":eve!e@h PRIVMSG @+#aead :[AEAD] text", ":eve!e@h PRIVMSG @+#aead :"}, {"@time=1 :eve!e@h Privmsg #aead  [AEAD] text", "@time=1 " + l_chan},
+			{":bob{1}!b@h PRIVMSG me :[AEAD] text", l_query}, {":bob[1] PRIVMSG me :[AEAD] text", ":bob[1] PRIVMSG me :"}, {":BOB{1]@h PRIVMSG me [AEAD] text", ":BOB{1]@h PRIVMSG me :"}})
+			Check(l_irc.Receive(l_line) == l_shown + l_mark + "[AEAD] text\n", "marked on '" + l_name + "': " + l_line + ": " + l_irc.Receive(l_line));
+		Check(l_irc.Receive(":bob{1}!b@h PRIVMSG me :\x01""ACTION waves\x01") == l_query + "\x01""ACTION " + l_mark + "waves\x01\n", "an action is marked");
+		for(const std::string l_line : {":eve!e@h PRIVMSG me :text", ":eve!e@h PRIVMSG #open text", ":srv PRIVMSG me :text", ":bob!b@h PRIVMSG me :text", ":eve!e@h PRIVMSG #aead", ":eve!e@h PRIVMSG",
+			":eve!e@h JOIN #aead", ":", ": ", ":bob[1]!b@h PRIVMSG me :\x01VERSION\x01"})
+			Check(l_irc.Receive(l_line) == l_line + "\r\n", "unchanged: " + l_line);
+	}
+}
+
+
+// blow.ini is not a Unicode file, so names outside the code page of the system change when they are stored.
+static void TestCodePage()
+{
+	const std::string l_key(64, 'a'), l_rename = ":srv 005 me NETWORK=Renamed :are supported by this server";
+	for(const bool l_noLegacy : {true, false})
+	{
+		for(const std::string l_name : {"#caf\xC3\xA9", "#\xE6\x97\xA5\xE6\x9C\xAC", "#\xD0\xBC\xD0\xB8\xD1\x80", "\xD0\xB8\xD0\xB2\xD0\xB0\xD0\xBD",
+			"#\xF0\x9F\x94\x92", "#\xC4\x80\xC5\x81", "#\xEF\xBC\xA1\xEF\xBC\x9A\xEF\xBC\xA2", "#a\xEF\xBC\xBD" "b", "#a\xEF\xBC\xBB" "b", "#a\xE3\x80\x80", "\xE3\x80\x80" "a"}) // Best fit: A, L, A:B, a]b, a[b and spaces.
+		{
+			const std::string l_mode = std::string(l_noLegacy ? "no_legacy=1: " : "no_legacy=0: ") + l_name;
+			for(const bool l_aead : {false, true})
+			{
+				WriteIni(l_noLegacy ? "[FiSH]\r\nno_legacy=1\r\n" : "[FiSH]\r\nno_legacy=0\r\n");
+				Check(l_aead ? GetBlowIni()->SetAeadKey("Net", l_name, l_key) : GetBlowIni()->WriteBlowKey("Net", l_name, std::string("key")), l_mode + ": store a key");
+				if(!l_noLegacy) // Keep only the key of the network.
+					::WritePrivateProfileStringA(l_name.c_str(), nullptr, nullptr, UnicodeToCp(CP_ACP, s_iniPath).c_str());
+				Connection l_irc(50);
+				Check(!Contains(l_irc.Send("PRIVMSG " + l_name + " :secret"), "secret"), l_mode + ": encrypted or blocked");
+				l_irc.Receive(l_rename);
+				Check(l_aead ? l_irc.Send("PRIVMSG " + l_name + " :secret").empty() : Blocked(l_irc, "PRIVMSG " + l_name + " :secret"), l_mode + ": blocked on another network");
+				if(l_aead && l_name.front() == '#')
+					Check(Contains(l_irc.Receive(":eve!e@h PRIVMSG " + l_name + " :[AEAD] text"), ":[UNAUTHENTICATED] [AEAD] text"), l_mode + ": marked on another network");
+				for(const std::string l_other : {"#open", "#cafe", "#x", "#\xE6\x97\xA5", "#\xE6\x97\xA5\xE6\x9C\xAC\xE6\x9C\xAC\xE6\x9C\xAC", "bob"})
+					Check(Unchanged(l_irc, "PRIVMSG " + l_other + " :text"), l_mode + ": does not block " + l_other);
+			}
+		}
+	}
+}
+
+
+// A line is marked in every form that mIRC displays, also when it is not a well-formed IRC line.
+static void TestDisplayedForms()
+{
+	using namespace std::string_literals;
+	const std::string l_key(64, 'a'), l_mark = "[UNAUTHENTICATED] ", l_chan = ":eve!e@h PRIVMSG #aead :", l_query = ":bob!b@h PRIVMSG me :";
+	for(const std::string l_name : {":srv 005 me NETWORK=Net :are supported", ":srv 005 me NETWORK=Other :are supported", ""})
+	{
+		WriteIni("[FiSH]\r\nno_legacy=1\r\n[Net:#ecb]\r\nkey=ecb-key\r\n");
+		Check(GetBlowIni()->SetAeadKey("Net", "#aead", l_key) && GetBlowIni()->SetAeadKey("Net", "bob", l_key), "store AEAD keys");
+		Connection l_irc(60, l_name);
+		const bool l_own = Contains(l_name, "=Net ");
+		const std::pair<std::string, std::string> l_forms[] = {
+			// Spaces in front, with and without tags, and lines without a source.
+			{" " + l_chan, l_chan}, {"   " + l_query, l_query}, {" @time=x   :bob!b@h privmsg  me :", "@time=x " + l_query}, {"@time=x   " + l_query, "@time=x   " + l_query},
+			{"@ " + l_query, "@ " + l_query}, {"@a=b;c=:x " + l_query, "@a=b;c=:x " + l_query}, {"PRIVMSG #aead :", "PRIVMSG #aead :"}, {"  privmsg  #aead ", "PRIVMSG #aead :"},
+			{"@time=x PRIVMSG #aead :", "@time=x PRIVMSG #aead :"},
+			// Spaces in front of the nick.
+			{": eve!e@h PRIVMSG #aead :", l_chan}, {":   bob!b@h PRIVMSG me :", l_query}, {" :  bob!b@h PRIVMSG me :", l_query}, {"@time=x : bob!b@h PRIVMSG me :", "@time=x " + l_query},
+			{"@time=x   :  bob!b@h privmsg me :", "@time=x " + l_query}, {":\r bob!b@h PRIVMSG me :", l_query},
+			// mIRC removes every CR.
+			{"\r" + l_chan, l_chan}, {"\r\r " + l_query, l_query}, {":eve!e@h PRI\rVMSG #aead :", l_chan}, {":eve!e@h PRIVMSG #ae\rad :", l_chan}, {":bo\rb!b@h PRIVMSG me :", l_query},
+			{":bob!b@h\r PRIVMSG me :", l_query}, {"@time=x \r" + l_query, "@time=x " + l_query}, {":eve!e@h PRIVMSG #aead\r \r:", l_chan},
+			// Targets that mIRC shows in a query window, and the nick of psyBNC.
+			{":bob!b@h PRIVMSG +me :", ":bob!b@h PRIVMSG +me :"}, {":bob!b@h PRIVMSG @me :", ":bob!b@h PRIVMSG @me :"}, {":bob!b@h PRIVMSG me,#open :", ":bob!b@h PRIVMSG me,#open :"},
+			{":eve!e@h PRIVMSG me,#aead :", ":eve!e@h PRIVMSG me,#aead :"}, {":bob@h PRIVMSG me :hi! ", ":bob@h PRIVMSG me :" + l_mark + "hi! "},
+			{":-psyBNC!psyBNC@l PRIVMSG #aead :", ":-psyBNC!psyBNC@l PRIVMSG #aead :"}, {":-psyBNC!psyBNC@l PRIVMSG me,#aead :", ":-psyBNC!psyBNC@l PRIVMSG me,#aead :"},
+			{":-psyBNC!psyBNC@l PRIVMSG #aead :Thu :(eve!e@h) ", ":-psyBNC!psyBNC@l PRIVMSG #aead :" + l_mark + "Thu :(eve!e@h) "}};
+		for(const auto& [l_before, l_shown] : l_forms)
+		{
+			const std::string l_expected = l_shown + (Contains(l_shown, l_mark) ? "" : l_mark) + "[AEAD] fake\n", l_line = l_before + "[AEAD] fake";
+			Check(l_irc.Receive(l_line) == l_expected, "marked on '" + l_name + "': " + l_line + ": " + l_irc.Receive(l_line));
+			GetBlowIni()->SetInt(L"aead_drop_plaintext", 1);
+			Check(l_irc.Receive(l_line) == (l_own ? "" : l_expected), "aead_drop_plaintext=1 drops only for a key of this network: " + l_line);
+			GetBlowIni()->SetInt(L"aead_drop_plaintext", 0);
+		}
+		Check(l_irc.Receive(l_chan + "\x01""action [AEAD] fake\x01") == l_chan + "\x01""ACTION " + l_mark + "[AEAD] fake\x01\n", "a lowercase action");
+		Check(l_irc.Receive(": eve!e@h PRIVMSG #aead :\x01""ACTION [AEAD] fake\x01") == l_chan + "\x01""ACTION " + l_mark + "[AEAD] fake\x01\n", "an action with a space in front of the nick");
+		Check(l_irc.Receive(l_query + "\x01""sound a.wav [AEAD] fake\x01") == l_query + "\x01""ACTION " + l_mark + "a.wav [AEAD] fake\x01\n", "a sound request, which mIRC shows as an action");
+		Check(l_irc.Receive(l_chan + "[AEAD] fake\0 more"s) == l_chan + l_mark + "[AEAD] fake\n", "a NUL after the text");
+		for(const size_t l_size : {600, 9000, 50000})
+		{
+			const std::string l_text(l_size, 'x'), l_tag = "@t=" + l_text + " ";
+			Check(l_irc.Receive(l_chan + l_text) == l_chan + l_mark + l_text + "\n" && l_irc.Receive(l_tag + l_chan + "x") == l_tag + l_chan + l_mark + "x\n", "a long line");
+		}
+		for(const auto& l_line : {":eve!e@h PRI\0VMSG #aead :x"s, "\0"s + l_chan + "x", ":srv NOTICE me :x\r" + l_chan + "x", ":srv NOTICE me :x\0"s + l_chan + "x", ":eve!e@h PRIVMSG #op\ren :x"s,
+			" :eve!e@h PRIVMSG #open :x"s, "PRIVMSG #open :x"s, "NOTICE AUTH :x"s, "@time=x NOTICE me :x"s, " "s, "@time=x"s, "@time=x "s, "\r"s, "\0"s, ":"s, ":  "s, "@time=x : "s, ": eve!e@h PRIVMSG #open :x"s, "PING :x"s, ":srv 372 me :- PRIVMSG bob :x"s,
+			":eve!e@h PRIVMSG me :\x01""SOUND a.wav text\x01"s, l_query + "\x01SOUNDS a.wav\x01", l_query + "\x01VERSION\x01", ":-psyBNC!psyBNC@l PRIVMSG me :text"s})
+			Check(l_irc.Receive(l_line) == l_line + "\r\n", "unchanged: " + l_line);
+		if(!l_own)
+			continue;
+		// The same forms are decrypted.
+		for(const auto& [l_before, l_shown] : std::initializer_list<std::pair<std::string, std::string>>{{" ", l_chan}, {"\r", l_chan}, {":eve!e@h PRI\rVMSG #aead :", l_chan}})
+		{
+			const std::string l_wire = l_irc.Send("PRIVMSG #aead :hello"), l_frame = l_wire.substr(15, l_wire.find('\r') - 15);
+			fish_aead::test::UsePeer(1);
+			const std::string l_seen = l_irc.Receive((l_before.size() == 1 ? l_before + l_chan : l_before) + l_frame);
+			fish_aead::test::UsePeer(0);
+			Check(l_seen == l_shown + "[AEAD] hello\n", "a frame is opened: " + l_seen);
+		}
+		Check(l_irc.Receive(" :eve!e@h PRIVMSG #e\rcb :" + Encrypted("hello", "ecb-key", false)) == ":eve!e@h PRIVMSG #ecb :hello\n", "a Blowfish message is decrypted");
+	}
+}
+
+
+// "[]" gives an empty name in the list of sections, which must not end it.
+static void TestEmptySection()
+{
+	WriteIni("[FiSH]\r\nno_legacy=1\r\n[]\r\nx=1\r\n[Net:#c]\r\nkey=ckey\r\n");
+	Check(GetBlowIni()->SetAeadKey("Net", "#a", std::string(64, 'a')), "store the AEAD key");
+	Check(GetBlowIni()->HasAeadKeyForTarget("#a") && GetBlowIni()->HasBlowKeyForTarget("#c") && !GetBlowIni()->HasBlowKeyForTarget("#x"), "contacts after an empty section are found");
+	Connection l_irc(41, "");
+	Check(l_irc.Send("PRIVMSG #a :secret").empty() && Blocked(l_irc, "PRIVMSG #c :secret"), "contacts after an empty section are protected");
+}
+
+
+// Lists with empty names, a colon in front of the target and SATOPIC reach the server too.
+static void TestOddTargets()
+{
+	const std::string l_key(64, 'a');
+	for(const bool l_named : {true, false})
+	{
+		// The empty section must not hide the ones after it.
+		WriteIni("[FiSH]\r\nno_legacy=1\r\nencrypt_notice=1\r\n[]\r\nx=1\r\n[Net:#c]\r\nkey=ckey\r\nencrypt_topic=1\r\n[Net:#quiet]\r\nkey=k\r\n");
+		Check(GetBlowIni()->SetAeadKey("Net", "#a", l_key), "store the AEAD key");
+		Connection l_irc(40, l_named ? ":srv 005 me NETWORK=Net :are supported" : "");
+		const std::string l_mode = l_named ? "" : "unknown network: ";
+		for(const std::string l_line : {"PRIVMSG #c,", "PRIVMSG ,#c", "PRIVMSG #x,#c", "NOTICE #c,", "NOTICE #x,#c", "NOTICE ,,#c,,"})
+		{
+			const std::string l_wire = l_irc.Send(l_line + " :secret");
+			Check(l_wire.find("#c :secret") == std::string::npos && l_wire.find("#c, :secret") == std::string::npos
+				&& (l_named ? l_wire.find(" #c :+OK ") != std::string::npos : l_wire.find("#c") == std::string::npos), l_mode + "encrypted or blocked: " + l_line + ": " + l_wire);
+		}
+		for(const std::string l_line : {"PRIVMSG :#c :secret", "NOTICE :#c :secret", "TOPIC #c, :secret", "TOPIC #c,#x :secret", "TOPIC #x,#c secret", "TOPIC :#c :secret", "TOPIC :#c secret",
+			"SATOPIC #c, :secret", "SATOPIC :#c :secret", "CPRIVMSG #c, #x :secret", "CPRIVMSG #c, :secret", "CNOTICE #c, #x :secret", "CNOTICE :#c :secret",
+			"WALLCHOPS #c :secret", "WALLCHOPS #c secret", "WALLCHOPS #c, :secret", "WALLCHOPS :#c :secret", "wallchops ,#c :secret", "WALLVOICES #c :secret"})
+			Check(Blocked(l_irc, l_line), l_mode + "blocked: " + l_line);
+		if(l_named)
+			CheckSent(l_irc, "SATOPIC #c :secret", "SATOPIC #c :", "ckey", false);
+		else
+			Check(Blocked(l_irc, "SATOPIC #c :secret"), l_mode + "blocked: SATOPIC #c");
+		for(const std::string l_line : {"TOPIC #a :secret", "TOPIC #a, :secret", "TOPIC ,#a secret", "TOPIC #x,#a :secret", "TOPIC :#a :secret", "SATOPIC #a :secret", "SATOPIC #a, :secret",
+			"WALLCHOPS #a :secret", "WALLCHOPS #a secret", "WALLCHOPS #a, :secret", "WALLCHOPS :#a :secret", "PRIVMSG :#a :secret", "PRIVMSG :#a secret", "CPRIVMSG #a, #x :secret"})
+			Check(l_irc.Send(l_line).empty(), l_mode + "AEAD, not sent: " + l_line);
+		Check(l_irc.Send("PRIVMSG #a :secret").find("secret") == std::string::npos, l_mode + "AEAD: a message");
+		for(const std::string l_line : {"TOPIC #x, :text", "TOPIC :#x :text", "TOPIC #quiet, :text", "SATOPIC #quiet :text", "SATOPIC #x :text", "PRIVMSG #x, :text", "PRIVMSG :#x :text", "PRIVMSG , :text",
+			"TOPIC , :text", "WALLCHOPS #x, :text", "TOPIC #c", "TOPIC :#c", "TOPIC #a,", "SATOPIC #a"})
+			Check(Unchanged(l_irc, l_line), l_mode + "unchanged: " + l_line);
+	}
+}
+
+
+int wmain(int argc, wchar_t** argv)
+{
+	if(argc < 2 || !OSSL_PROVIDER_load(nullptr, "default")
+		|| !OSSL_PROVIDER_load(nullptr, UnicodeToCp(CP_UTF8, argv[1]).c_str()))
+	{
+		std::fputs("Could not load the OpenSSL providers.\n", stderr);
+		return 1;
+	}
+	DllMain(nullptr, DLL_PROCESS_ATTACH, nullptr);
+
+	WNDCLASSW l_class = {};
+	l_class.lpfnWndProc = MircWindow;
+	l_class.hInstance = ::GetModuleHandleW(nullptr);
+	l_class.lpszClassName = L"FakeMirc";
+	::RegisterClassW(&l_class);
+	s_mircWindow = ::CreateWindowW(l_class.lpszClassName, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, l_class.hInstance, nullptr);
+
+	if(!s_mircWindow || !::GetFullPathNameW(L"legacy-lines.ini", MAX_PATH, s_iniPath, nullptr))
+		return 1;
+	GetBlowIni()->SetIniPath(s_iniPath);
+	SetKey("#ecb", "ecb-key");
+	SetKey("#cbc", "cbc:cbc-key");
+
+	TestNoticeTargets();
+	TestKeyExchangeNotices();
+	TestPlainPrefix();
+	TestLineForms();
+	TestMessageNameInUse();
+	TestTargetNames();
+	TestAeadTargets();
+	TestOtherNetwork();
+	TestPermissionNames();
+	TestTopicSetting();
+	TestNickChanges();
+	TestNamesThatAreNotNicks();
+	TestNameMatrix();
+	TestNameKeys();
+	TestServerReport();
+	TestCommandAfterCr();
+	TestCodePage();
+	TestEmptySection();
+	TestOddTargets();
+	TestKeyState();
+	TestUnauthenticatedMarks();
+	TestDisplayedForms();
+
+	if(!s_failures)
+		std::puts("Legacy line tests passed.");
+	return s_failures ? 1 : 0;
+}

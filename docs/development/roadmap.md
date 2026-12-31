@@ -31,7 +31,6 @@ not ready or not safe. Finished work is on the
 
 **Everyday use**
 
-- A check for a new version in the mIRC menu.
 - A list of the contacts that have a key, without showing the keys.
 - An optional simple menu.
 - A review of messages replayed by bouncers (ZNC, psyBNC).

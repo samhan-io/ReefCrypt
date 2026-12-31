@@ -10,9 +10,12 @@
 | `/FiSH.setkey_utf8 <target> <key>` | Sets the key and passes the key bytes through as supplied. |
 | `/FiSH.showkey [target]` | Shows the key in the `@FiSH-Key` window. |
 | `/FiSH.removekey [target]` | Removes the key. |
+| `/FiSH.allowplain <target> [off]` | Allows plain text to a target that only has a key [on another network](multi-network.md#the-same-name-on-two-networks), or to the [new nick](nick-changes.md#if-the-key-was-not-copied) of a contact with a key (1.2.1 or later). |
 | `/FiSH.usechankey <target> <source>` | Makes `<target>` use the key (and CBC mode) of `<source>`. |
 | `/keyx [nick]` | Starts a DH1080 key exchange with a nick. Without a nick it uses the current query. |
 | `/FiSH.DH1080_INIT [nick]` | Same as `/keyx`. |
+| `/FiSH.dhaccept [nick]` | Accepts a DH1080 key exchange that [replaces a key](key-exchange.md#when-you-already-have-a-key) (1.2.1 or later). |
+| `/FiSH.dhdecline [nick]` | Declines it. |
 | `/FiSH.setaeadkey [target]` | Asks for an AEAD key (64 hexadecimal characters) in a masked prompt and stores it. |
 | `/FiSH.genaeadkey [target]` | Generates a random AEAD key, stores it, and shows it once. |
 | `/FiSH.removeaeadkey [target]` | Removes only the AEAD key. |
@@ -24,7 +27,7 @@
 | `/FiSH.verify` | Same as `/FiSH.aeadverify`. |
 | `/FiSH.prefix [prefix]` | Shows the plaintext prefix, or sets it. |
 | `/FiSH.showmyip` | Shows your public IP address, using the `MyIP_service` setting. |
-| `/FiSH.checkupdate` | Checks whether a newer version of ReefCrypt is available (1.3 or later). |
+| `/FiSH.checkupdate` | Checks whether a newer version of ReefCrypt is available (1.2.1 or later). |
 | `/fishdebug [copy]` | Prints diagnostics. With `copy`, also copies them to the clipboard. |
 
 For `showkey`, `removekey`, `setaeadkey`, `genaeadkey` and `removeaeadkey`, ReefCrypt uses the
@@ -56,11 +59,13 @@ need a target only appear when there is a valid one.
 | Show the key | `/FiSH.showkey` |
 | Remove the key | `/FiSH.removekey` |
 | Use another contact's key | Asks for a channel or nick, then runs `/FiSH.usechankey`. |
+| Allow plain text here [On/Off] | `/FiSH.allowplain`. Appears only when the key for this name belongs to another network, or when a contact with a key changed nick to it. |
 | AEAD > Set AEAD key / Generate AEAD key / Remove AEAD key | The three AEAD commands. |
 | AEAD > Start / Accept / Decline / Cancel AEAD key exchange | The AEAD key exchange commands. Entries appear only when they apply. |
 | AEAD > Verify AEAD key | `/FiSH.aeadverify` |
 | AEAD > Mark AEAD key as verified | Asks whether the codes match, then marks the key as verified. |
 | Start key exchange | `/keyx` (nicks and queries only). |
+| Accept / Decline key exchange | `/FiSH.dhaccept` and `/FiSH.dhdecline`. Appear only while a request waits. |
 | CBC key exchange [On/Off] | Toggles whether you offer CBC when you start a key exchange with this contact. |
 | Topic encryption [On/Off] | Toggles `encrypt_topic` for the channel (channel menu only). |
 | Incoming marker for this contact [On/Off] | Toggles `mark_encrypted` for this contact. |
@@ -92,7 +97,7 @@ The `[On]` and `[Off]` labels show the current state.
 | Open blow.ini | Opens `blow.ini`. |
 | Show diagnostics | `/fishdebug` |
 | Copy diagnostics | `/fishdebug copy` |
-| Check for a new version | `/FiSH.checkupdate` (1.3 or later) |
+| Check for a new version | `/FiSH.checkupdate` (1.2.1 or later) |
 | About ReefCrypt | Opens the ReefCrypt website in your browser. |
 
 !!! note "The outgoing marker"

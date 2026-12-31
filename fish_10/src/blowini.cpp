@@ -1,4 +1,5 @@
 #include "fish-internal.h"
+#include <algorithm>
 #include <cwchar>
 #include <string_view>
 #include <time.h>
@@ -7,6 +8,8 @@
 #define INI_SECTION L"FiSH"
 
 static constexpr wchar_t ALIAS_ITEM[] = L"Alias";
+// Older versions ignore this one.
+static constexpr wchar_t PLAIN_SERVER_ITEM[] = L"allow_plain";
 static constexpr wchar_t AEAD_KEY_ITEM[] = L"aead_key";
 // Fingerprint of the AEAD key whose verification code the user confirmed. Older versions
 // ignore it, and it stops matching as soon as the key changes.
@@ -101,7 +104,7 @@ static std::wstring AeadSectionContact(std::wstring_view section, UINT codePage)
 }
 
 
-static std::wstring FoldAeadTarget(std::wstring a_target)
+static std::wstring FoldTargetName(std::wstring a_target)
 {
 	// For fail-closed detection, cover the legacy INI aliases as well as
 	// RFC 1459 equivalences. A match here never selects a key for encryption.
@@ -146,10 +149,15 @@ bool CBlowIni::IsWritable() const
 
 std::wstring CBlowIni::GetStringW(const wchar_t* a_key, const wchar_t* a_default) const
 {
+	// Windows removes trailing spaces from the default, so "+p " would become "+p".
+	// Ask for a value that no profile contains, and return the default as it is.
+	static constexpr wchar_t NotFound[] = L"\x01";
 	wchar_t l_buf[4096] = {0};
 
-	::GetPrivateProfileStringW(INI_SECTION, a_key, a_default, l_buf, 4095, m_iniPath.c_str());
+	::GetPrivateProfileStringW(INI_SECTION, a_key, NotFound, l_buf, 4095, m_iniPath.c_str());
 
+	if(!std::wcscmp(l_buf, NotFound))
+		return a_default ? a_default : L"";
 	return l_buf;
 }
 
@@ -421,7 +429,7 @@ bool CBlowIni::DeleteBlowKey(const std::string& a_network, const std::string& a_
 	{
 		// Legacy removal must preserve the independently provisioned AEAD key.
 		l_result = true;
-		for(const wchar_t* l_item : {L"key", L"cbc", L"date", ALIAS_ITEM})
+		for(const wchar_t* l_item : {L"key", L"cbc", L"date", ALIAS_ITEM, PLAIN_SERVER_ITEM})
 			l_result = SetSectionValue(l_section, l_item, nullptr) && l_result;
 	}
 
@@ -458,17 +466,15 @@ std::string CBlowIni::GetAeadKey(const std::string& a_network, const std::string
 }
 
 
-bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
+// Returns false if the list is incomplete, so that it cannot rule out a contact.
+bool CBlowIni::ReadSectionNames(std::vector<std::wstring>& ar_names) const
 {
-	if(!IsAeadName(a_contact))
-		return false;
-	const std::wstring l_target = FoldAeadTarget(UnicodeFromCp(m_noLegacy ? CP_UTF8 : CP_ACP, a_contact));
 	constexpr DWORD l_maxSize = 1024 * 1024;
-	std::vector<wchar_t> l_names(4096);
+	std::vector<wchar_t> l_buffer(4096);
 	for(;;)
 	{
-		const DWORD l_size = static_cast<DWORD>(l_names.size());
-		const DWORD l_length = ::GetPrivateProfileSectionNamesW(l_names.data(), l_size, m_iniPath.c_str());
+		const DWORD l_size = static_cast<DWORD>(l_buffer.size());
+		const DWORD l_length = ::GetPrivateProfileSectionNamesW(l_buffer.data(), l_size, m_iniPath.c_str());
 		if(l_length == 0 && !m_iniPath.empty())
 		{
 			// A temporarily unreadable profile is not evidence that a target is unprotected.
@@ -476,24 +482,144 @@ bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
 				FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
 				FILE_ATTRIBUTE_NORMAL, nullptr);
 			if(l_file == INVALID_HANDLE_VALUE)
-				return true;
+				return false;
 			::CloseHandle(l_file);
 		}
 		if(l_length < l_size - 2)
-			break;
+		{
+			// "[]" gives an empty name in the middle of the list, so only the length tells its end.
+			ar_names.clear();
+			for(DWORD l_start = 0; l_start < l_length; l_start += static_cast<DWORD>(ar_names.back().size()) + 1)
+				ar_names.emplace_back(l_buffer.data() + l_start);
+			return true;
+		}
 		if(l_size == l_maxSize)
-			return true; // Incomplete enumeration cannot rule out an AEAD contact.
-		l_names.resize(l_size * 2);
+			return false;
+		l_buffer.resize(l_size * 2);
 	}
+}
 
-	for(const wchar_t* l_section = l_names.data(); *l_section; l_section += std::wcslen(l_section) + 1)
+
+// The names under which a contact can be in the list of sections. Windows stores them in the code page
+// of the system, unless blow.ini is a UTF-16 file: missing characters become similar ones or "?".
+std::vector<std::wstring> CBlowIni::StoredNames(const std::string& a_contact) const
+{
+	std::vector<std::wstring> l_names;
+	// no_legacy=0 stores the bytes of the UTF-8 name. The user or another program can also have written
+	// the name itself, or have changed no_legacy.
+	for(const UINT l_codePage : {CP_UTF8, CP_ACP})
 	{
-		const auto l_contact = FoldAeadTarget(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP));
-		if(::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_contact.c_str(), -1,
-			l_target.c_str(), -1) != CSTR_EQUAL)
+		const std::wstring l_name = FoldTargetName(UnicodeFromCp(l_codePage, a_contact));
+		l_names.push_back(l_name);
+		std::wstring l_stored = UnicodeFromCp(CP_ACP, UnicodeToCp(CP_ACP, l_name));
+		if(l_stored != l_name)
+		{
+			// A character that becomes "]" ends the name of the section, and spaces at its end are lost.
+			l_stored.erase(std::min(l_stored.find(L']'), l_stored.size()));
+			l_stored.erase(l_stored.find_last_not_of(L' ') + 1);
+			l_names.push_back(FoldTargetName(l_stored));
+		}
+	}
+	return l_names;
+}
+
+
+static bool IsTarget(const std::wstring& a_section, const std::vector<std::wstring>& a_names)
+{
+	const auto l_matches = [&](const std::wstring& a_text) {
+		const std::wstring l_section = FoldTargetName(a_text);
+		return std::any_of(a_names.begin(), a_names.end(), [&](const auto& a_name) {
+			return ::CompareStringW(LOCALE_INVARIANT, NORM_IGNORECASE, l_section.c_str(), -1, a_name.c_str(), -1) == CSTR_EQUAL;
+		});
+	};
+	if(l_matches(a_section))
+		return true;
+	// The bytes of a UTF-8 name: only the name itself tells that two spellings differ in case only.
+	return std::any_of(a_section.begin(), a_section.end(), [](wchar_t a_char) { return a_char >= 0x80; })
+		&& l_matches(UnicodeFromCp(CP_UTF8, UnicodeToCp(CP_ACP, a_section)));
+}
+
+
+bool CBlowIni::HasNetworkKey(const std::string& a_network, const std::string& a_contact) const
+{
+	const std::string l_section = a_network + ":" + a_contact;
+	return !GetSectionValue(l_section, L"key").empty() || !GetSectionValue(l_section, ALIAS_ITEM).empty();
+}
+
+
+std::string CBlowIni::GetKeyState(const std::string& a_network, const std::string& a_contact) const
+{
+	const bool l_network = HasNetworkKey(a_network, a_contact);
+	if(!l_network && (m_noLegacy
+		|| (GetSectionValue(a_contact, L"key").empty() && GetSectionValue(a_contact, ALIAS_ITEM).empty())))
+		return HasBlowKeyForTarget(a_contact) ? "other" : "none";
+	bool l_cbc = false;
+	const std::string l_key = GetBlowKey(a_network, a_contact, l_cbc);
+	const bool l_global = !m_noLegacy && (!GetSectionValue(a_contact, L"key").empty() || !GetSectionValue(a_contact, ALIAS_ITEM).empty());
+	return std::string(l_key.empty() ? "unreadable" : l_cbc ? "cbc" : "ecb")
+		+ " " + FixContactName(a_contact) + (!l_network ? " global" : l_global ? " both" : " network");
+}
+
+
+bool CBlowIni::HasBlowKeyForTarget(const std::string& a_contact, bool a_topics) const
+{
+	if(a_contact.empty())
+		return false;
+	std::vector<std::wstring> l_names;
+	if(!ReadSectionNames(l_names))
+		return true;
+	const auto l_targets = StoredNames(a_contact);
+	const auto l_firstChar = [this](const wchar_t* a_section, const wchar_t* a_item) {
+		wchar_t l_value[2] = {};
+		::GetPrivateProfileStringW(a_section, a_item, L"", l_value, _countof(l_value), m_iniPath.c_str());
+		return l_value[0];
+	};
+
+	for(const std::wstring& l_section : l_names)
+	{
+		// [contact] or [network:contact]. Both parts can contain a colon.
+		bool l_match = IsTarget(l_section, l_targets);
+		for(size_t l_colon = l_section.find(L':'); !l_match && l_colon != std::wstring::npos; l_colon = l_section.find(L':', l_colon + 1))
+			l_match = IsTarget(l_section.substr(l_colon + 1), l_targets);
+		if(!l_match)
+			continue;
+		if(!l_firstChar(l_section.c_str(), L"key") && !l_firstChar(l_section.c_str(), ALIAS_ITEM))
+			continue;
+		if(!a_topics || !std::wcschr(L"0nN", l_firstChar(l_section.c_str(), L"encrypt_topic"))) // Also finds an empty value.
+			return true;
+	}
+	return false;
+}
+
+
+std::string CBlowIni::GetPlainTextServer(const std::string& a_network, const std::string& a_contact) const
+{
+	return UnicodeToCp(CP_UTF8, GetSectionValue(a_network + ":" + a_contact, PLAIN_SERVER_ITEM));
+}
+
+
+bool CBlowIni::SetPlainTextServer(const std::string& a_network, const std::string& a_contact, const std::string& a_server) const
+{
+	const std::wstring l_server = UnicodeFromCp(CP_UTF8, a_server);
+	return SetSectionValue(a_network + ":" + a_contact, PLAIN_SERVER_ITEM, a_server.empty() ? nullptr : l_server.c_str());
+}
+
+
+bool CBlowIni::HasAeadKeyForTarget(const std::string& a_contact) const
+{
+	if(!IsAeadName(a_contact))
+		return false;
+	std::vector<std::wstring> l_names;
+	if(!ReadSectionNames(l_names))
+		return true;
+	const auto l_targets = StoredNames(a_contact);
+
+	for(const std::wstring& l_section : l_names)
+	{
+		if(!IsTarget(AeadSectionContact(l_section, m_noLegacy ? CP_UTF8 : CP_ACP), l_targets))
 			continue;
 		wchar_t l_value[2] = {};
-		if(::GetPrivateProfileStringW(l_section, AEAD_KEY_ITEM, L"", l_value, _countof(l_value), m_iniPath.c_str()))
+		if(::GetPrivateProfileStringW(l_section.c_str(), AEAD_KEY_ITEM, L"", l_value, _countof(l_value), m_iniPath.c_str()))
 			return true;
 	}
 	return false;

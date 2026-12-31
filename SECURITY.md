@@ -18,6 +18,33 @@ mIRC versions, what an attacker can do, and the steps to reproduce it. Never sen
 The following sections describe a number of known attack vectors that FiSH 10 and/or FiSH
 in general are susceptible to.
 
+### Plain Text Caused by the Server (Before 1.2.1)
+
+In all versions before 1.2.1, and in FiSH 10, the IRC server, a bouncer or a proxy could make ReefCrypt take an
+IRC connection for something else. All messages on that connection were then sent in plain text without a warning.
+Without TLS, anybody who can change the traffic could do the same.
+
+The server also sends the name of the network. If that name was missing or not the one under which a key is stored,
+messages to that contact were sent in plain text. After a nick change, the same happened to messages to the new nick.
+Messages to the operators of a channel (`@#chan`), to some lists of
+targets and some other unusual lines did not use the key either.
+
+**Could this be fixed?** - Yes. It is fixed in 1.2.1. Update if you use an older version. If only another network has a
+key for a name, or if a contact changed nick and its key could not be copied, ReefCrypt now blocks the message until you
+set a key or allow plain text there with `/FiSH.allowplain`.
+
+ReefCrypt still does not work on WebSocket connections (`ws:` and `wss:`). Everything there is sent in plain text.
+
+### Keys Replaced by a Key Exchange (Before 1.2.1)
+
+Anybody who used the nick of a contact could replace the Blowfish key for that contact with a DH1080 key exchange,
+also with a key for the weaker ECB mode. No question was asked. In `blow.ini`, nicks that differ only in `[`, `]` and
+`~` share one key, so another nick could be enough.
+
+**Could this be fixed?** - Yes. Since 1.2.1 you have to accept an exchange that replaces a key. The question shows the
+address of the sender, the stored contact and a change from CBC to ECB. It cannot show who is really asking: check that
+with your contact.
+
 ### Unsigned Distribution
 
 The binaries provided are not signed. This means that a third party could provide
@@ -99,6 +126,7 @@ users compare the code by voice or in person. Without that comparison it is as o
 
 Here's an (incomplete) list of steps that you can take to maximize the level of security provided by ReefCrypt.
 
+* Use ReefCrypt 1.2.1 or later.
 * Connect to IRC servers using SSL/TLS-encrypted connections exclusively.
 * Try to verify the identity of your IRC server. Storing the certificate's hash on first use is a reasonable middle ground.
 * Immediately assume compromise if the certificate hash changes. Verify the hash with other parties.

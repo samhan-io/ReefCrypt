@@ -3,6 +3,7 @@
 #include <string>
 #include <memory>
 #include <map>
+#include <set>
 #include <vector>
 
 class CBlowIni
@@ -24,6 +25,8 @@ protected:
 	bool SetSectionValue(const std::string& a_name, const wchar_t* a_key, const wchar_t* a_value) const;
 
 	static std::string FixContactName(const std::string& a_name);
+	bool ReadSectionNames(std::vector<std::wstring>& ar_names) const;
+	std::vector<std::wstring> StoredNames(const std::string& a_contact) const;
 public:
 	CBlowIni(std::wstring a_iniPath = L"");
 	void SetIniPath(std::wstring a_iniPath);
@@ -51,6 +54,19 @@ public:
 		bool& ar_cbc, bool* ar_keyUnreadable = nullptr, bool* ar_aliasBroken = nullptr) const;
 	bool DeleteBlowKey(const std::string& a_network, const std::string& a_contact) const;
 	bool WriteBlowKey(const std::string& a_network, const std::string& a_contact, const std::string& a_value) const;
+	// The section [network:contact] itself has a key or an alias.
+	bool HasNetworkKey(const std::string& a_network, const std::string& a_contact) const;
+	// What a new key would replace: "none", "other" (only another network or a similar spelling has
+	// a key), or "<cbc|ecb|unreadable> <stored contact> <network|global|both>". Without no_legacy=1,
+	// a new key also replaces the global one, which is used on every network without its own key.
+	std::string GetKeyState(const std::string& a_network, const std::string& a_contact) const;
+	// Any section has a key for this contact, whatever the network, with the similar spellings of
+	// HasAeadKeyForTarget. a_topics: only sections with encrypt_topic=1.
+	bool HasBlowKeyForTarget(const std::string& a_contact, bool a_topics = false) const;
+	// The address of the server on which the user allowed plain text for a contact that has a key on
+	// another network. The address is part of it because servers choose their network name themselves.
+	std::string GetPlainTextServer(const std::string& a_network, const std::string& a_contact) const;
+	bool SetPlainTextServer(const std::string& a_network, const std::string& a_contact, const std::string& a_server) const;
 	std::string GetAeadKey(const std::string& a_network, const std::string& a_contact) const;
 	bool HasAeadKeyForTarget(const std::string& a_contact) const;
 	// Writing or removing a key also clears its verified mark.

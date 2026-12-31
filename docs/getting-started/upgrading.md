@@ -1,8 +1,13 @@
 # Upgrading
 
+!!! danger "Versions before 1.2.1"
+    A server could make ReefCrypt send your messages in plain text. Update if you use an older
+    version or FiSH 10. See
+    [Known issues](../troubleshooting/known-issues.md#before-121-a-server-could-turn-off-the-encryption).
+
 ## Check for a new version
 
-With ReefCrypt 1.3 or later, right-click in mIRC and choose **ReefCrypt > Check for a new version**, or type
+With ReefCrypt 1.2.1 or later, right-click in mIRC and choose **ReefCrypt > Check for a new version**, or type
 `/FiSH.checkupdate`. ReefCrypt shows the installed version, the latest stable version and the
 download link. It does not download or install anything.
 
@@ -38,6 +43,13 @@ Keep your `blow.ini`. See [Manual installation](manual-installation.md).
   `blow.ini`. See [Keys and modes](../usage/keys-and-modes.md).
 - If your `mark_encrypted` uses a non-ANSI character such as the default middot, read the
   [Known issues](../troubleshooting/known-issues.md).
+- Since 1.2.1, a message is not sent if the contact only has a key on another network. If you want
+  plain text there, type `/FiSH.allowplain <target>` once. See
+  [Multi-network keys](../usage/multi-network.md#the-same-name-on-two-networks).
+- Since 1.2.1, a message to the new nick of a contact is not sent if the key could not be copied, also
+  when NickTracker is off. See [Nick changes](../usage/nick-changes.md#if-the-key-was-not-copied).
+- Since 1.2.1, ReefCrypt asks before a key exchange that somebody else starts replaces a key. See
+  [DH1080 key exchange](../usage/key-exchange.md#when-you-already-have-a-key).
 - Run `/fishdebug` to confirm that everything loaded.
 
 ## Verify your download

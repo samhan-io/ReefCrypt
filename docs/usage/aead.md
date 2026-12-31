@@ -29,7 +29,8 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
 
 - Every participant needs software that implements FiSH AEAD v1, and must configure the
   **same** key.
-- ReefCrypt must be loaded and intercepting a native IRC TCP or TLS connection.
+- ReefCrypt must be loaded and intercepting a native IRC TCP or TLS connection. A connection to a
+  WebSocket address (`ws:` or `wss:`) is [not encrypted](../troubleshooting/known-issues.md#websocket-servers).
 - Everybody's clock must be within about 10 minutes of the others. Messages that are older
   or newer are rejected. Keep Windows time synchronised.
 
@@ -113,10 +114,17 @@ Incoming lines carry a mark:
 | `[AEAD]` | The message was authenticated and decrypted. Cannot be turned off. | `aead_mark` |
 | `[UNAUTHENTICATED]` | In an AEAD conversation, this PRIVMSG or action was not an authenticated AEAD message: plain text, legacy ECB/CBC ciphertext (left encrypted), or an AEAD frame that failed authentication, freshness or replay checks (left encrypted). | `aead_unauthenticated_mark` |
 
-To drop these unauthenticated messages instead of marking them, set `aead_drop_plaintext=1`.
-Other CTCP requests, `NOTICE` and `TOPIC` are not affected. The default marks are shown;
-change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
+`NOTICE`, `TOPIC` and CTCP requests other than `/me` and `/sound` are not marked. A `/sound`
+request is shown as a marked action with its file name, and no sound is played. The default marks are
+shown; change them in [blow.ini](../configuration/blow-ini.md). The normal crypt mark
 (`mark_encrypted` and `mark_position`) does not apply to AEAD messages.
+
+To drop these unauthenticated messages instead of marking them, set `aead_drop_plaintext=1`.
+
+The mark also appears if the AEAD key for this name belongs to another network, because the server
+chooses the network name. Such messages are never dropped: they can be from another person or channel
+with the same name. So a server that changes its network name can make you see text that
+`aead_drop_plaintext=1` would drop, but always with the mark.
 
 ## What is refused instead of leaked
 
@@ -127,7 +135,8 @@ in plain text.
 | --- | --- |
 | `/me`, `/action` or `/describe` | Refused before mIRC shows it: `ReefCrypt AEAD: ... is not supported for <target>. The message was not sent.` |
 | `CPRIVMSG` or other CTCP | Blocked. |
-| Set a `TOPIC` | Dropped, unless the contact also has a legacy key with `encrypt_topic` on. Then it is sent with legacy encryption and a warning says that AEAD does not protect it. |
+| `WALLCHOPS`, `WALLHOPS` or `WALLVOICES` | Blocked (since 1.2.1). |
+| Set a `TOPIC` (or `SATOPIC`) | Dropped, unless the contact also has a legacy key with `encrypt_topic` on. Then it is sent with legacy encryption and a warning says that AEAD does not protect it. |
 | Send a `NOTICE` | Sent according to your NOTICE settings, with a local warning that NOTICE is not AEAD-protected. |
 | Send a message that is too long for one IRC line (about 200 characters) | Sent as several AEAD messages, cut at a space when possible. Nothing is lost. A line that would need more than four messages is blocked. |
 | Send with an invalid key, or when the network cannot be matched | Blocked, with a local error. There is no automatic fallback. |
@@ -147,7 +156,8 @@ messages to a configured AEAD target always use AEAD.
 
 ## Nick changes and storage
 
-NickTracker copies an AEAD key to a contact's new nick unless that nick already has one.
+NickTracker copies an AEAD key to a contact's new nick unless that nick already has one. If it cannot
+copy the key, [nothing is sent to the new nick](nick-changes.md#if-the-key-was-not-copied).
 AEAD keys are stored per network, and always in the explicit network section such as
 `[EFNet:#channel]`. New AEAD keys are stored as `+OK ` followed by the wrapped key, like
 legacy keys, and raw 64-character entries are still read. Treat `blow.ini` and its backups

@@ -29,6 +29,14 @@ jobs:
         shell: pwsh
         run: ./tests/test-legacy-scope.ps1
 
+      - name: Test the detection of IRC connections
+        shell: pwsh
+        run: ./tests/test-irc-detection.ps1
+
+      - name: Test outgoing and incoming lines
+        shell: pwsh
+        run: ./tests/test-legacy-lines.ps1
+
       - name: Compile both ReefCrypt DLLs
         shell: pwsh
         run: |

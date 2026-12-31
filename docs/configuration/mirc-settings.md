@@ -22,7 +22,7 @@ These variables are set by the script or by the ReefCrypt menu. They hold either
 
 | Variable | Set by menu entry | Meaning |
 | --- | --- | --- |
-| `%NickTrack` | NickTracker | Move keys to a contact's new nick. Set to `On` at start when it is not set yet. |
+| `%NickTrack` | NickTracker | Copy keys to a contact's new nick. Set to `On` at start when it is not set yet. When it is off, messages to the new nick are [not sent](../usage/nick-changes.md#if-the-key-was-not-copied) until you decide. |
 | `%autokeyx` | Auto-KeyXchange | Start a key exchange when a query opens with a nick that has no key. Off when not set. |
 | `%autoset_localip` | Set local IP after connecting | After connecting, set mIRC's local IP to your public IP. |
 | `%mark_outgoing` | Outgoing marker | Show a marker on your own messages in your window. |

@@ -3,6 +3,10 @@
 !!! note
     This manual covers ReefCrypt **1.2**. Features that need a later version say so.
 
+!!! danger "Update to 1.2.1"
+    In older versions, a server could make ReefCrypt send your messages in plain text. See
+    [Known issues](troubleshooting/known-issues.md#before-121-a-server-could-turn-off-the-encryption).
+
 ReefCrypt is an encryption add-on for **mIRC 7**, based on
 [FiSH 10](https://github.com/flakes/mirc_fish_10) by flakes. It encrypts private chats, channels
 and topics before they leave mIRC, and decrypts what you receive. You and the people you talk to

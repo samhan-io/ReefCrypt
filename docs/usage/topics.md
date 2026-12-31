@@ -20,6 +20,9 @@ the key sees it in clear text.
 ## Things to know
 
 - Topic encryption is per channel. Setting it does not affect other channels.
+- If the channel has no key on this network, but another network has a key and topic encryption for
+  the same name, ReefCrypt does not send the topic. See
+  [Multi-network keys](multi-network.md#the-same-name-on-two-networks).
 - Topics are covered by the global `process_incoming` and `process_outgoing` options
   (both on by default).
 - On a channel that uses an [AEAD key](aead.md), the AEAD format does not protect topics.

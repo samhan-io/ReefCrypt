@@ -29,6 +29,13 @@ If a key is configured for a contact but cannot be read, ReefCrypt refuses to se
 and never uses another key. Typical causes: a malformed `+OK ` value in `blow.ini`, or a
 broken `Alias=` entry. Set the key again with `/FiSH.setkey`.
 
+If the message says that there is a key for this name elsewhere, the key belongs to another network,
+or the server sent no network name or a different one. See
+[the same name on two networks](../usage/multi-network.md#the-same-name-on-two-networks).
+
+If the message says that a contact with a key changed nick, NickTracker could not copy the key. See
+[Nick changes](../usage/nick-changes.md#if-the-key-was-not-copied).
+
 For AEAD targets, see [what is refused](../usage/aead.md#what-is-refused-instead-of-leaked).
 
 ## Key exchange does nothing
@@ -37,6 +44,8 @@ For AEAD targets, see [what is refused](../usage/aead.md#what-is-refused-instead
 - Use `/keyx <nick>` on a connected network.
 - With psyBNC and its multi-network feature, define one network as the main network.
   See [Multi-network keys](../usage/multi-network.md).
+- If your contact already has a key for you, they may have to accept the exchange first (since 1.2.1).
+  See [When you already have a key](../usage/key-exchange.md#when-you-already-have-a-key).
 - Some clients cannot handle the CBC part of the exchange. Turn off *CBC key exchange* for that
   contact. See [DH1080 key exchange](../usage/key-exchange.md).
 
@@ -48,7 +57,7 @@ first 56 bytes. See [Keys and modes](../usage/keys-and-modes.md).
 
 ## I see `[UNAUTHENTICATED]` in front of messages
 
-You have an AEAD key for that conversation, and the message was plain text, legacy ciphertext
+You have an AEAD key for that conversation, or for the same name on another network, and the message was plain text, legacy ciphertext
 or an AEAD frame that failed a check. See [AEAD channels and queries](../usage/aead.md).
 Check that everyone has the same key and that clocks are within about 10 minutes.
 

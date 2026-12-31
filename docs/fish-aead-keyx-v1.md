@@ -187,7 +187,7 @@ The exchange MUST NOT replace an existing AEAD key without explicit consent, and
 
 `aead_keyx_accept` in `[FiSH]`:
 
-- `auto` (default): answer an `INIT` without asking, but only when no AEAD and no legacy key exists for the peer on this network. A stranger gains nothing from this. The stranger can only obtain a key for conversations with its own nick, and incoming plaintext from that nick is then marked as unauthenticated.
+- `auto` (default): answer an `INIT` without asking, but only when no AEAD and no legacy key exists for the peer. Since 1.2.1 this includes keys of other networks, and nicks that a contact with a key changed to, because the server chooses the network name. A stranger gains nothing from this. The stranger can only obtain a key for conversations with its own nick, and incoming plaintext from that nick is then marked as unauthenticated.
 - `ask`: always require `/FiSH.aeadaccept`.
 - `off`: never answer. The notice is hidden, and one local line says that a request from `<nick>` was ignored.
 
@@ -203,7 +203,7 @@ New messages, as seen by each kind of receiver:
 
 - The notices carry only a random exchange ID, public keys, a hash and MACs. They contain no plaintext, no key material and no identifiers beyond what IRC already shows. They do show the peer that the sender runs ReefCrypt 1.2 or later.
 - Only clients that implement this specification send these messages, so older senders are unaffected. ReefCrypt 1.2 sends them in clear even with `encrypt_notice=1` and a legacy key (`fish-main.cpp:875-877`). The AEAD-target `NOTICE` warning (`fish-main.cpp:651-670`) MUST skip text starting with `DHAEAD1_`, and SHOULD also skip `DH1080_`.
-- DH1080 is unchanged: tokens, ` CBC` suffix, regex, timers and tie-break (`fish_10.mrc:263-335`). An incoming `DH1080_INIT` for a peer with an AEAD key still writes a legacy key, as today. AEAD keeps precedence for `PRIVMSG`, so this does not weaken the AEAD conversation.
+- DH1080 is unchanged: tokens, ` CBC` suffix, regex, timers and tie-break (`fish_10.mrc:263-335`). An incoming `DH1080_INIT` for a peer with an AEAD key still writes a legacy key, as today. Since 1.2.1 the user must accept it if there is a legacy key already. AEAD keeps precedence for `PRIVMSG`, so this does not weaken the AEAD conversation.
 - `/keyx <nick>` keeps meaning DH1080. Only `/FiSH.aeadkeyx <nick>` starts the AEAD exchange. There is no `/keyx -aead`: on an older script it would send a DH1080 notice to the invalid nick `-aead`.
 - Stored keys: identical to `/FiSH.setaeadkey`, so every release that reads a key stored by that command reads an exchanged key. The `aead_verified` item is ignored by older releases.
 - A peer without support: after the timeout the initiator is told that nobody answered, that the peer may use a client without AEAD key exchange, and that no key was installed. Nothing falls back to DH1080.
