@@ -1736,6 +1736,13 @@ static SealResult SealLines(fish_aead::Kind a_kind, std::string& ar_keyHex, std:
 }
 
 
+// CPRIVMSG and CNOTICE name a channel in front of the text. Anything else there may be text.
+static bool IsChannelWord(std::string_view a_word)
+{
+	return a_word.size() > 1 && (a_word.front() == '#' || a_word.front() == '&');
+}
+
+
 // A NOTICE, or a server command that delivers one, to a target with an AEAD key.
 // a_line has no terminator. Returns nullptr to leave the line to the legacy settings.
 static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size_t a_cmdStart, size_t a_cmdEnd, const CBlowIni& a_ini)
@@ -1760,12 +1767,19 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 	std::string l_head(a_line.substr(a_cmdStart, a_cmdEnd - a_cmdStart));
 	l_head.append(" ").append(l_targets);
 	size_t l_bodyStart = a_line.find_first_not_of(' ', l_targetEnd);
+	// Without the exact form that mIRC sends, a part of the text could be taken for the channel.
+	bool l_badForm = l_cnotice;
 	if(l_cnotice && l_bodyStart != std::string_view::npos)
 	{
 		// CNOTICE nick #channel :text
-		l_targetEnd = a_line.find(' ', l_bodyStart);
-		l_head.append(" ").append(a_line.substr(l_bodyStart, l_targetEnd - l_bodyStart));
-		l_bodyStart = a_line.find_first_not_of(' ', l_targetEnd);
+		const size_t l_channelEnd = a_line.find(' ', l_bodyStart);
+		const auto l_channel = a_line.substr(l_bodyStart, l_channelEnd - l_bodyStart);
+		if(IsChannelWord(l_channel))
+		{
+			l_head.append(" ").append(l_channel);
+			l_bodyStart = a_line.find_first_not_of(' ', l_channelEnd);
+			l_badForm = l_bodyStart == std::string_view::npos || a_line[l_bodyStart] != ':';
+		}
 	}
 	l_head += " :";
 	const bool l_hasColon = l_bodyStart != std::string_view::npos && a_line[l_bodyStart] == ':';
@@ -1777,10 +1791,11 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 	}
 
 	const auto l_tag = a_line.substr(0, a_cmdStart);
+	const bool l_ctcp = l_text.front() == 0x01 && !l_badForm;
 	if(!l_hasKey)
 	{
 		// A contact with an AEAD key had another nick before. The same notices as below need no key.
-		const bool l_open = (l_plainNotice || l_cnotice) && (!a_ini.GetBool(L"aead_notice", true) || IsKeyNotice(l_text) || l_text.front() == 0x01);
+		const bool l_open = (l_plainNotice || l_cnotice) && (!a_ini.GetBool(L"aead_notice", true) || IsKeyNotice(l_text) || l_ctcp);
 		return l_open ? nullptr : BlockRenamedAead(a_socket, a_ini, l_targets);
 	}
 	if((l_plainNotice || l_cnotice) && IsKeyNotice(l_text))
@@ -1793,7 +1808,7 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 		return l_reject("notice not sent: " + SafeName(l_cmd) + " cannot be encrypted.");
 	constexpr auto LegacyWarning = "*** ReefCrypt AEAD: warning, NOTICE is not protected by AEAD. Legacy settings apply to it.";
 	// mIRC answers CTCP requests by itself, and the other client has to parse the answer.
-	if(!a_ini.GetBool(L"aead_notice", true) || l_text.front() == 0x01)
+	if(!a_ini.GetBool(L"aead_notice", true) || l_ctcp)
 	{
 		OPENSSL_cleanse(l_keyHex.data(), l_keyHex.size());
 		if(l_text.find('\r') != std::string_view::npos)
@@ -1808,7 +1823,7 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 		EchoToMirc(LegacyWarning);
 		return nullptr;
 	}
-	if(l_targets.starts_with(':') || l_targets.find(',') != std::string_view::npos || (!l_hasColon && l_text.find(' ') != std::string_view::npos))
+	if(l_badForm || l_targets.starts_with(':') || l_targets.find(',') != std::string_view::npos || (!l_hasColon && l_text.find(' ') != std::string_view::npos))
 		return l_reject("notice not sent: unsupported IRC message format.");
 
 	// Without a legacy key here, the AEAD key decides alone, whatever other networks have.
@@ -1832,8 +1847,6 @@ static char* OnOutgoingAeadNotice(HANDLE a_socket, std::string_view a_line, size
 		}
 	}
 
-	if(!l_plainNotice)
-		return l_reject("notice not sent: " + SafeName(l_cmd) + " cannot be encrypted.");
 	if(l_keyHex.empty())
 		return DropAeadMessage("notice blocked because the network or target spelling does not match the key.");
 	if(!a_ini.GetBool(L"process_outgoing", true))
@@ -1905,8 +1918,19 @@ static char* OnOutgoingAead(HANDLE a_socket, std::string_view a_line, const CBlo
 	};
 	if(!a_ini.GetBool(L"process_outgoing", true))
 		return l_reject("message blocked because outgoing encryption is disabled.");
-	const size_t l_bodyStart = l_line.find_first_not_of(' ', l_targetEnd);
-	if(!l_privmsg || l_targets.starts_with(':') || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
+	size_t l_bodyStart = l_line.find_first_not_of(' ', l_targetEnd);
+	if(!l_privmsg && l_bodyStart != std::string_view::npos)
+	{
+		// CPRIVMSG nick #channel :text, which mIRC uses for an operator of the channel. It arrives as a PRIVMSG.
+		const size_t l_channelEnd = l_line.find(' ', l_bodyStart);
+		if(!IsChannelWord(l_line.substr(l_bodyStart, l_channelEnd - l_bodyStart)))
+			return l_reject("unsupported IRC message format.");
+		l_bodyStart = l_line.find_first_not_of(' ', l_channelEnd);
+		// Without the colon, the word could be the start of the text.
+		if(l_bodyStart != std::string_view::npos && l_line[l_bodyStart] != ':')
+			return l_reject("unsupported IRC message format.");
+	}
+	if(l_targets.starts_with(':') || l_targets.find(',') != std::string_view::npos || l_bodyStart == std::string_view::npos)
 		return l_reject("unsupported IRC message format.");
 	const bool l_hasColon = l_line[l_bodyStart] == ':';
 	auto l_plaintext = l_line.substr(l_bodyStart + l_hasColon);

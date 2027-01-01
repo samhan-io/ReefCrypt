@@ -278,6 +278,15 @@ class Client(threading.Thread):
     def c_NOTICE(self, args):
         self.relay("NOTICE", args)
 
+    # "CPRIVMSG nick #channel :text" of an operator arrives as an ordinary message.
+    def c_CPRIVMSG(self, args):
+        if len(args) == 3:
+            self.relay("PRIVMSG", [args[0], args[2]])
+
+    def c_CNOTICE(self, args):
+        if len(args) == 3:
+            self.relay("NOTICE", [args[0], args[2]])
+
     def c_TOPIC(self, args):
         if len(args) < 2:
             ch = channels.get(args[0].lower()) if args else None

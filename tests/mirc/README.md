@@ -109,6 +109,7 @@ interoperate.
 | S55 | A nick change after the network name changed, also with NickTracker off: nothing is sent to the new nick until the user decides. Names that the Windows code page lacks or that are not sent as UTF-8, and names that are not nicks. A second command or more text behind a CR, also when only some recipients of the line have a key. Runs before S54. |
 | S56 | A contact whose key belongs to another network, or a server without a network name: nothing is sent in plain text. `/FiSH.allowplain` allows it for one contact, network and server. Runs before S38. |
 | S57 | Channel keys and the rules for keys of other networks: accepting a key ends the permission for plain text and the question names the key elsewhere, an offer survives a repeated 001 and cannot be accepted under another network name, no new key if that name changes during the question, a space in front of the nick of an offer, and a nick change or quit after a code was shown. |
+| S58 | A channel operator writes to a contact in the same channel on a server with `CPRIVMSG` and `CNOTICE`, as on EFnet: messages, actions and notices with ECB, CBC and AEAD. |
 
 S10 to S16 run with `aead_keyx_hybrid=off`, so they keep covering the exchange of 1.2. S30 to S32
 turn the hybrid exchange on, and are skipped when a build does not have it. With the same build on

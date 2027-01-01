@@ -91,7 +91,7 @@ Sending a `NOTICE` to a target with an AEAD key, in this order:
 3. If the contact also has a legacy key and `encrypt_notice=1`, the legacy encryption stays in use, with today's warning. This is an existing setup that 1.0 to 1.2 peers can read (scenario S12).
 4. Otherwise the notice is sealed. If that fails, it is dropped.
 
-A target list containing an AEAD target is blocked, as for `PRIVMSG`. `CNOTICE` to an AEAD target is blocked, like `CPRIVMSG`. The implementer MUST check what mIRC's `/onotice` sends on servers with `WALLCHOPS`, and block that form for AEAD channels too.
+A target list containing an AEAD target is blocked, as for `PRIVMSG`. `CNOTICE` and `CPRIVMSG` of a channel operator are sealed like `NOTICE` and `PRIVMSG` (since 1.3.0-rc2; rc1 blocked them). The implementer MUST check what mIRC's `/onotice` sends on servers with `WALLCHOPS`, and block that form for AEAD channels too.
 
 **Transition.** A 1.1 or 1.2 peer sees `-Alice- +FISH-AEAD1N AAEC...` where it used to see plaintext. The first time per contact and connection, the sender sees: `ReefCrypt AEAD: NOTICE to Bob is now encrypted. Bob needs ReefCrypt 1.3 to read it.` The option `aead_notice=0` restores the 1.2 behaviour.
 

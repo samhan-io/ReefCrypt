@@ -22,7 +22,7 @@ The full technical details are in the [AEAD v1 specification](../fish-aead-v1.md
     - **Not a person's identity.** Everyone who holds the shared key can read and create
       messages for the conversation, and IRC can attribute them to any nickname.
     - **Not the age of a topic.** The server can show an old topic again. Look at its date.
-    - CTCP requests other than `/me`, and `CPRIVMSG`, are not carried. They are blocked.
+    - CTCP requests other than `/me` are not carried. They are blocked.
     - Replies to CTCP requests, which mIRC sends by itself, are not encrypted.
     - For a private chat, use the [key exchange](#exchange-a-key-in-a-private-chat). The key of a
       channel is up to you to distribute. From version 1.3, you can
@@ -158,10 +158,11 @@ encrypted. Bob needs ReefCrypt 1.3 to read it.` To send notices as in version 1.
 If a contact also has a Blowfish key and `encrypt_notice` is on, notices keep using that key,
 with a warning. Older versions can read them.
 
-!!! note "Notices from an operator"
+!!! note "Messages from an operator"
     On some networks, mIRC sends the notices of a channel operator with the command `CNOTICE`,
-    and messages with `CPRIVMSG`. AEAD cannot protect these, so ReefCrypt blocks them. Key
-    exchanges still work.
+    and messages with `CPRIVMSG`. They are encrypted like any other notice or message. Before
+    `1.3.0-rc2`, ReefCrypt blocked them, so an operator could not write to a contact with an AEAD
+    key in the same channel. EFnet is such a network.
 
 !!! note "Messages to channel operators only"
     `/onotice` and `/omsg` for an AEAD channel are encrypted with the key of the channel. On a
@@ -209,7 +210,7 @@ in plain text.
 
 | You do this | What happens |
 | --- | --- |
-| `CPRIVMSG`, `CNOTICE`, `WALLCHOPS`, or a CTCP other than `/me` | Blocked, with a local error. |
+| `WALLCHOPS`, or a CTCP other than `/me` | Blocked, with a local error. |
 | Set a topic that is too long for the server | Blocked, with a local error that says how much fits. A topic is never split. |
 | Set a topic when the channel also has a Blowfish key with `encrypt_topic` on | Sent with the Blowfish key. A warning says that AEAD does not protect it. |
 | Send a message, action or notice that is too long for one IRC line (about 200 characters) | Sent as several AEAD messages, cut at a space when possible. Nothing is lost. A line that would need more than four messages is blocked. |

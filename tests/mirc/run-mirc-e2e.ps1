@@ -45,6 +45,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
 $Net = 'TestNet'
+$Only = @($Only -split ',' | Where-Object { $_ }) # "pwsh -File" passes a list as one word.
 $Mirc = (Resolve-Path -LiteralPath $Mirc).Path
 $Build = (Resolve-Path -LiteralPath $Build).Path
 $PeerBuild = if ($PeerBuild) { (Resolve-Path -LiteralPath $PeerBuild).Path } else { $Build }
@@ -2656,6 +2657,34 @@ try {
         [void](Clear-QueryKeys)
     }
 
+    # ---- 58
+    Scenario 'S58 private messages of a channel operator (CPRIVMSG)' {
+        if (-not $aliceSealsNotices -or -not $aeadBoth) { Report SKIP 'needs AEAD on both sides, and alice from 1.3'; return }
+        $peer = $B.Nick
+        if (-not (Clear-QueryKeys)) { Report FAIL 'could not clear the query keys'; return }
+        # Alice opens the channel, so she is its operator. EFnet offers these commands in the same way.
+        [void](Invoke-Mc $A '/join #cpriv'); [void](Wait-Until { (Invoke-Mc $A '$nick(#cpriv,0)' -Eval) -eq '1' })
+        if (-not (Join-Chan '#cpriv') -or (Invoke-Mc $A '$nick(#cpriv,$me,o)' -Eval) -notmatch '^[1-9]') { Report FAIL 'alice is not an operator of #cpriv'; return }
+        Send-Raw ':irc.test 005 Alice CPRIVMSG CNOTICE :are supported by this server'
+        Start-Sleep -Milliseconds 800
+        foreach ($mode in 'ECB', 'CBC', 'AEAD') {
+            if ($mode -eq 'AEAD') { if (-not (Share-AeadKey $peer 'Alice')) { Report FAIL 'could not install the AEAD key'; return } }
+            else { $key = if ($mode -eq 'CBC') { 'cbc:cprivkey' } else { 'cprivkey' }; if (-not (Set-LegacyKey $A $peer $key) -or -not (Set-LegacyKey $B 'Alice' $key)) { Report FAIL "stored the $mode key"; return } }
+            $w0 = @(Get-WireOut).Count
+            $m = New-Marker 'cp'; [void](Send-Expect "$mode message" $A "/msg $peer hello $m" $B "TEXT Alice query .*$m")
+            $m = New-Marker 'ca'; [void](Send-Expect "$mode action" $A "/describe $peer waves $m" $B "$(if ($mode -eq 'AEAD' -and -not $bobSealsNotices) { 'TEXT' } else { 'ACTION' }) Alice query .*$m") # 1.1 and 1.2 show an AEAD action as text.
+            $m = New-Marker 'cn'; [void](Send-Expect "$mode notice" $A "/notice $peer hello $m" $B "NOTICE Alice .*$m")
+            $w = @(Wire-Since $w0 | Where-Object { $_ -match ' (C?PRIVMSG|C?NOTICE) ' })
+            if ($w.Count -eq 3 -and -not ($w -notmatch " C(PRIVMSG|NOTICE) $peer #\S+ :")) { Report PASS "${mode}: mIRC used CPRIVMSG and CNOTICE" } else { Report FAIL "${mode} on the wire: $($w -join ' / ')" }
+        }
+        # A long message, and a key exchange that replaces the key.
+        $m = New-Marker 'clong'; $e = New-Marker 'cend'
+        [void](Send-Expect 'a long message arrives to its end' $A "/msg $peer $m $((1..60 | ForEach-Object { 'w{0:D3}' -f $_ }) -join ' ') $e" $B "TEXT Alice query .*$e" -Also '\[AEAD\]')
+        [void](Clear-QueryKeys)
+        [void](Invoke-Mc $A '/part #cpriv'); [void](Invoke-Mc $B '/part #cpriv')
+        Connect-Inst $A # A new connection forgets the 005 line.
+    }
+
     # ---- 38
     Scenario 'S38 other connections are left alone' {
         function Get-Hash([string]$File) { try { (Get-FileHash -LiteralPath $File -Algorithm SHA256 -ErrorAction Stop).Hash } catch { '' } }
@@ -3057,6 +3086,7 @@ finally {
     Start-Sleep -Milliseconds 800
 }
 
+if (-not $Results.Count) { $script:Sc = 'harness'; Report FAIL 'no scenario was run' }
 $nPass = @($Results | Where-Object { $_ -like 'PASS*' }).Count
 $nFail = @($Results | Where-Object { $_ -like 'FAIL*' }).Count
 $nSkip = @($Results | Where-Object { $_ -like 'SKIP*' }).Count
