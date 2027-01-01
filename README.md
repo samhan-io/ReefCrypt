@@ -213,6 +213,10 @@ You can use the right-click menu in queries to selectively disable CBC mode key 
 for those users. Please note that this is only a problem if you initiate the key exchange,
 not if they do.
 
+For contacts who use WeeChat, irssi, KVIrc, Quassel, Konversation or eggdrop, see
+[Other IRC programs](docs/usage/other-clients.md): commands, settings and what each program sends
+without encryption. Each one was tested with ReefCrypt.
+
 ## ABOUT
 
 ReefCrypt's `fish_10.mrc` is derived from the FiSH 10 script (by flakes, itself based

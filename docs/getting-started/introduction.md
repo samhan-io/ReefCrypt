@@ -27,7 +27,9 @@ ReefCrypt interoperates with:
 
 - FiSH clients,
 - the original *blowcrypt/bloW* script,
-- *Mircryption*, including its CBC mode.
+- *Mircryption*, including its CBC mode,
+- WeeChat, irssi, KVIrc, Quassel, Konversation and eggdrop. See
+  [Other IRC programs](../usage/other-clients.md) for the commands and the limits of each.
 
 ReefCrypt keeps the DLL file names, the mIRC commands (`/FiSH.*`, `/keyx`) and the
 `blow.ini` profiles of FiSH 10. See [Upgrading](upgrading.md).

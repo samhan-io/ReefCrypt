@@ -43,9 +43,10 @@ version 1.3. They are tested on a public network before the final version.
 
 **Other IRC programs, with the formats they have today**
 
-- A manual page about using ReefCrypt with WeeChat, irssi, KVIrc, Quassel, Konversation and eggdrop:
-  settings for ECB, CBC and DH1080, and what each program does not encrypt. Every program is tested
-  with ReefCrypt first.
+- Done: [Other IRC programs](../usage/other-clients.md), a manual page about using ReefCrypt with
+  WeeChat, irssi, KVIrc, Quassel, Konversation and eggdrop. Every program was tested with ReefCrypt.
+- Reports to the authors of these programs about the problems found in the tests, with fixes where we can
+  offer them.
 - A small Tcl script for eggdrop bots that reads and writes ECB and CBC messages.
 
 **AEAD outside mIRC**
@@ -64,8 +65,9 @@ version 1.3. They are tested on a public network before the final version.
 
 ## No version set
 
-- AEAD for Quassel, Konversation, Halloy, glirc and senpai. This needs changes in these programs or a
+- AEAD for Quassel, Konversation, Halloy, glirc, senpai and AndroidIRCx. This needs changes in these programs or a
   local proxy, so it depends on their authors.
+- ECB, CBC and DH1080 in AndroidIRCx, if its authors agree. Today it only has its own encryption.
 - Signed binaries. There is no budget for a certificate, and the free programs require an
   OSI-approved license for the whole code.
 - The move of this manual away from Material for MkDocs, whose support ends in 2027.

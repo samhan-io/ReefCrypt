@@ -158,8 +158,9 @@ key exchanges and some other things fail silently.
 ## Clients with broken DH1080
 
 Some clients read the rest of the string in `DH1080_INIT` and `DH1080_FINISH` instead of
-splitting at spaces: "[G]Script (OrbitIRC)", "Trillian Astra" and "[FiSH-irssi]". Turn off the
-CBC key exchange for those contacts. See [DH1080 key exchange](../usage/key-exchange.md).
+splitting at spaces: "[G]Script (OrbitIRC)", "Trillian Astra", the "[FiSH-irssi]"
+of markusn and Konversation. Turn off the CBC key exchange for those contacts. See
+[DH1080 key exchange](../usage/key-exchange.md).
 
 About 1 in 250 exchanges with some other clients gives two different keys. See the
 [DH1080 specification](../dh1080.md#known-interoperability-problems). Run the exchange again.
