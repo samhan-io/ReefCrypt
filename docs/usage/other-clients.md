@@ -9,9 +9,9 @@ both directions.
 
 | Program | `/me` it sends | Notices it sends | Topics it sets | Long messages it sends | DH1080 |
 | --- | --- | --- | --- | --- | --- |
-| [WeeChat](#weechat) 4.8.1, `fish.py` 1.0 | Encrypted | Encrypted | Encrypted | Lose text | CBC |
+| [WeeChat](#weechat) 4.8.1, `fish.py` 1.0 | Encrypted | Encrypted | Encrypted | Lose text, unless you change a setting | CBC |
 | [irssi](#irssi) 1.4.5, FiSH-irssi 1.6 | **Plain text**, use `/me+` | **Plain text**, use `/notice+` | **Plain text**, use `/topic+` | Lose text | CBC |
-| [KVIrc](#kvirc) 5.2.10 | Encrypted | **Plain text** | **Plain text** | Refused | Yes, mixed modes |
+| [KVIrc](#kvirc) 5.2.10 | Encrypted | **Plain text** | **Plain text** with `/topic`, encrypted in the topic bar | Refused | Yes, mixed modes |
 | [Quassel](#quassel) 0.14.0 | **Plain text** | **Plain text** | Encrypted | Complete | Yes, mixed modes |
 | [Konversation](#konversation) 25.12.3 | Encrypted | **Plain text** | Encrypted | Lose text | ECB, after a setting |
 | [eggdrop](#eggdrop) 1.10.1 | With a script | With a script | With a script | With a script | No |
@@ -52,7 +52,8 @@ Install the script `fish.py` with `/script install fish.py`.
 
 - Messages, `/me`, notices and topics are encrypted, and both sides can read them.
 - **Long messages lose text.** In our test this started between 275 and 325 characters in ECB, and between
-  325 and 400 in CBC.
+  325 and 400 in CBC. To prevent this, type `/set irc.server_default.split_msg_max_length 350`. WeeChat then
+  sends several shorter messages, and all the text arrives.
 - DH1080 gives a CBC key, no matter who starts. If you turn off the CBC offer, you get an ECB key.
 
 ## irssi
@@ -71,7 +72,8 @@ Use the [FiSH-irssi](https://github.com/falsovsky/FiSH-irssi) module, version 1.
 - **Long messages lose text**, with the same limits as in WeeChat.
 - **DH1080 works in CBC.** If you turn off [the CBC offer](key-exchange.md#cbc-and-dh1080) for a contact
   who had a CBC key before, irssi keeps using CBC with the new key and cannot read your messages. Leave the
-  CBC offer on. To repair it, the irssi user types `/setkey Nick anything` before the next exchange.
+  CBC offer on. To repair it, the irssi user types `/setkey Nick anything` before the next exchange. The
+  current source code on GitHub, newer than version 1.6, does not have this problem.
 
 ## KVIrc
 
@@ -89,7 +91,9 @@ Open the window of the channel or contact first.
 | Set an ECB key | `/eval window.setCryptEngine $window Mircryption $asciiToHex(ecb:secret)` |
 | Exchange a key | `/fish.keyx Nick` |
 
-- **KVIrc sends notices and topics in plain text**, even with a key. It can read encrypted ones.
+- **KVIrc sends notices in plain text**, even with a key. It can read encrypted ones.
+- **`/topic` sends plain text too.** To set an encrypted topic, double-click the topic bar, type the topic and
+  press Enter.
 - **KVIrc does not send long messages.** In CBC, 340 characters worked and 352 did not. It shows
   `Data buffer too long, no data sent to the server`.
 - **After DH1080, KVIrc always sends CBC**, also when ReefCrypt says that it has an ECB key. Both sides can
