@@ -41,12 +41,31 @@ version 1.3. They are tested on a public network before the final version.
 
 ## Version 1.4
 
-- A script for another IRC client, WeeChat or HexChat, that reads and writes the ReefCrypt AEAD
-  format.
+**Other IRC programs, with the formats they have today**
+
+- A manual page about using ReefCrypt with WeeChat, irssi, KVIrc, Quassel, Konversation and eggdrop:
+  settings for ECB, CBC and DH1080, and what each program does not encrypt. Every program is tested
+  with ReefCrypt first.
+- A small Tcl script for eggdrop bots that reads and writes ECB and CBC messages.
+
+**AEAD outside mIRC**
+
+- A WeeChat script that reads and writes the ReefCrypt AEAD format.
+
+**Tests**
+
 - Fuzz tests for everything that is read from the network.
+
+## Version 1.5
+
+- A small C library for the AEAD format and its key exchange, with public test vectors, so that the
+  encryption code is written and reviewed once.
+- AEAD for irssi, KVIrc and eggdrop, based on this library.
 
 ## No version set
 
+- AEAD for Quassel, Konversation, Halloy, glirc and senpai. This needs changes in these programs or a
+  local proxy, so it depends on their authors.
 - Signed binaries. There is no budget for a certificate, and the free programs require an
   OSI-approved license for the whole code.
 - The move of this manual away from Material for MkDocs, whose support ends in 2027.

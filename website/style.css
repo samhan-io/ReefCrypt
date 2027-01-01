@@ -96,7 +96,7 @@ h3{font-size:20px;line-height:1.3}
 .limits li+li{margin-top:8px}
 .limits li::marker{color:var(--coral)}
 
-.road{display:grid;grid-template-columns:repeat(3,1fr);margin:48px 0 32px}
+.road{display:grid;grid-template-columns:repeat(4,1fr);margin:48px 0 32px}
 .road>li{border-top:2px solid var(--line);padding:24px 32px 0 0;position:relative}
 .road>li::before{content:"";position:absolute;top:-9px;left:0;width:16px;height:16px;border-radius:50%;box-sizing:border-box;background:var(--bg);border:2px solid var(--edge)}
 .road .done{border-top-color:var(--teal)}
