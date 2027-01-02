@@ -64,6 +64,7 @@ spaces. Known examples:
 - "[G]Script (OrbitIRC)"
 - "Trillian Astra"
 - "[FiSH-irssi]" (<https://github.com/markusn/FiSH-irssi>)
+- [Konversation](other-clients.md#konversation)
 
 You can turn off the CBC offer for a single contact. Use the right-click menu *ReefCrypt >
 CBC key exchange [On/Off]* in a query or on a nick. This only matters when **you** start the
@@ -71,6 +72,8 @@ exchange. It is stored as `dh1080_cbc` in the contact's section of `blow.ini` (d
 
 Mircryption uses its own command for CBC, `DH1080_INIT_cbc`. ReefCrypt answers it, but never sends it.
 For a CBC key with a Mircryption user, let them start the exchange.
+
+For WeeChat, irssi, KVIrc, Quassel and Konversation, see [Other IRC programs](other-clients.md).
 
 The protocol is described in the [DH1080 specification](../dh1080.md).
 

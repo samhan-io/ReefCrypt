@@ -15,6 +15,8 @@ You set a key per contact, and everybody in that conversation needs the same key
     recognise repeated messages. Use CBC whenever everyone in the conversation supports it.
     See the [Security model](../security/model.md).
 
+Contacts who use WeeChat, irssi or another program: see [Other IRC programs](other-clients.md).
+
 The `cbc:` prefix is only a mode indicator. It is not part of the key, and it does not count
 toward the key length limit. In `blow.ini`, the same choice is stored as `cbc=1` in the
 contact's section.

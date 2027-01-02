@@ -87,6 +87,7 @@ nav:
       - Multi-network keys: usage/multi-network.md
       - Nick changes: usage/nick-changes.md
       - Master password: usage/master-password.md
+      - Other IRC programs: usage/other-clients.md
       - Commands and menus: usage/commands.md
   - Configuration:
       - blow.ini reference: configuration/blow-ini.md
